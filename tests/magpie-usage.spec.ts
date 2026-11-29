@@ -1387,6 +1387,53 @@ test('Magpie 的持久请求记录补足过期路由，并只关联此会话用�
   assert.deepEqual(result?.quotas.map((quota) => [quota.provider, quota.user]), [
     ['workbuddy', 'Account A'], ['workbuddy', 'Account B'], ['workbuddy-ai', 'AI account'],
   ])
+  assert.deepEqual(result?.quotas.filter((quota) => quota.active).map((quota) => quota.user), ['Account B', 'AI account'])
+})
+
+test('multi-account Codex recovers exact gateway routes from a log-filled session search', async () => {
+  const sessionId = 'codex-session'
+  const route = {
+    route_id: 101, t: '2026-11-29T10:00:00Z', agent: 'codex', native_session: sessionId,
+    provider: 'codex', req: 'auto/model-one', model: 'model-one', served: 'model-one', status: 200,
+  }
+  const settings = { adapterId: 'codex', modelId: 'auto/model-one', providerSessionId: sessionId } as const
+  for (const missingLatestAccount of [false, true]) {
+    const queries: URLSearchParams[] = []
+    const service = createWebUsageService({
+      fetch: (async (url) => {
+        const target = new URL(String(url))
+        if (target.pathname.endsWith('/quotas')) return Response.json({ data: [
+          { provider: 'codex', name: 'Codex', user: 'old@example.com', active: true, windows: [] },
+          { provider: 'codex', name: 'Codex', user: 'new@example.com', windows: [] },
+          { provider: 'codex', name: 'Codex', user: 'idle@example.com', active: true, windows: [] },
+        ] })
+        if (target.pathname.endsWith('/usage/requests')) {
+          queries.push(target.searchParams)
+          if (target.searchParams.get('provider') !== 'codex') {
+            return Response.json({ rows: Array.from({ length: 100 }, () => ({
+              ...route, provider: 'session-unknown', source: 'log',
+            })) })
+          }
+          return Response.json({ rows: [
+            { ...route, route_id: 102, native_session: 'another-session', providerAccount: 'idle@example.com' },
+            { ...route, providerAccount: missingLatestAccount ? null : 'New@Example.com' },
+            { ...route, route_id: 100, t: '2026-11-29T09:00:00Z', providerAccount: 'old@example.com' },
+          ] })
+        }
+        return Response.json(usageReply([{ agent: 'codex', id: sessionId, input: 8, output: 2 }]))
+      }) as typeof fetch,
+    })
+
+    const result = await service.read(settings, undefined, true)
+    assert.deepEqual(queries.map((query) => [query.get('q'), query.get('limit'), query.get('provider')]), [
+      [sessionId, '100', null], [sessionId, '100', 'codex'],
+    ])
+    assert.equal(result?.route?.routeId, 101)
+    assert.equal(result?.route?.providerAccount, missingLatestAccount ? null : 'New@Example.com')
+    assert.deepEqual(result?.quotas.filter((quota) => quota.active).map((quota) => quota.user),
+      missingLatestAccount ? [] : ['new@example.com'])
+    assert.equal(result?.providerAccounts?.find((quota) => quota.user === 'idle@example.com')?.active, false)
+  }
 })
 
 test('Magpie 不会在账号不匹配时回退显示该提供商唯一的其他账号配额', async () => {

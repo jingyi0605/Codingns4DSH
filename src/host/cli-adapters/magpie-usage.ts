@@ -140,7 +140,6 @@ interface ModelMetadataCacheEntry {
 interface MagpieSessionRouteRecord {
   readonly route: MagpieRouteUsage
   readonly provider: string
-  readonly account: string | null
 }
 
 interface MagpieSessionLedgerUsage {
@@ -729,9 +728,30 @@ export class MagpieUsageService {
       && routeRows.some((row) => routeText(asRecord(row)?.agent) === 'codex')
       ? await this.readProviderCatalog(signal)
       : []
-    const routeHistory = includeRoute && routeHistoryValid && resolvedSessionId !== null
+    let routeHistory = includeRoute && routeHistoryValid && resolvedSessionId !== null
       ? readSessionRouteHistory(routeHistoryValue, agent, resolvedSessionId, providerRecords, routeSessionIds)
       : []
+    const allQuotas = quotaResult.ok
+      ? applyMagpieAccountPolicies(parseMagpieQuotas(quotaResult.value), settingsResult.ok ? settingsResult.value : null)
+      : null
+    const selectedProvider = providerFromModelId(modelId, agent)
+    const latest = routeHistory[0]
+    const needsCodexAccount = latest === undefined
+      ? selectedProvider === null || selectedProvider === 'codex'
+      : latest.provider === 'codex' && latest.route.providerAccount == null
+    if (canReadSessionLedger && resolvedSessionId !== null && needsCodexAccount
+      && (allQuotas?.filter((quota) => quota.provider === 'codex').length ?? 0) > 1) {
+      const responses = await this.readSessionLedgerResponses(routeSessionIds, signal, 'codex')
+      const codexHistory = responses.flatMap(({ response }) => response.ok
+        ? readSessionRouteHistory(response.value, agent, resolvedSessionId, [], routeSessionIds)
+          .filter((record) => record.provider === 'codex')
+        : [])
+      const knownRouteIds = new Set(codexHistory
+        .filter(({ route }) => route.routeId != null && route.providerAccount != null)
+        .map(({ route }) => route.routeId))
+      routeHistory = [...routeHistory.filter(({ provider, route }) => provider !== 'codex'
+        || route.providerAccount != null || !knownRouteIds.has(route.routeId)), ...codexHistory].sort(compareSessionRoutes)
+    }
     const route = routeHistory[0]?.route ?? null
     const routeStatus = route !== null
       ? 'available' as const
@@ -742,26 +762,23 @@ export class MagpieUsageService {
           : !canReadSessionLedger || !routeHistoryValid
             ? 'unavailable' as const
             : 'no-route' as const
-    const allQuotas = quotaResult.ok
-      ? applyMagpieAccountPolicies(parseMagpieQuotas(quotaResult.value), settingsResult.ok ? settingsResult.value : null)
-      : null
     const routeProviders = [...new Set([
       providerFromRoute(route),
       ...routeHistory.map((record) => record.provider),
     ].filter((provider): provider is string => provider !== null))]
     const upstreamProviders = sessionUsageWithCache === null ? [] : routeProviders.length > 0
       ? routeProviders
-      : [providerFromModelId(modelId, agent)].filter((provider): provider is string => provider !== null)
+      : [selectedProvider].filter((provider): provider is string => provider !== null)
     const upstreamProvider = upstreamProviders[0] ?? null
     const sessionQuotas = allQuotas === null
       ? []
       : filterSessionQuotas(allQuotas, upstreamProviders, routeHistory)
-    const matchingQuotas = markSessionAccounts(sessionQuotas, routeHistory, route)
+    const matchingQuotas = markSessionAccounts(sessionQuotas, routeHistory)
     const quotas = allQuotas === null ? [] : await this.attachQuotaLogos(matchingQuotas, signal)
     // 同厂商的其它账号单独下发：客户端分组展示，但绝不参与本会话余量。
     const siblingQuotas = allQuotas === null
       ? []
-      : await this.attachQuotaLogos(otherProviderAccounts(allQuotas, upstreamProviders, sessionQuotas), signal)
+      : await this.attachQuotaLogos(markSessionAccounts(otherProviderAccounts(allQuotas, upstreamProviders, sessionQuotas), []), signal)
 
     return {
       agent,
@@ -800,11 +817,13 @@ export class MagpieUsageService {
   private async readSessionLedgerResponses(
     sessionIds: readonly (string | null)[],
     signal?: AbortSignal,
+    provider?: 'codex',
   ): Promise<readonly MagpieSessionLedgerResponse[]> {
     const candidates = [...new Set(sessionIds.filter((value): value is string => value !== null))]
+    const providerFilter = provider === undefined ? '' : `&provider=${provider}`
     return Promise.all(candidates.map(async (sessionId) => ({
       sessionId,
-      response: await this.readWebJson(`/api/usage/requests?period=all&offset=0&limit=100&q=${encodeURIComponent(sessionId)}`, signal),
+      response: await this.readWebJson(`/api/usage/requests?period=all&offset=0&limit=100&q=${encodeURIComponent(sessionId)}${providerFilter}`, signal),
     })))
   }
 
@@ -1716,8 +1735,13 @@ function readSessionRouteHistory(
       time: routeText(record.t),
       providerAccount: routeText(record.providerAccount),
     }
-    return [{ route, provider, account: routeText(record.providerAccount) }]
-  }).sort((left, right) => routeTime(right.route.time) - routeTime(left.route.time))
+    return [{ route, provider }]
+  }).sort(compareSessionRoutes)
+}
+
+function compareSessionRoutes(left: MagpieSessionRouteRecord, right: MagpieSessionRouteRecord): number {
+  return routeTime(right.route.time) - routeTime(left.route.time)
+    || (right.route.routeId ?? 0) - (left.route.routeId ?? 0)
 }
 
 function routeTime(value: string | null | undefined): number {
@@ -1746,11 +1770,11 @@ function filterSessionQuotas(
 ): readonly MagpieQuota[] {
   return providers.flatMap((provider) => {
     const candidates = quotas.filter((quota) => quota.provider === provider)
-    const accounts = new Set(history
-      .filter((record) => record.provider === provider && record.account !== null)
-      .map((record) => record.account!))
+    const accounts = new Set(history.flatMap((record) => record.provider === provider && record.route.providerAccount != null
+      ? [quotaAccountKey(provider, record.route.providerAccount)]
+      : []))
     if (accounts.size === 0) return candidates
-    const matched = candidates.filter((quota) => quota.user !== null && accounts.has(quota.user))
+    const matched = candidates.filter((quota) => quota.user !== null && accounts.has(quotaAccountKey(provider, quota.user)))
     return matched.length > 0 ? matched : candidates.filter((quota) => quota.user === null)
   })
 }
@@ -1772,38 +1796,29 @@ function otherProviderAccounts(
     .filter((quota) => quota.user !== null && !claimed.has(`${quota.provider}\u0000${quota.user}`)))
 }
 
-/**
- * 标记本会话实际使用过的账号。
- *
- * 只有能追溯到会话请求记录的账号才标 `active`；route 的账号字段优先于请求历史，
- * 因为它来自 Magpie 对这一次请求的精确归属。
- *
- * 账号名比对必须同时限定厂商：不同厂商的账号名会重名（WorkBuddy 与 WorkBuddy AI 都有
- * `zj59122704501@gmail.com`），只比名字会把别的厂商的账号标成本会话正在使用。
- * 无法确认时保持未标记，客户端据此显示"未知活动账号"，而不是随便挑一个账号当"正在使用"。
- */
 function markSessionAccounts(
   quotas: readonly MagpieQuota[],
   history: readonly MagpieSessionRouteRecord[],
-  route: MagpieRouteUsage | null,
 ): readonly MagpieQuota[] {
-  const used = new Set(history
-    .filter((record) => record.account !== null)
-    .map((record) => `${record.provider}\u0000${record.account!}`))
-  const routedProvider = providerFromRoute(route)
-  const routedAccount = route?.providerAccount ?? null
-  const routedKey = routedAccount === null || routedProvider === null ? null : `${routedProvider}\u0000${routedAccount}`
-  if (used.size === 0 && routedKey === null) return quotas
-  // 每个厂商只承认一个活动账号：精确路由优先，其次是首个命中的历史账号。
-  const claimed = new Set<string>()
+  const latestAccounts = new Map<string, string | null>()
+  for (const { provider, route } of history) {
+    if (!latestAccounts.has(provider)) latestAccounts.set(provider, route.providerAccount ?? null)
+  }
+  const matches = new Map<string, MagpieQuota | null>()
+  for (const quota of quotas) {
+    const account = latestAccounts.get(quota.provider)
+    if (account == null || quota.user === null
+      || quotaAccountKey(quota.provider, account) !== quotaAccountKey(quota.provider, quota.user)) continue
+    matches.set(quota.provider, matches.has(quota.provider) ? null : quota)
+  }
   return quotas.map((quota) => {
-    if (quota.user === null) return quota
-    const key = `${quota.provider}\u0000${quota.user}`
-    if (claimed.has(key)) return quota
-    if (key !== routedKey && !used.has(key)) return quota
-    claimed.add(key)
-    return { ...quota, active: true }
+    if (matches.get(quota.provider) === quota) return { ...quota, active: true }
+    return quota.active === true ? { ...quota, active: false } : quota
   })
+}
+
+function quotaAccountKey(provider: string, user: string): string {
+  return provider === 'codex' ? user.toLowerCase() : user
 }
 
 function safeRouteId(value: unknown): number | null {
@@ -2293,7 +2308,7 @@ function normalizeMagpieRequestProvider(
   const provider = routeText(record.provider)
   if (provider === null || routeText(record.agent)?.toLocaleLowerCase() !== 'codex') return provider
   const codexProviders = providerRecords.filter((item) => item.accountAgent?.toLocaleLowerCase() === 'codex')
-  if (codexProviders.length === 0) return provider
+  if (codexProviders.length === 0 || codexProviders.some((candidate) => candidate.id === provider)) return provider
   const modelValues = [record.model, record.served, record.req]
     .map(routeText)
     .filter((value): value is string => value !== null)
