@@ -227,6 +227,12 @@ export class JsonRpcProcess {
     }) as CodingNsChildProcess
     this.child = child
     this.exitPromise = childExitPromise(child)
+    // stdio 的异步 error 不会转发给 ChildProcess，也无法由 write 外层的
+    // try/catch 捕获。释放进程后仍可能收到缓冲写入的 EPIPE，须保留监听。
+    const onStreamError = (error: Error): void => this.fail(error)
+    child.stdin?.on?.('error', onStreamError)
+    child.stdout.on('error', onStreamError)
+    child.stderr.on('error', onStreamError)
     // stderr 必须持续消费，但绝不能把命令参数、环境变量或文件片段回传给 DSH。
     child.stderr.on('data', () => undefined)
     this.lineLoop = this.consumeLines(child).catch((error: unknown) => this.fail(error))
