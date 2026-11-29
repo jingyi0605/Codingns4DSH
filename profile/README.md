@@ -1,10 +1,10 @@
 # Codingns4DSH Profile
 
-这是独立的 Codingns4DSH Profile，插件开发版本为 `0.2.3-beta.2`（未发布），最低支持 DSH `0.2.2-alpha.2`。更新的 DSH 版本会显示未验证警告，但不会阻止安装或启用。
+这是独立的 `codingns` Profile，插件版本为 `0.2.3-beta.4`，最低支持 DSH `0.2.2-alpha.2`。更新的 DSH 版本会显示未验证警告，但不会阻止安装或启用。
 
 本次在 macOS 的隔离 Stage0 Profile 上验证了 `0.2.2-rc.5` 和 `0.2.3-alpha.3`；详见 [临时 Stage0 验收记录](../docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)。
 
-Profile 选择 `dsh-multi-model-provider` 和 `codingns4dsh` Bundle。
+Profile 选择 `dsh-multi-model-provider` 和 `@jingyi0605/codingns4dsh` Bundle。
 全局语音助理由 CodingNS 自己负责 Host 租约、浏览器设备、PCM 数据面、摘要和动作闭环，
 通过插件的可选依赖按需加载 `sherpa-onnx-node@1.13.8`。语音模型仍由用户单独配置，
 不进入插件包，也不会在没有模型时伪装成可用能力。
@@ -14,13 +14,13 @@ Profile 选择 `dsh-multi-model-provider` 和 `codingns4dsh` Bundle。
 发布后，在 DSH 的 Profile 中安装精确版本的插件 Bundle：
 
 ```bash
-dsh plugin --profile codingns4dsh add @jingyi0605/codingns4dsh@0.2.3-beta.4
+dsh plugin --profile codingns add @jingyi0605/codingns4dsh@0.2.3-beta.4
 ```
 
 Profile 安装完成后，使用 DSH 官方启动器启动：
 
 ```bash
-dsh --profile codingns4dsh --dump-config
+dsh --profile codingns --dump-config
 ```
 
 Profile 安装前会读取当前 DSH 运行时版本；低于最低支持版本时安装失败，高于最新验证版本时只告警。
@@ -40,6 +40,6 @@ Profile 安装前会读取当前 DSH 运行时版本；低于最低支持版本�
 
 启动时 Host、Client 和 Bootstrap 还会再次校验最低版本；新版本会告警，但仍然启用插件。
 
-真实 Transport 工厂完成后，桌面壳或页面应先调用 `codingns4dsh/bootstrap` 的
+真实 Transport 工厂完成后，桌面壳或页面应先调用 `@jingyi0605/codingns4dsh/bootstrap` 的
 `bootWithPreCordisTransport()`，再启动 DSH Client。DSH 升级后必须先发布匹配的新
 Profile 和启动胶水版本。高于当前已验证版本的 DSH 仍可尝试运行；设置页会显示兼容性未验证提示。
