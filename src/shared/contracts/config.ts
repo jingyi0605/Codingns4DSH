@@ -60,6 +60,8 @@ export interface CodingNsSettings {
 /** 外部 CLI 子代理托管设置；关闭时所有驱动保持原样。 */
 export interface SubagentBridgeSettings {
   enabled: boolean
+  /** 普通 Antigravity 会话是否暴露 DSH 子代理委派工具；Team 与 DSH 托管子会话始终保留协调回传。 */
+  antigravitySubagent?: boolean
   /**
    * 同一父会话可同时保留的托管子代理数。
    *
@@ -77,6 +79,7 @@ export const SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS = { min: 1, max: 32 } as cons
 export const DEFAULT_SUBAGENT_BRIDGE_SETTINGS: SubagentBridgeSettings = {
   enabled: false,
   maxConcurrentSubagents: 8,
+  antigravitySubagent: false,
 }
 
 /** Host-side bounds for resident DSH JSONL session handles. */
@@ -95,10 +98,11 @@ export const DEFAULT_SESSION_HANDLE_EVICTION_SETTINGS: SessionHandleEvictionSett
 }
 
 /** 归一化子代理托管设置：只有显式 true 才算开启；并发数按上下限收敛。 */
-export function normalizeSubagentBridgeSettings(value: unknown): SubagentBridgeSettings {
+export function normalizeSubagentBridgeSettings(value: unknown): SubagentBridgeSettings & { antigravitySubagent: boolean } {
   const record = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
   return {
     enabled: record.enabled === true,
+    antigravitySubagent: record.antigravitySubagent === true,
     maxConcurrentSubagents: clampSettingsInteger(
       record.maxConcurrentSubagents,
       SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS,

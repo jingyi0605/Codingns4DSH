@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { Readable, PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createSubagentBridgeRuntime, setSubagentBridge } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
+import { createSubagentBridgeRuntime, setSubagentBridge, isAntigravitySubagentEnabled, setAntigravitySubagentEnabled } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
 import { startSubagentBridgeServer } from '../data/build/dist/host/cli-bridge/bridge-server.js'
 import {
   acpBridgeMcpServers,
@@ -34,8 +34,56 @@ import { CommandCodeDriver } from '../data/build/dist/host/cli-adapters/command-
 import { ClaudeCodeDriver } from '../data/build/dist/host/cli-adapters/claude-driver.js'
 import { MiniMaxCodeDriver } from '../data/build/dist/host/cli-adapters/mcode-driver.js'
 import { windowsShellInvocation } from '../data/build/dist/host/cli-adapters/process-utils.js'
+import { normalizeSubagentBridgeSettings } from '../data/build/dist/shared/contracts/config.js'
 
 const ACTIVE_RUNTIME = { baseUrl: 'http://127.0.0.1:45999', token: 'secret-token' }
+
+test('子代理桥接设置归一化默认关闭 Antigravity 普通会话委派并保留显式布尔值', () => {
+  assert.equal(normalizeSubagentBridgeSettings(undefined).antigravitySubagent, false)
+  for (const invalid of [undefined, null, 1, 'true', {}]) {
+    assert.equal(normalizeSubagentBridgeSettings({ antigravitySubagent: invalid }).antigravitySubagent, false)
+  }
+  assert.equal(normalizeSubagentBridgeSettings({ antigravitySubagent: true }).antigravitySubagent, true)
+  assert.equal(normalizeSubagentBridgeSettings({ antigravitySubagent: false }).antigravitySubagent, false)
+})
+
+test('Antigravity ACP 固定关闭 web_search、固定开启 web_fetch，并按开关与角色决定是否暴露 subagent', () => {
+  const reset = () => { setSubagentBridge(undefined); setAdapterRegistry(undefined); setAntigravitySubagentEnabled(false) }
+  try {
+    const runtime = createSubagentBridgeRuntime(ACTIVE_RUNTIME)
+    setSubagentBridge(runtime)
+    const readSlots = (sessionId: string) => {
+      const server = acpBridgeMcpServers(sessionId, 'antigravity')[0]
+      return (server?.env as { name: string; value: string }[] | undefined)?.find(item => item.name === 'CODINGNS_BRIDGE_TOOLS')?.value
+    }
+    const gemini = acpBridgeMcpServers('ordinary', 'gemini')
+    assert.equal(readSlots('ordinary-default'), 'web_fetch')
+    assert.equal(isAntigravitySubagentEnabled(), false)
+
+    setAntigravitySubagentEnabled(true)
+    assert.equal(isAntigravitySubagentEnabled(), true)
+    assert.equal(readSlots('ordinary-enabled'), 'subagent,web_fetch')
+    assert.deepEqual(acpBridgeMcpServers('ordinary', 'gemini'), gemini)
+
+    setAntigravitySubagentEnabled(false)
+    assert.equal(readSlots('ordinary-off'), 'web_fetch')
+
+    const lifetime = new AbortController()
+    const identity = { sessionId: 'team-session', teamId: 'team-1', name: 'lead', role: 'lead' } as const
+    setSubagentBridge(createSubagentBridgeRuntime({ ...ACTIVE_RUNTIME, teamAccess: sessionId => sessionId === identity.sessionId
+      ? { caller: {}, signal: lifetime.signal, identity }
+      : undefined }))
+    assert.equal(readSlots('team-session'), 'subagent,web_fetch')
+
+    const store = new CodingNsCliSessionStore()
+    store.upsert('managed-child', { adapterId: 'antigravity', origin: 'subagent', parentSessionId: 'parent' })
+    setAdapterRegistry(new CodingNsCliAdapterRegistry([], undefined, { sessionStore: store }))
+    assert.equal(readSlots('managed-child'), 'subagent,web_fetch')
+
+    setAntigravitySubagentEnabled(undefined)
+    assert.equal(readSlots('ordinary-reset'), 'web_fetch')
+  } finally { reset() }
+})
 
 /** 源码回归不构建产物；子进程也使用同一个内存源码加载器。 */
 function sourceEntry(path: string): string {
@@ -442,6 +490,42 @@ test('MCP 入口：initialize / tools/list / tools/call 端到端经过桥接', 
     await server.close()
     setSubagentBridge(undefined)
   }
+})
+
+test('MCP 入口按 CODINGNS_BRIDGE_TOOLS 过滤工具并拒绝隐藏工具调用', async () => {
+  const child = spawn(process.execPath, bridgeEntryArgs(), {
+    env: { ...process.env, CODINGNS_BRIDGE_TOOLS: 'web_fetch' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const responses = new Map<number, any>()
+  let buffer = ''
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk: string) => {
+    buffer += chunk
+    let index = buffer.indexOf('\n')
+    while (index >= 0) {
+      const line = buffer.slice(0, index).trim(); buffer = buffer.slice(index + 1)
+      if (line !== '') { const response = JSON.parse(line); responses.set(response.id, response) }
+      index = buffer.indexOf('\n')
+    }
+  })
+  const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`)
+  const waitFor = async (id: number): Promise<any> => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (responses.has(id)) return responses.get(id)
+      await delay(20)
+    }
+    throw new Error(`MCP 响应超时: ${String(id)}`)
+  }
+  try {
+    send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'web_search', arguments: { queries: ['public'] } } })
+    const tools = await waitFor(1)
+    assert.deepEqual(tools.result.tools.map((tool: { name: string }) => tool.name), ['web_fetch'])
+    const hidden = await waitFor(2)
+    assert.equal(hidden.result.isError, true)
+    assert.equal(hidden.result.content[0].text, 'Unknown tool: web_search')
+  } finally { child.kill() }
 })
 
 test('MCP 子会话用 send_message 回传父会话，并把 agent_id 兼容映射到父会话', async () => {

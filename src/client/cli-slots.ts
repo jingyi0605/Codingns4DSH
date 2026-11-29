@@ -2,7 +2,7 @@ import { registerZcodeWorkflowApprovalPresentation } from './zcode-workflow-appr
 import { canChangeNativeApproval, nativeApprovalCatalog, nativeApprovalHintKey, nativeApprovalModeForValue, nativeApprovalCurrentValue } from './native-approval-selector.js'
 import { registerAgentPermissionPresentation } from '../dsh-capabilities/client/agent-permission-presentation-adapter.js'
 import { watchAdapterCatalog, subscribeAdapterCatalogChanged } from './adapter-catalog-watch.js'
-import { createElement, Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement, Fragment, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissOnOutsidePointer } from './popup-dismiss.js'
 import type { ReactElement } from 'react'
@@ -42,6 +42,12 @@ import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-mod
 import { MagpieModelTag } from './magpie-model-tag.js'
 import { ConversationTranslationSettings } from './conversation-translation-settings.js'
 import { settingsIconButtonStyle } from './settings-controls.js'
+import { normalizeSubagentBridgeSettings } from '../shared/contracts/config.js'
+
+type CliSettingsSnapshot = ReturnType<CodingNsClientServices['settings']['getSnapshot']>
+const EMPTY_SETTINGS_SNAPSHOT: CliSettingsSnapshot = { status: 'loading', revision: 0, writable: false, value: undefined }
+const NOOP_SUBSCRIBE = (): (() => void) => () => undefined
+const READ_EMPTY_SETTINGS_SNAPSHOT = (): CliSettingsSnapshot => EMPTY_SETTINGS_SNAPSHOT
 
 const claudeModelAliases = ['provider-default', 'sonnet', 'opus', 'haiku', 'fable']
 const claudeModelCollator = new Intl.Collator('en', { numeric: true, sensitivity: 'base', ignorePunctuation: true })
@@ -688,6 +694,22 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const sessionId = props.sessionId ?? session?.sessionId
   const [selection, update] = useSelection(sessionId, props.rpc)
   const teamMode = useTeamModeToggle(props, sessionId, selection.adapterId, isSessionLocked(session))
+  const settingsStore = props.settings !== undefined
+    && typeof props.settings.subscribe === 'function'
+    && typeof props.settings.getSnapshot === 'function'
+    ? props.settings
+    : undefined
+  const subscribeSettings = useMemo(
+    () => (settingsStore === undefined ? NOOP_SUBSCRIBE : (listener: () => void) => settingsStore.subscribe(listener)),
+    [settingsStore],
+  )
+  const getSettingsSnapshot = useMemo(
+    () => (settingsStore === undefined ? READ_EMPTY_SETTINGS_SNAPSHOT : () => settingsStore.getSnapshot()),
+    [settingsStore],
+  )
+  const settingsSnapshot = useSyncExternalStore(subscribeSettings, getSettingsSnapshot, getSettingsSnapshot)
+  const [antigravitySubagentBusy, setAntigravitySubagentBusy] = useState(false)
+  const antigravitySubagentBusyRef = useRef(false)
   const [catalogState, setCatalogState] = useState<ModelCatalogState | null>(null)
   const [refreshingAdapterId, setRefreshingAdapterId] = useState<string | null>(null)
   const [catalogRetry, setCatalogRetry] = useState(0)
@@ -967,6 +989,21 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
     update({ adapterId: selection.adapterId, modelId: model.id, ...(selection.effortId ? { effortId: selection.effortId } : {}), serviceTierId, translationEnabled: selection.translationEnabled === true })
   }
   const translationAvailable = supportsSessionTranslation(selection.adapterId)
+  const bridgeSettings = normalizeSubagentBridgeSettings(settingsSnapshot.value?.subagentBridge)
+  const antigravitySubagentVisible = selection.adapterId === 'antigravity' && settingsStore !== undefined && bridgeSettings.enabled
+  const antigravitySubagentEnabled = bridgeSettings.antigravitySubagent
+  const antigravitySubagentWritable = settingsStore !== undefined && settingsSnapshot.status !== 'loading' && settingsSnapshot.writable
+  const toggleAntigravitySubagent = (next: boolean): void => {
+    if (!antigravitySubagentWritable || antigravitySubagentBusyRef.current || antigravitySubagentEnabled === next) return
+    antigravitySubagentBusyRef.current = true
+    setAntigravitySubagentBusy(true)
+    void settingsStore.mutate([{ op: 'set', path: ['subagentBridge', 'antigravitySubagent'], value: next }])
+      .catch(() => undefined)
+      .finally(() => {
+        antigravitySubagentBusyRef.current = false
+        setAntigravitySubagentBusy(false)
+      })
+  }
   const toggleTranslation = (next: boolean): void => {
     if (model === undefined) return
     update({
@@ -1040,6 +1077,17 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
                 settingsLabel: t('cli.translationSettings'),
                 onSettings: openTranslationSettings,
               })]
+            : []),
+          ...(antigravitySubagentVisible
+            ? [createElement('div', { key: 'antigravity-subagent', className: 'codingns4dsh-antigravity-subagent', style: serviceTierRowStyle },
+                createElement('span', { style: { ...serviceTierLabelStyle, flex: '1 1 auto', whiteSpace: 'normal' }, title: t('cli.antigravitySubagentHelp') }, t('cli.antigravitySubagent')),
+                createElement(Switch, {
+                  checked: antigravitySubagentEnabled,
+                  disabled: !antigravitySubagentWritable || antigravitySubagentBusy,
+                  onChange: toggleAntigravitySubagent,
+                  label: t('cli.antigravitySubagentToggle'),
+                }),
+              )]
             : []),
           ...(teamMode.visible
             ? [createElement('div', { key: 'team-mode', className: 'codingns4dsh-team-mode' },

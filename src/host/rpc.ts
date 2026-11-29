@@ -496,7 +496,7 @@ function isAllowedSettingsPath(path: readonly string[]): boolean {
       || (path.length === 4 && path[1] === 'adapterOptions' && supportsSessionTranslation(path[2] ?? '') && fields.includes(path[3] ?? ''))
   }
   if (path[0] === 'subagentBridge') {
-    return path.length === 2 && ['enabled', 'maxConcurrentSubagents'].includes(path[1] ?? '')
+    return path.length === 2 && ['enabled', 'maxConcurrentSubagents', 'antigravitySubagent'].includes(path[1] ?? '')
   }
   if (path[0] === 'fileManagement') {
     return path.length === 2 && ['menuEnhancement', 'fileEditor', 'sessionChangedFiles'].includes(path[1] ?? '')

@@ -41,11 +41,12 @@ export const CodingNsSettingsSchema = z.object({
   })).default({}),
   subagentBridge: z.object({
     enabled: z.boolean().default(DEFAULT_CODINGNS_SETTINGS.subagentBridge?.enabled ?? false),
+    antigravitySubagent: z.boolean().default(DEFAULT_CODINGNS_SETTINGS.subagentBridge?.antigravitySubagent ?? false),
     maxConcurrentSubagents: z.number()
       .min(SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS.min)
       .max(SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS.max)
       .default(DEFAULT_CODINGNS_SETTINGS.subagentBridge?.maxConcurrentSubagents ?? 8),
-  }).default(DEFAULT_CODINGNS_SETTINGS.subagentBridge ?? { enabled: false, maxConcurrentSubagents: 8 }),
+  }).default(DEFAULT_CODINGNS_SETTINGS.subagentBridge ?? { enabled: false, maxConcurrentSubagents: 8, antigravitySubagent: false }),
   sessionHandleEviction: z.object({
     enabled: z.boolean().default(DEFAULT_CODINGNS_SETTINGS.sessionHandleEviction.enabled),
     idleTtlMs: z.number().step(1)

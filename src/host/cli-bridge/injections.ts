@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
-import { getSubagentBridge } from './bridge-holder.js'
+import { getSubagentBridge, isAntigravitySubagentEnabled } from './bridge-holder.js'
 import { teamGuidance } from '../../shared/contracts/agent-team.js'
 
 /**
@@ -170,6 +170,12 @@ export function acpBridgeMcpServers(sessionId: string, adapterId: string): reado
   const env = bridgeEnvironment(sessionId, adapterId)
   if (env === undefined) return []
   if (adapterId === 'command-code' && env.CODINGNS_TEAM_TOKEN) return []
+  if (adapterId === 'antigravity') {
+    // AGY 原生已有搜索，固定关闭 DSH web_search、固定保留 DSH web_fetch；
+    // 普通会话的子代理委派按开关控制，Team 与 DSH 托管子会话始终保留协调回传。
+    const includeSubagent = env.CODINGNS_TEAM_TOKEN !== undefined || env.CODINGNS_SUBAGENT_CHILD === '1' || isAntigravitySubagentEnabled()
+    env.CODINGNS_BRIDGE_TOOLS = includeSubagent ? 'subagent,web_fetch' : 'web_fetch'
+  }
   return [{
     name: 'codingns',
     command: process.execPath,

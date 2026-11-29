@@ -52,7 +52,7 @@ import { dispatchBridgeSubagent, type BridgeAgentRegistry } from '../cli-bridge/
 import { dispatchBridgeSearch } from '../cli-bridge/search-dispatch.js'
 import { dispatchBridgeFetch } from '../cli-bridge/fetch-dispatch.js'
 import { startSubagentBridgeServer, type SubagentBridgeServer } from '../cli-bridge/bridge-server.js'
-import { getSubagentBridge, setSubagentBridge } from '../cli-bridge/bridge-holder.js'
+import { getSubagentBridge, setSubagentBridge, setAntigravitySubagentEnabled } from '../cli-bridge/bridge-holder.js'
 import { delegateCapability, dispatchDelegateSubagent, type DelegateAgentRegistry } from './delegate-dispatch.js'
 import { guardNativeSubagentParentTurn, markNativeSubagentParentTurnStarted, setMaxNativeSubagentsPerParent } from './native-subagent-dispatch.js'
 import { containsDelegationCarrier, delegationAdapterIds, rewriteDelegationMessages } from './delegation-mention-rewrite.js'
@@ -700,6 +700,7 @@ export function createCliAdaptersFeature(options: {
       }
       const syncSubagentBridgeSettings = (raw: unknown): void => {
         const bridgeSettings = normalizeSubagentBridgeSettings(raw)
+        setAntigravitySubagentEnabled(bridgeSettings.antigravitySubagent)
         // 并发上限先于桥接启停生效：桥接开启后立刻到达的并行调用必须看到用户配置，
         // 否则第一批派发仍会撞上缺省上限。
         setMaxNativeSubagentsPerParent(bridgeSettings.maxConcurrentSubagents)
@@ -712,6 +713,7 @@ export function createCliAdaptersFeature(options: {
         const server = bridgeServer
         bridgeServer = undefined
         setSubagentBridge(undefined)
+        setAntigravitySubagentEnabled(false)
         await server?.close()
       })
 

@@ -87,6 +87,14 @@ const FETCH_TOOL_DEFINITION = {
   },
 } as const
 
+// 未设置白名单的适配器保留原有完整工具集；显式空值表示不暴露任何工具。
+const toolSlots = process.env.CODINGNS_BRIDGE_TOOLS?.split(',').map(slot => slot.trim())
+const exposedTools = [
+  { slot: 'subagent', definition: TOOL_DEFINITION },
+  { slot: 'web_search', definition: SEARCH_TOOL_DEFINITION },
+  { slot: 'web_fetch', definition: FETCH_TOOL_DEFINITION },
+].filter(tool => toolSlots === undefined || toolSlots.includes(tool.slot)).map(tool => tool.definition)
+
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk: string) => {
@@ -128,7 +136,7 @@ async function handleLine(line: string): Promise<void> {
       return
     }
     if (method === 'tools/list') {
-      respond(id, { tools: [TOOL_DEFINITION, SEARCH_TOOL_DEFINITION, FETCH_TOOL_DEFINITION] })
+      respond(id, { tools: exposedTools })
       return
     }
     if (method === 'tools/call') {
@@ -144,6 +152,7 @@ async function handleLine(line: string): Promise<void> {
 async function callTool(params: unknown): Promise<Record<string, unknown>> {
   const record = asRecord(params)
   const name = typeof record?.name === 'string' ? record.name : ''
+  if (!exposedTools.some(tool => tool.name === name)) return textResult(`Unknown tool: ${name}`, true)
   const args = asRecord(record?.arguments) ?? {}
   if (name === SEARCH_TOOL_DEFINITION.name) return callSearch(args)
   if (name === FETCH_TOOL_DEFINITION.name) return callFetch(args)

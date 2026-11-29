@@ -42,6 +42,15 @@ const REDIRECT_TTL_MS = 30 * 60_000
 const MAX_REDIRECTS = 1024
 
 let current: SubagentBridgeRuntime | undefined
+let antigravitySubagentEnabled = false
+
+export function setAntigravitySubagentEnabled(enabled: boolean | undefined): void {
+  antigravitySubagentEnabled = enabled === true
+}
+
+export function isAntigravitySubagentEnabled(): boolean {
+  return antigravitySubagentEnabled
+}
 
 export function setSubagentBridge(runtime: SubagentBridgeRuntime | undefined): void {
   current = runtime

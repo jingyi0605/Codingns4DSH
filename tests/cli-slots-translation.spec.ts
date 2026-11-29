@@ -28,6 +28,7 @@ function createProbe(adapterId = 'dsh', options: {
   modelId?: string
   teamMember?: boolean
   failTeamMode?: boolean
+  settings?: any
 } = {}) {
   const registered = new Map<string, { component: (props: any) => ReactElement | null; props: Record<string, unknown> }>()
   let selection = { adapterId, modelId: options.modelId ?? 'test-model', effortId: 'high', translationEnabled: 'translationEnabled' in options ? options.translationEnabled : true }
@@ -62,7 +63,7 @@ function createProbe(adapterId = 'dsh', options: {
       return () => { registered.delete(options.id) }
     },
   }
-  const dispose = registerCliConversationSlots(slots as never, rpc, locale, options.readDefault ?? (() => true), {} as never)
+  const dispose = registerCliConversationSlots(slots as never, rpc, locale, options.readDefault ?? (() => true), (options.settings ?? {}) as never)
   return { registered, rpc, calls, sessionId, dispose }
 }
 
@@ -897,4 +898,62 @@ test('空白外部 Agent 会话停用 Team 不需要确认，开启也不需要�
     assert.equal(elementWhere(renderer.render(), (element) => element.props.title === t('cli.teamModeDisableTitle')), undefined)
     assert.deepEqual(probe.calls.filter((call) => call.endpoint === 'cli/team/mode').map((call) => call.payload), [{ sessionId: probe.sessionId, enabled: false }])
   } finally { renderer.dispose(); probe.dispose() }
+})
+
+test('Antigravity 模型菜单在翻译对话下方显示子代理委派开关，默认关闭并写入 subagentBridge.antigravitySubagent', async () => {
+  const mutations: unknown[] = []
+  let snapshot = { status: 'ready' as const, writable: true, value: { subagentBridge: { enabled: true, maxConcurrentSubagents: 8, antigravitySubagent: false } } }
+  const listeners = new Set<() => void>()
+  const settings = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    mutate: async (ops: readonly unknown[]) => {
+      mutations.push(ops)
+      snapshot = { ...snapshot, value: { subagentBridge: { ...snapshot.value.subagentBridge, antigravitySubagent: true } } }
+      for (const listener of listeners) listener()
+      return true
+    },
+  }
+  const probe = createProbe('antigravity', { settings })
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  try {
+    renderer.render()
+    await flush()
+    renderer.render()
+    await flush()
+    elementWhere(renderer.render(), (element) => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+    const menu = elementWhere(renderer.render(), (element) => element.props.role === 'menu')!
+    const keys = (Array.isArray(menu.props.children) ? menu.props.children : [menu.props.children])
+      .filter((child: unknown): child is ReactElement => child !== null && typeof child === 'object' && 'key' in child)
+      .map((child: ReactElement) => child.key)
+    assert.equal(keys.indexOf('antigravity-subagent'), keys.indexOf('translation') + 1)
+    const toggle = elementWhere(menu, (element) => element.props.label === t('cli.antigravitySubagentToggle'))!
+    assert.equal(toggle.props.checked, false)
+    toggle.props.onChange(true)
+    await flush()
+    assert.deepEqual(mutations, [[{ op: 'set', path: ['subagentBridge', 'antigravitySubagent'], value: true }]])
+    assert.equal(elementWhere(renderer.render(), (element) => element.props.label === t('cli.antigravitySubagentToggle'))!.props.checked, true)
+  } finally { renderer.dispose(); probe.dispose() }
+
+  // 总开关关闭或其他适配器不显示该行
+  const offProbe = createProbe('antigravity', {
+    settings: { ...settings, getSnapshot: () => ({ status: 'ready' as const, writable: true, value: { subagentBridge: { enabled: false, maxConcurrentSubagents: 8, antigravitySubagent: false } } }) },
+  })
+  const offSlot = offProbe.registered.get('codingns4dsh-model')!
+  const offRenderer = createHookRenderer(offSlot.component, offSlot.props, { checkHookOrder: true })
+  try {
+    offRenderer.render(); await flush(); offRenderer.render(); await flush()
+    elementWhere(offRenderer.render(), (element) => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+    assert.equal(elementWhere(offRenderer.render(), (element) => element.key === 'antigravity-subagent'), undefined)
+  } finally { offRenderer.dispose(); offProbe.dispose() }
+
+  const codexProbe = createProbe('codex', { settings })
+  const codexSlot = codexProbe.registered.get('codingns4dsh-model')!
+  const codexRenderer = createHookRenderer(codexSlot.component, codexSlot.props, { checkHookOrder: true })
+  try {
+    codexRenderer.render(); await flush(); codexRenderer.render(); await flush()
+    elementWhere(codexRenderer.render(), (element) => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+    assert.equal(elementWhere(codexRenderer.render(), (element) => element.key === 'antigravity-subagent'), undefined)
+  } finally { codexRenderer.dispose(); codexProbe.dispose() }
 })
