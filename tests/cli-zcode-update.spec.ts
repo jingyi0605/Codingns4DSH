@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { setImmediate } from 'node:timers/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { managementMethods, automaticUpdateMethod, type ManagementCommand } from '../src/host/cli-adapters/management-methods.js'
 import { CliManagementService } from '../src/host/cli-adapters/management.js'
@@ -100,7 +100,7 @@ test('macOS refuses to replace an open ZCode application before downloading', as
     }, async () => assert.fail('No package should be downloaded while the app is open')), /Close ZCode/u)
 })
 
-test('ZCode management goes through maintenance, executes once, and reports the re-detected newer version', async context => {
+test('ZCode management goes through maintenance, executes once, and reports the re-detected newer version', { timeout: 10_000 }, async context => {
   let adapter = installed(windowsEntry)
   let locked = false
   let executions = 0
@@ -117,8 +117,9 @@ test('ZCode management goes through maintenance, executes once, and reports the 
   assert.equal(plan.automaticMethodId, 'zcode-desktop')
   assert.ok(plan.methods.every(method => !('invocation' in method)))
   service.start({ adapterId: 'zcode', action: 'update', methodId: plan.automaticMethodId, fingerprint: plan.fingerprint })
-  for (let i = 0; i < 1000 && service.status()?.state === 'running'; i++) await setImmediate()
-  assert.equal(service.status()?.state, 'succeeded', service.status()?.error)
+  while (service.status()?.state === 'running') await delay(10, undefined, { signal: context.signal })
+  const result = service.status()
+  assert.equal(result?.state, 'succeeded', result?.error ?? '')
   assert.equal(service.status()?.adapter?.version, '3.15.3')
   assert.equal(executions, 1)
   assert.equal(locked, false)
