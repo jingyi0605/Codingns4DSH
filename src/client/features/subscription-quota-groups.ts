@@ -76,7 +76,9 @@ export function routeAccountLabel(
 ): string | null {
   if (account === null) return null
   const aliases = new Set(quotas
-    .filter((quota) => quota.user === account && providers.includes(quota.provider))
+    .filter((quota) => providers.includes(quota.provider) && (quota.provider === 'codex'
+      ? quota.user?.toLowerCase() === account.toLowerCase()
+      : quota.user === account))
     .map((quota) => quota.alias?.trim() ?? '')
     .filter((alias) => alias !== ''))
   return aliases.size === 1 ? [...aliases][0]! : account
@@ -438,13 +440,11 @@ export function createQuotaAccountBlock(quota: MagpieQuota, options: {
       createElement('strong', { title: balance.raw }, formatQuotaBalance(balance)),
     )
   return createElement('div', { style: accountBlockStyle },
-    // 折叠账号只留窗口条（Magpie 原生的 "brief" 卡片也是这个读法）：
-    // 账号名与套餐属于详情信息，展开后再显示。
-    showAccountName && !compact && createElement('div', { style: accountNameRowStyle },
+    showAccountName && (!compact || quota.provider === 'codex') && createElement('div', { style: accountNameRowStyle },
       createElement('span', { style: accountNameStyle, title: quota.user ?? undefined }, quotaAccountLabel(quota, fallbackName)),
       quota.user !== null && quota.alias !== null && createElement('span', { style: accountSecondaryStyle }, quota.user),
       quota.active === true && createElement('span', { style: activeBadgeStyle }, t('usage.quotaActiveAccount')),
-      quota.plan !== null && createElement('span', { style: accountPlanStyle }, quota.plan),
+      !compact && quota.plan !== null && createElement('span', { style: accountPlanStyle }, quota.plan),
     ),
     quota.error !== null && quota.error !== undefined && createElement('div', { style: quotaErrorStyle },
       t('usage.quotaReadFailed', { reason: quota.error }),
@@ -510,9 +510,8 @@ export function createQuotaGroupHeader(input: {
 }): ReactElement {
   const { group, t, expanded, onToggle } = input
   const activeAccount = group.accounts.find((quota) => quota.active === true)
-  const summary = activeAccount === undefined
-    ? group.accounts[0]
-    : activeAccount
+  const accountUnknown = group.provider === 'codex' && group.accounts.length > 1 && activeAccount === undefined
+  const summary = accountUnknown ? undefined : activeAccount ?? group.accounts[0]
   // 组头摘要：窗口余量优先；没有窗口时退回金额余额（New-API 类厂商只有余额）。
   const summaryBalance = summary === undefined ? null : parseQuotaBalance(summary.balance)
   const summaryLabel = summary !== undefined && summary.windows.length > 0
@@ -534,6 +533,7 @@ export function createQuotaGroupHeader(input: {
     }),
     createElement('strong', { style: { fontSize: uiFontSize(13), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: group.name || group.provider }, quotaGroupTitle(group)),
     group.accounts.length > 1 && createElement('span', { style: groupCountStyle }, t('usage.quotaGroupAccounts', { count: group.accounts.length })),
+    accountUnknown && createElement('span', { style: groupSummaryStyle }, t('usage.quotaActiveAccountUnknown')),
     summaryLabel !== '' && createElement('span', { style: groupSummaryStyle, title: summaryBalance?.raw }, summaryLabel),
     onToggle !== null && createElement('button', {
       type: 'button',

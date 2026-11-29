@@ -430,7 +430,8 @@ test('会话快照严格区分本会话账号与同厂商的其它账号', async
 })
 
 /** 构造会话级 Magpie 快照响应，配额的账号来自 `accounts`。 */
-function magpieSlotRpc(accounts: (includeRoute: boolean) => unknown, routeAccount: string | null, sessionName?: string) {
+function magpieSlotRpc(accounts: (includeRoute: boolean) => unknown, routeAccount: string | null, sessionName?: string,
+  upstreamProvider = 'workbuddy', providerAccounts: readonly MagpieQuota[] = []) {
   return {
     call: async (_channel: string, method: string, payload: unknown) => {
       if (method.endsWith('/session/get')) {
@@ -450,13 +451,14 @@ function magpieSlotRpc(accounts: (includeRoute: boolean) => unknown, routeAccoun
             session: { id: 'provider-session', agent: 'claude', calls: 1, errors: 0, inputTokens: 20, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 },
             routeStatus: includeRoute ? 'available' : 'not-requested',
             route: includeRoute ? {
-              asked: 'auto/deepseek-v4.1-flash', group: null, rule: null, model: 'workbuddy/deepseek-v4.1-flash', effort: null,
+              asked: 'auto/deepseek-v4.1-flash', group: null, rule: null, model: `${upstreamProvider}/deepseek-v4.1-flash`, effort: null,
               tries: [], done: true, status: '200', served: 'deepseek-v4.1-flash', providerAccount: routeAccount,
             } : null,
-            upstreamProvider: includeRoute ? 'workbuddy' : null,
-            upstreamProviders: includeRoute ? ['workbuddy'] : [],
+            upstreamProvider: includeRoute ? upstreamProvider : null,
+            upstreamProviders: includeRoute ? [upstreamProvider] : [],
             quotaStatus: includeRoute ? 'available' : 'provider-unavailable',
             quotas: includeRoute ? accounts(true) : accounts(false),
+            providerAccounts,
           },
         },
       }
@@ -596,6 +598,34 @@ test('Codex quota trigger derives the ring from used percentage even before rout
   assert.match(markup, /conic-gradient/u, 'a detected Codex quota should keep the circular readout')
   assert.match(markup, /90/u, 'the ring should derive remaining quota from used percentage')
   assert.doesNotMatch(textOf(trigger.props?.children), /Magpie/u, 'the fallback label should not replace a detected quota')
+})
+
+test('multi-account Codex displays the routed account and uses its quota in the trigger', async (t) => {
+  const { mount } = registerSlot(t)
+  const older = quota({ provider: 'codex', name: 'Codex', user: 'old@example.com', windows: [creditWindow({ name: '5 hours', remainingPercent: 40 })] })
+  const current = quota({ provider: 'codex', name: 'Codex', user: 'new@example.com', alias: 'Current Codex', active: true,
+    windows: [creditWindow({ name: '5 hours', remainingPercent: 89 })] })
+  const idle = quota({ provider: 'codex', name: 'Codex', user: 'idle@example.com', windows: [creditWindow({ name: '5 hours', remainingPercent: 99 })] })
+  const view = mount(magpieSlotRpc((includeRoute) => includeRoute ? [older, current] : [], 'New@Example.com', undefined, 'codex', [idle]))
+  const panel = await openQuotaTab(view)
+  const text = textOf(panel)
+  assert.match(text, /3 个账号/u)
+  assert.match(text, /Current Codex.*使用中/u)
+  assert.match(text, /idle@example\.com/u)
+  assert.match(text, /上游账号.*Current Codex/u)
+  assert.match(textOf((await waitForTrigger(view)).props?.children), /89/u)
+})
+
+test('multi-account Codex displays unknown attribution and leaves the trigger without an account quota', async (t) => {
+  const { mount } = registerSlot(t)
+  const accounts = ['first', 'second'].map((name) => quota({ provider: 'codex', name: 'Codex',
+    user: `${name}@example.com`, windows: [creditWindow({ name: '5 hours', remainingPercent: 89 })] }))
+  const view = mount(magpieSlotRpc(() => accounts, null, undefined, 'codex'))
+  const text = textOf(await openQuotaTab(view))
+  assert.match(text, /当前账号未知/u)
+  assert.match(text, /first@example\.com.*second@example\.com/u)
+  assert.doesNotMatch(text, /使用中/u)
+  assert.doesNotMatch(JSON.stringify((await waitForTrigger(view)).props?.children), /conic-gradient/u)
 })
 
 test('只有积分额度时入口显示剩余积分而不是 0% 空环', async (t) => {

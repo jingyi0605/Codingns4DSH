@@ -310,7 +310,7 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
         // 否则本机与远端使用相同 Agent/Provider/模型时会互相复用上游结果。
         const magpieSnapshot = routeChanged ? undefined : snapshotRef.current?.magpie
         const includeRoute = magpieSnapshot !== null && magpieSnapshot !== undefined
-          && (openRef.current || shouldResolveMagpieQuota(magpieSnapshot))
+          && (openRef.current || shouldResolveMagpieQuota(magpieSnapshot) || hasMultipleCodexQuotaAccounts(magpieSnapshot))
         const cached = subscriptionUsageCache.get(cacheKey)
         // New-API 的余额和 Token 日志可能随 Key/钱包状态快速变化，且旧结果
         // 容易把历史日志投影到当前站点；每次刷新都重新读取，Sub2API 仍复用原缓存。
@@ -893,10 +893,14 @@ function MagpieRoutePanel({ rpc, usage, quotas, t, expandedGroups, onToggleGroup
   readonly requestsDialogRef?: RefObject<HTMLDivElement | null>
 }): ReactElement {
   const route = usage.route
-  const groups = groupQuotasByProvider(quotas)
+  const siblingAccounts = usage.providerAccounts ?? []
+  const accounts = hasMultipleCodexQuotaAccounts(usage)
+    ? [...quotas, ...siblingAccounts.filter((quota) => quota.provider === 'codex')]
+    : quotas
+  const groups = groupQuotasByProvider(accounts)
   const sessionAccount = route?.providerAccount ?? null
   const requestSessionId = usage.requestSessionId ?? usage.session?.id ?? usage.sessionId
-  const quotaMessage = magpieQuotaUnavailableMessage(usage, quotas, t)
+  const quotaMessage = magpieQuotaUnavailableMessage(usage, accounts, t)
   const routeStatus = usage.routeStatus === 'no-route'
     ? t('usage.magpieRouteNoRequests')
     : usage.routeStatus === 'session-unavailable'
@@ -911,7 +915,8 @@ function MagpieRoutePanel({ rpc, usage, quotas, t, expandedGroups, onToggleGroup
   const routeRows = route === null ? [] : [
     [t('usage.magpieRouteGroup'), route.group],
     [t('usage.magpieRouteRule'), route.rule],
-    [t('usage.magpieRouteAccount'), routeAccountLabel(route.providerAccount ?? null, usage.upstreamProviders ?? [], [...quotas, ...(usage.providerAccounts ?? [])])],
+    [t('usage.magpieRouteAccount'), routeAccountLabel(sessionAccount,
+      usage.upstreamProvider === null ? [] : [usage.upstreamProvider], [...quotas, ...siblingAccounts])],
     [t('usage.magpieEffort'), route.effort],
     [t('usage.magpieRequestStatus'), route.status === null ? null : `${route.done === true ? t('usage.magpieRouteDone') : route.done === false ? t('usage.magpieRouteRunning') : ''}${route.status}`],
   ] as const
@@ -939,8 +944,8 @@ function MagpieRoutePanel({ rpc, usage, quotas, t, expandedGroups, onToggleGroup
                 nowMs: Date.now(),
                 // 单账号厂商由组头承担名称，账号块不再重复。
                 showAccountName: multiple,
-                // 组未展开时只留会话账号的明细，其余账号折叠成余量行。
-                compact: multiple && !expanded && quota.active !== true && (sessionAccount === null || quota.user !== sessionAccount),
+                compact: multiple && !expanded && quota.active !== true
+                  && (group.provider === 'codex' || sessionAccount === null || quota.user !== sessionAccount),
                 fallbackName: group.name === '' ? group.provider : group.name,
               }),
             )),
@@ -1304,7 +1309,14 @@ export function retainMagpieAfterRouteRefresh(
   if (next !== null && next.magpie !== null && !shouldRetainMagpieSnapshot(previousMagpie, next.magpie)) return next
   return {
     ...previous,
-    magpie: { ...previousMagpie, routeStatus: next?.magpie?.routeStatus ?? 'unavailable', route: null },
+    magpie: {
+      ...previousMagpie,
+      routeStatus: next?.magpie?.routeStatus ?? 'unavailable',
+      route: null,
+      quotas: previousMagpie.quotas.map((quota) => quota.provider === 'codex' && quota.active === true
+        ? { ...quota, active: false }
+        : quota),
+    },
   }
 }
 
@@ -1924,10 +1936,16 @@ function shouldResolveMagpieQuota(usage: MagpieUsageSnapshot | null | undefined)
   if (usage === null || usage === undefined) return false
   if (usage.session === null) return true
   if (usage.quotaStatus !== 'available') return usage.upstreamProvider === null
+  if (usage.routeStatus === 'not-requested' && hasMultipleCodexQuotaAccounts(usage)) return true
   return usage.sessionId !== null && usage.session !== null && (usage.quotas?.length ?? 0) === 0
 }
-function resolveMagpieQuotaRemaining(usage: MagpieUsageSnapshot): number | null {
-  for (const quota of usage.quotas ?? []) {
+
+function hasMultipleCodexQuotaAccounts(usage: MagpieUsageSnapshot): boolean {
+  return [...(usage.quotas ?? []), ...(usage.providerAccounts ?? [])].filter((quota) => quota.provider === 'codex').length > 1
+}
+
+function resolveMagpieQuotaRemaining(quotas: readonly MagpieQuota[]): number | null {
+  for (const quota of quotas) {
     for (const window of quota.windows) {
       // A few Magpie responses report only `used`; the quota card derives the same
       // remaining share, so the compact trigger must use that normalized value too.
@@ -1950,9 +1968,11 @@ type MagpieTriggerReadout =
   | { readonly kind: 'credits'; readonly text: string }
   | { readonly kind: 'label' }
 function resolveMagpieTriggerReadout(usage: MagpieUsageSnapshot): MagpieTriggerReadout {
-  const remaining = resolveMagpieQuotaRemaining(usage)
+  const quotas = usage.upstreamProvider === 'codex' && hasMultipleCodexQuotaAccounts(usage)
+    ? (usage.quotas ?? []).filter((quota) => quota.provider === 'codex' && quota.active === true)
+    : usage.quotas ?? []
+  const remaining = resolveMagpieQuotaRemaining(quotas)
   if (remaining !== null) return { kind: 'ring', percent: remaining }
-  const quotas = usage.quotas ?? []
   const balance = resolveQuotaBalanceLabel(quotas)
   if (balance !== null) return { kind: 'money', text: balance }
   const credits = resolveQuotaCreditsLabel(quotas)
