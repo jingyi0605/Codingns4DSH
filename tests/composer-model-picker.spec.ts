@@ -53,18 +53,18 @@ function mirroredSlots() {
 const nativeSlots = { right: 'conversation.input.right', model: 'conversation.input.model' }
 
 // Reproduce the native toolbar hierarchy; the production plugin supplies all tested overrides.
-function composer(id: string, slots: typeof nativeSlots, adapter: string, control = 'button'): string {
+function composer(id: string, slots: typeof nativeSlots, adapter: string, control = 'button', wrapped = false): string {
   return `<div data-composer-card id="${id}"><div class="fixture_row"><div class="fixture_tools">Tools</div>
     <div class="fixture_trailing"><div class="fixture_standardControls">
       <div data-slot="${slots.right}" style="display:contents">
         <div data-codingns-agent="${adapter}" style="flex:none;width:24px">A</div>
-        <div class="codingns4dsh-model-root" style="min-width:0;display:${adapter === 'dsh' ? 'none' : 'inline-flex'};flex:1 1 min(360px,45cqw)">
+        ${wrapped ? '<div data-slot-item style="display:contents">' : ''}<div class="codingns4dsh-model-root" style="min-width:0;display:${adapter === 'dsh' ? 'none' : 'inline-flex'};flex:1 1 min(360px,45cqw)">
           <button data-picker="external" style="width:100%;min-width:0;display:inline-flex;align-items:center">
             <span class="codingns4dsh-model-icon" style="width:16px">M</span>
             <span class="codingns4dsh-model-name" style="min-width:0;max-width:150px;overflow:hidden;white-space:nowrap">A very long external model name</span>
             <span class="codingns4dsh-model-effort">high</span><span>⌄</span>
           </button>
-        </div><span data-menu-anchor hidden></span>
+        </div>${wrapped ? '</div>' : ''}<span data-menu-anchor hidden></span>
       </div>
       <div data-slot="${slots.model}" style="display:contents"><${control} data-picker="native" aria-haspopup="menu" aria-expanded="true" aria-controls="${id}-menu" style="width:900px">${control === 'select' ? '<option>A very long native model name</option>' : 'Native model'}</${control}></div>
     </div><button data-send style="flex:none;width:34px;height:34px" onclick="this.dataset.clicked='true'">↑</button></div>
@@ -75,7 +75,10 @@ test('original and mirrored composers keep one model picker, responsive sizing, 
   const browser = await headlessBrowser(t)
   if (browser === undefined) return
   const css = composerStyles()
-  for (const { slots, control } of [nativeSlots, mirroredSlots()].flatMap(slots => ['button', 'select'].map(control => ({ slots, control })))) {
+  const variants = [nativeSlots, mirroredSlots()].flatMap(slots => [
+    { slots, control: 'button', wrapped: false }, { slots, control: 'select', wrapped: true },
+  ])
+  for (const { slots, control, wrapped } of variants) {
     await browser.command('Page.enable')
     const { frameTree } = await browser.command('Page.getFrameTree')
     await browser.command('Page.setDocumentContent', { frameId: frameTree.frame.id, html: `<style>
@@ -83,7 +86,7 @@ test('original and mirrored composers keep one model picker, responsive sizing, 
       .fixture_row{display:flex;flex-wrap:wrap;gap:12px;min-width:0;container-type:inline-size}
       .fixture_tools{display:flex;flex:none;width:100px}.fixture_trailing{display:flex;align-items:center;min-width:0;flex:none;gap:12px;margin-left:auto}
       .fixture_standardControls{display:flex;align-items:center;min-width:0;gap:12px}
-      ${css}</style>${composer('main', slots, 'codex', control)}${composer('side', slots, 'dsh', control)}` })
+      ${css}</style>${composer('main', slots, 'codex', control, wrapped)}${composer('side', slots, 'dsh', control, wrapped)}` })
     for (const width of [390, 768, 1200]) {
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false })
       for (const adapter of ['codex', 'grok', 'claude-code', 'dsh', 'codex']) {
@@ -102,6 +105,7 @@ test('original and mirrored composers keep one model picker, responsive sizing, 
           return { main: pickers(main), side: pickers(document.querySelector('#side')), sendHit: hit === send,
             sent: send.dataset.clicked === 'true', noOverlap: picker.getBoundingClientRect().right <= rect.left,
             pickerWidth: picker.getBoundingClientRect().width,
+            externalMaxWidth: getComputedStyle(main.querySelector('.codingns4dsh-model-root')).maxWidth,
             nativeWidth: document.querySelector('#side [data-picker="native"]').getBoundingClientRect().width,
             rowWidth: main.querySelector('.fixture_row').getBoundingClientRect().width,
             iconVisible: visible(main.querySelector('.codingns4dsh-model-icon')),
@@ -115,6 +119,7 @@ test('original and mirrored composers keep one model picker, responsive sizing, 
         assert.equal(result.noOverlap, true)
         assert.equal(result.fits, true)
         assert.ok(result.pickerWidth > 0)
+        assert.notEqual(result.externalMaxWidth, 'none')
         assert.ok(result.nativeWidth <= Math.min(control === 'select' ? 150 : 360, result.rowWidth * 0.45) + 1, 'Native model width must remain constrained')
         if (adapter !== 'dsh') {
           assert.equal(result.iconVisible, width < 769)

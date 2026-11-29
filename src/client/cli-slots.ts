@@ -101,6 +101,7 @@ function installComposerStyles(): void {
   style.dataset.pluginCss = CLI_STYLE_ID
   const modelSlot = composerSlotSelector('conversation.input.model')
   const rightSlot = composerSlotSelector('conversation.input.right')
+  const modelPicker = `:is(${rightSlot} > .codingns4dsh-model-root, ${rightSlot} > [data-slot-item] > .codingns4dsh-model-root)`
   style.textContent = [
     // 每个输入框只读取自己的适配器；主会话与右侧子会话可以同时使用不同 Agent。
     `[data-composer-card]:has([data-codingns-agent]:not([data-codingns-agent="dsh"])) ${modelSlot}{display:none!important}`,
@@ -113,7 +114,7 @@ function installComposerStyles(): void {
     '[data-composer-card] [data-model-compact] .codingns4dsh-model-root .codingns4dsh-model-effort{display:none!important}',
     '[data-composer-card] [data-model-compact] .codingns4dsh-model-root .codingns4dsh-model-icon{display:block!important;flex:none}',
     `[data-composer-card] > div:has(${rightSlot}) > div:has(> ${rightSlot}){min-width:0;width:0;flex:1 1 0}`,
-    `[data-composer-card] > div:has(${rightSlot}) ${rightSlot} > .codingns4dsh-model-root{min-width:0;max-width:min(360px,45cqw);flex:1 1 min(360px,45cqw)}`,
+    `[data-composer-card] > div:has(${rightSlot}) ${modelPicker}{min-width:0;max-width:min(360px,45cqw);flex:1 1 min(360px,45cqw)}`,
     `[data-composer-card] > div:has(${rightSlot}) ${modelSlot} > select{width:100%;min-width:0;max-width:min(150px,45cqw);flex:1 1 min(150px,45cqw);overflow:hidden;white-space:nowrap}`,
     `[data-composer-card] > div:has(${rightSlot}) ${modelSlot} > button{width:100%;min-width:0;max-width:min(360px,45cqw);overflow:hidden;white-space:nowrap}`,
     // 与 DSH 原生同类控件一致（权限选择器 460px、预设标签 540px 都用容器查询）：
