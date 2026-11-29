@@ -10,7 +10,7 @@ const sessionSchema = z.object({
   title: z.string(),
   titleProjection: z.object({ kind: z.enum(['cached', 'sequenced']), asOfSeq: z.number().int(), values: z.object({ title: z.string().nullable() }) }).optional(),
   status: z.string(), activity: z.enum(['running', 'idle', 'unknown']).optional(), updatedAt: z.number(), blank: z.boolean(),
-  adapterId: z.string().optional(), origin: z.literal('subagent').optional(), parentSessionId: z.string().optional(),
+  adapterId: z.string().optional(), origin: z.enum(['subagent', 'side']).optional(), parentSessionId: z.string().optional(),
 })
 const workspaceSchema = z.object({
   key: z.string(), hostId: z.string(), targetHostId: z.string().nullable(), workspaceId: z.string(),

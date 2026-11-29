@@ -32,7 +32,7 @@ export interface PeerHostVirtualSessionSummary {
   readonly blank: boolean
   readonly cwd?: string
   readonly adapterId?: string
-  readonly origin?: 'subagent'
+  readonly origin?: PeerHostSessionRecord['origin']
   readonly parentSessionId?: string
   readonly projections: PeerHostSessionTitleProjection
 }

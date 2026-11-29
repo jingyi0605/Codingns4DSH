@@ -182,7 +182,7 @@ function toRemoteSessionSource(sessionId: string, session: Record<string, unknow
     activity: readRemoteSessionActivity(session),
     updatedAt: readTime(session),
     ...(adapterId === undefined ? {} : { adapterId }),
-    ...(session?.origin === 'subagent' ? { origin: 'subagent' } : {}),
+    ...(session?.origin === 'subagent' || session?.origin === 'side' ? { origin: session.origin } : {}),
     ...(parentSessionId === null ? {} : { parentSessionId }),
   }
 }

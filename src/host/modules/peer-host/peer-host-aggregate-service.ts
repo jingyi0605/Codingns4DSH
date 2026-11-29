@@ -10,7 +10,7 @@ export interface AggregateSessionSource {
   /** DSH 原生会话是否仍处于待首条消息的临时状态。 */
   readonly blank: boolean
   readonly adapterId?: string
-  readonly origin?: 'subagent'
+  readonly origin?: PeerHostSessionRecord['origin']
   readonly parentSessionId?: string
 }
 

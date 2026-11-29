@@ -419,7 +419,7 @@ function sessionStats(
   // 不能把孙级 Agent 混入顶部的“个数”和停止分组。
   const catalogEntries = catalogs[root]?.entries ?? []
   const catalogChildren = catalogEntries.flatMap((entry) => entry.kind === 'child' ? [entry.id] : [])
-  const summaryChildren = Object.values(summaries).filter((summary) => summary.parentId === root).map((summary) => summary.id)
+  const summaryChildren = Object.values(summaries).filter((summary) => summary.origin !== 'side' && summary.parentId === root).map((summary) => summary.id)
   const childIds = new Set([...summaryChildren, ...catalogChildren])
   let runningCount = 0
   for (const id of childIds) {

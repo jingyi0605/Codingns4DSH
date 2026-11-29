@@ -27,6 +27,7 @@ test('远端摘要用 workspace/follow 首帧和 session/list 组装工作区会
             { sessionId: 'session-done', cwd: '/Users/dev/project-a', updatedAt: 10, blank: false, completed: true },
             { sessionId: 'session-error', cwd: '/Users/dev/project-a', updatedAt: 9, blank: false, status: 'failed' },
             { sessionId: 'session-archived', cwd: '/Users/dev/project-a', updatedAt: 7, blank: false },
+            { sessionId: 'session-side', cwd: '/Users/dev/project-a', projections: { values: { title: '侧栏对话' } }, origin: 'side', parentSessionId: 'session-a' },
             { sessionId: 'session-subagent', cwd: '/Users/dev/project-a', updatedAt: 8, blank: true, origin: 'subagent' },
           ],
         }
@@ -34,7 +35,7 @@ test('远端摘要用 workspace/follow 首帧和 session/list 组装工作区会
       stream(request) {
         calls.push(`${request.method}:${String(request.scope.targetHostId)}:${JSON.stringify(request.payload ?? null)}`)
         const frames = [
-          { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', title: '项目 A', path: '/Users/dev/project-a', sessionIds: ['session-a', 'session-b', 'session-done', 'session-error', 'session-archived', 'session-subagent'] }], archivedSessionIds: ['session-archived'], pinnedSessionIds: [] } },
+          { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', title: '项目 A', path: '/Users/dev/project-a', sessionIds: ['session-a', 'session-b', 'session-done', 'session-error', 'session-archived', 'session-subagent', 'session-side'] }], archivedSessionIds: ['session-archived'], pinnedSessionIds: [] } },
           { type: 'upsert', workspace: { workspaceId: 'workspace-b' } },
         ]
         let index = 0
@@ -65,6 +66,7 @@ test('远端摘要用 workspace/follow 首帧和 session/list 组装工作区会
       { sessionId: 'session-b', title: '', status: 'idle', activity: 'unknown', updatedAt: 11, blank: true },
       { sessionId: 'session-done', title: 'project-a', status: 'completed', activity: 'idle', updatedAt: 10, blank: false },
       { sessionId: 'session-error', title: 'project-a', status: 'failed', activity: 'idle', updatedAt: 9, blank: false },
+      { sessionId: 'session-side', title: '侧栏对话', status: 'idle', activity: 'unknown', updatedAt: 0, blank: false, origin: 'side', parentSessionId: 'session-a' },
     ],
     // 归档会话单独归类：原生侧栏默认隐藏，但归档入口与取消归档路由需要它们。
     archivedSessions: [

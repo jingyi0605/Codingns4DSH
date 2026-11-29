@@ -15,7 +15,7 @@ export interface SessionIdentityEvidence {
   readonly version: number
   readonly isSeeded: boolean
   readonly parentSession?: string
-  readonly origin?: 'subagent'
+  readonly origin?: DshSessionHeaderLike['origin']
 }
 
 export type PersistedDeletionPhase =
