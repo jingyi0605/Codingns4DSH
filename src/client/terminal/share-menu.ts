@@ -30,7 +30,7 @@ export function TerminalShareMenu({ sharing, snapshot, sessionId, anchor, t, onC
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [now, setNow] = useState(Date.now)
-  const requestRef = useRef<TerminalTextSnapshot>()
+  const requestRef = useRef<TerminalTextSnapshot>(undefined)
 
   useEffect(() => {
     setLimit(5)

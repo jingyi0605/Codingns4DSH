@@ -162,7 +162,7 @@ test('Magpie dashboard renders as a flat page region rather than a modal overlay
   assert.doesNotMatch(markup, /aria-label="返回当前对话"|codingns-magpie-close/u, 'the page no longer renders its own back button; DSH owns that affordance')
   assert.doesNotMatch(markup, /codingns-magpie-brand|codingns-magpie-mark/u, 'the page no longer renders its own brand block')
   assert.match(markup, /codingns-magpie-periods\{flex-direction:row;overflow:auto/u, 'period controls remain usable on narrow screens')
-  assert.match(markup, /html\[data-codingns-mobile-sidebar=&quot;on&quot;\] \.codingns-magpie-page\{padding-left:0/u, 'a hidden mobile sidebar keeps the page full width instead of indenting it by the frame leading clearance')
+  assert.match(markup, /html\[data-codingns-mobile-sidebar="on"\] \.codingns-magpie-page\{padding-left:0/u, 'a hidden mobile sidebar keeps the page full width instead of indenting it by the frame leading clearance')
   assert.match(markup, /\.codingns-magpie-topbar\{[^}]*var\(--mp-leading-inset\)/u, 'only the header row clears the floating logo button')
   const drawerRule = /html \[data-sidebar-drawer\] \.codingns-magpie-page\{([^}]*)\}/u.exec(markup)?.[1] ?? ''
   assert.ok(drawerRule.includes('padding-left:0'), 'DSH native drawer mode must not indent the whole page by its leading clearance')

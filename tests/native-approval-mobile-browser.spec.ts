@@ -14,6 +14,10 @@ test('native permission menu opens by touch while running/queued, saves for next
   await mkdir(output, { recursive: true })
   const bundleDir = await mkdtemp(join(tmpdir(), 'approval-browser-bundle-'))
   await build({ config: false, entry: ['tests/fixtures/native-approval-browser.ts'], outDir: bundleDir, platform: 'browser', target: 'es2022', format: 'iife', clean: false, dts: false, sourcemap: false,
+    alias: {
+      '@deepseek-ai/dsh-client-ui-primitives': join(process.cwd(), 'node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/index.ts'),
+      '@deepseek-ai/dsh-client-ui-slots': join(process.cwd(), 'node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'),
+    },
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.MODE': '"production"' }, loader: { '.png': 'dataurl', '.svg': 'dataurl' }, deps: { alwaysBundle: () => true, onlyBundle: false },
     plugins: [{ name: 'native-permission-source', resolveId(id: string) { if (id.endsWith('native-permission.js?raw')) return '\0native-permission' }, async load(id: string) { if (id === '\0native-permission') return `export default ${JSON.stringify(await readFile(nativeSource, 'utf8'))}` } }],
   })

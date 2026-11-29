@@ -183,7 +183,7 @@ test('同文件与跨文件动态导入共存时，仍转换并校验每个真�
 
 test('未知转换格式、非法相对路径、缺失共享块和同步循环在产物写入前失败', () => {
   assert.throws(() => transformClientChunk('require("../escape.js")', chunk('bundle.js', '')), /相对同步/u)
-  assert.throws(() => transformClientChunk('require("react-dom")', chunk('bundle.js', '')), /单实例表/u)
+  assert.throws(() => transformClientChunk('require("react-dom/server")', chunk('bundle.js', '')), /单实例表/u)
   assert.throws(() => transformClientChunk('require(name)', chunk('bundle.js', '')), /计算式/u)
   assert.throws(() => transformClientChunk('import("./client.engine.js")', chunk('bundle.js', '', ['client.engine.js'])), /没有可转换/u)
   const entry = chunk('bundle.js', '')

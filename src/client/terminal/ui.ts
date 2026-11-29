@@ -662,8 +662,8 @@ function TerminalCleanup({ webTerminals, locale, sidebarRight, recoverSession, i
   // 恢复只应覆盖“首次装配、刚打开的会话和当前会话切换”三类边沿。
   // 旧逻辑把 inventoryRevision 当成全量刷新信号，且每次 mountedSessionId 改变
   // 都遍历全部 openTabs，导致点一次会话就为所有会话重复请求 terminal/list。
-  const previousOpenSessions = useRef<Set<string> | undefined>()
-  const previousMountedSession = useRef<string | undefined>()
+  const previousOpenSessions = useRef<Set<string> | undefined>(undefined)
+  const previousMountedSession = useRef<string | undefined>(undefined)
   useEffect(() => {
     // 0.1.7 才提供 mounted 会话 observable；旧版本保留原有 Guide 挂载路径。
     if (!remoteReady || mounted === undefined) return

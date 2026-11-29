@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { clientChunkBanner, nativeClientChunksPlugin } from './scripts/client-chunks.mjs'
+import { CLIENT_EXTERNALS, clientChunkBanner, nativeClientChunksPlugin } from './scripts/client-chunks.mjs'
 
 const require = createRequire(import.meta.url)
 const XTERM_CSS_ID = '@xterm/xterm/css/xterm.css'
@@ -25,8 +25,8 @@ export default defineConfig({
   sourcemap: true,
   clean: false,
   deps: {
-    neverBundle: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
-    alwaysBundle: (specifier) => specifier !== 'react' && specifier !== '@deepseek-ai/dsh-client-ui-primitives',
+    neverBundle: [...CLIENT_EXTERNALS],
+    alwaysBundle: (specifier) => !CLIENT_EXTERNALS.has(specifier),
   },
   plugins: [nativeClientChunksPlugin(), {
     name: 'codingns4dsh:xterm-css-text',

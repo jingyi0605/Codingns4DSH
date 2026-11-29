@@ -631,8 +631,8 @@ function MagpieUsagePopover({ rpc, usage, t, onPolicyChange = () => {}, policyPe
   readonly expandedGroups?: readonly string[]
   readonly onToggleGroup?: (provider: string) => void
   readonly placement?: { readonly left: number; readonly width: number }
-  readonly popoverRef?: RefObject<HTMLDivElement>
-  readonly requestsDialogRef?: RefObject<HTMLDivElement>
+  readonly popoverRef?: RefObject<HTMLDivElement | null>
+  readonly requestsDialogRef?: RefObject<HTMLDivElement | null>
 }): ReactElement {
   const aggregateRows = usage.aggregate === null ? [] : [
     [t('usage.magpieRequests'), formatMagpieNumber(usage.aggregate.calls)],
@@ -890,7 +890,7 @@ function MagpieRoutePanel({ rpc, usage, quotas, t, expandedGroups, onToggleGroup
   readonly t: CodingNsTranslator
   readonly expandedGroups: readonly string[]
   readonly onToggleGroup: (provider: string) => void
-  readonly requestsDialogRef?: RefObject<HTMLDivElement>
+  readonly requestsDialogRef?: RefObject<HTMLDivElement | null>
 }): ReactElement {
   const route = usage.route
   const groups = groupQuotasByProvider(quotas)
@@ -1012,7 +1012,7 @@ export function MagpieRouteRequests({ rpc, sessionId, sessionName, agent, t, req
   readonly sessionName: string | null
   readonly agent: string
   readonly t: CodingNsTranslator
-  readonly requestsDialogRef?: RefObject<HTMLDivElement>
+  readonly requestsDialogRef?: RefObject<HTMLDivElement | null>
 }): ReactElement {
   const enabled = canReadMagpieSessionRequests(sessionId, agent)
   const [open, setOpen] = useState(false)
@@ -1169,7 +1169,7 @@ function MagpieSessionRequestsDialog({ sessionId, sessionName, agent, page, offs
   readonly error: boolean
   readonly t: CodingNsTranslator
   readonly onClose: () => void
-  readonly dialogRef?: RefObject<HTMLDivElement>
+  readonly dialogRef?: RefObject<HTMLDivElement | null>
   readonly onOffsetChange: (value: number) => void
   readonly onRetry: () => void
 }): ReactElement {
@@ -1449,7 +1449,7 @@ function ResetConfirmDialog({ count, pending, result, error, t, onCancel, onConf
   readonly onCancel: () => void
   readonly onConfirm: () => void
   readonly onClose: () => void
-  readonly dialogRef: RefObject<HTMLDivElement>
+  readonly dialogRef: RefObject<HTMLDivElement | null>
 }): ReactElement {
   const finished = result !== null || error !== null
   const message = pending

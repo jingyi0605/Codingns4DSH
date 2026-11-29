@@ -606,8 +606,8 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const hoverOpenTimer = useRef<ReturnType<typeof setTimeout>>()
-  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout>>()
+  const hoverOpenTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const pinnedRef = useRef(false)
   const setCatalogOpenRef = useRef(props.setCatalogOpen)
   setCatalogOpenRef.current = props.setCatalogOpen

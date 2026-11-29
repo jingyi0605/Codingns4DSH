@@ -137,7 +137,7 @@ export function SessionChangedFilesView(props: SessionChangedFilesViewProps): Re
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const requestGeneration = useRef(0)
-  const inFlightLoad = useRef<Promise<void>>()
+  const inFlightLoad = useRef<Promise<void>>(undefined)
 
   const load = (foreground = false, forceSnapshot = false): Promise<void> => {
     // 同一轮请求尚未结束时，后续的定时器和本地通知只复用它，避免旧响应交错覆盖新状态。

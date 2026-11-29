@@ -1,7 +1,7 @@
-import * as React from '../../node_modules/react/index.js'
-import * as jsx from '../../node_modules/react/jsx-runtime.js'
-import { createRoot } from '../../node_modules/react-dom/client.js'
-import * as primitives from '../../node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js'
+import * as React from 'react'
+import * as jsx from 'react/jsx-runtime'
+import { createRoot } from 'react-dom/client'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import * as store from '../../node_modules/@deepseek-ai/dsh-client-store/lib/index.js'
 import { registerCliConversationSlots } from '../../src/client/cli-slots.js'
 import { createPresentationSlots } from '../fixtures/presentation-slots.js'
@@ -9,7 +9,7 @@ import { resolveCodingNsTranslator } from '../../src/client/locale.js'
 import nativeSource from './native-permission.js?raw'
 const h = React.createElement
 let native: any
-new Function('window', nativeSource)({ __ModuleLoader__: { load({ factory }: any) { native = factory((name: string) => ({ react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/dsh-client-ui-primitives': primitives, '@deepseek-ai/dsh-client-store': store })[name]) } } })
+new Function('window', nativeSource)({ __ModuleLoader__: { load({ factory }: any) { native = factory((name: string) => ({ react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/dsh-client-ui-primitives': primitives, '@deepseek-ai/dsh-client-ui-primitives/client': primitives, '@deepseek-ai/dsh-client-store': store })[name]) } } })
 const slots = createPresentationSlots()
 slots.register({ name: 'root', children: { 'conversation.input.left': { kind: 'list', scope: 'session' }, 'conversation.input.right': { kind: 'list', scope: 'session' }, 'conversation.input.permission': { kind: 'single', scope: 'session' } } } as any, () => null)
 const original = slots.register({ name: 'conversation.input.permission', locale: 'native', inject: () => ({}) } as any, native.PermissionSelect)

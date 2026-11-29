@@ -275,7 +275,7 @@ function PendingTranslationActions(props: {
   const anchorRef = useRef<HTMLSpanElement | null>(null)
   const [targets, setTargets] = useState<readonly PendingTranslationTarget[]>([])
   const [failures, setFailures] = useState<readonly SessionTranslationPendingInput[]>([])
-  const pollingRef = useRef<ReturnType<typeof startSerialPolling>>()
+  const pollingRef = useRef<ReturnType<typeof startSerialPolling>>(undefined)
   const { adapterId, enabled } = useCliSessionTranslationState(props.sessionId, props.services.rpc)
   const store = props.services.settings
   const settings = useSyncExternalStore(store.subscribe.bind(store), store.getSnapshot.bind(store), store.getSnapshot.bind(store))
@@ -758,7 +758,7 @@ interface AssistantReasoningBlockProps {
   readonly running: boolean
   readonly hidden: boolean
   readonly reveal: () => void
-  readonly useGroupAction?: (hidden: boolean, reveal: () => void) => React.RefObject<HTMLDivElement>
+  readonly useGroupAction?: (hidden: boolean, reveal: () => void) => React.RefObject<HTMLDivElement | null>
   readonly useDisclosure?: () => { readonly expanded: boolean; readonly toggle: () => void }
   readonly renderFactorySlot?: TranslationFactorySlot
   readonly markdownLabels: MarkdownTranslationLabels

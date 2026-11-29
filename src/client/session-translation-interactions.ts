@@ -130,7 +130,7 @@ export function NativeTranslatedContent({ sessionId, services, kind, enabled, ch
   readonly enabled: boolean; readonly children: ReactElement
 }): ReactElement {
   const root = useRef<HTMLDivElement>(null)
-  const controller = useRef<ReturnType<typeof watchNativeInteractionText>>()
+  const controller = useRef<ReturnType<typeof watchNativeInteractionText>>(undefined)
   const [fields, setFields] = useState<readonly InteractionTranslationField[]>([])
   const result = useFieldTranslations(services, sessionId, fields, enabled)
   useLayoutEffect(() => {

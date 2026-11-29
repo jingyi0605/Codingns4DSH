@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createContext, runInContext } from 'node:vm'
 import * as React from 'react'
+import * as ReactJsxRuntime from 'react/jsx-runtime'
+import * as ReactDom from 'react-dom'
+import * as ReactDomClient from 'react-dom/client'
 
 const clientBundle = join(dirname(fileURLToPath(import.meta.url)), '../data/build/dist/client/bundle.js')
 const clientSource = join(dirname(fileURLToPath(import.meta.url)), '../src/client/index.ts')
@@ -37,6 +40,9 @@ test('Client Loader factory 在没有 Node process 的浏览器环境中成功�
   // 只提供宿主公开模块与导入阶段需要的浏览器接口，不注入任何 Node 全局。
   const hostModules: Record<string, unknown> = {
     react: React,
+    'react/jsx-runtime': ReactJsxRuntime,
+    'react-dom': ReactDom,
+    'react-dom/client': ReactDomClient,
     '@deepseek-ai/dsh-client-ui-primitives': {},
   }
   const materialize = (id: string): ClientExports => {

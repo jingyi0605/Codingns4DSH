@@ -7,7 +7,9 @@ import { Rolldown } from 'tsdown'
 export const CLIENT_PLUGIN_ID = '@jingyi0605/codingns4dsh'
 export const CLIENT_CHUNK_PATTERN = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/u
 const FACTORY = 'factory: (require) => {'
-const EXTERNALS = new Set(['react', '@deepseek-ai/dsh-client-ui-primitives'])
+export const CLIENT_EXTERNALS = new Set([
+  'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/dsh-client-ui-primitives',
+])
 
 /** 入口保持 bundle.js，分块使用同一个插件 ID 和原生 chunk 字段注册。 */
 export function clientChunkBanner(chunk) {
@@ -89,7 +91,7 @@ export function transformClientChunk(code, chunk) {
       synchronous.add(name)
       const moduleId = name === 'bundle.js' ? CLIENT_PLUGIN_ID : `${CLIENT_PLUGIN_ID}/${name}`
       transformed.overwrite(node.getStart(source), node.end, `require(${JSON.stringify(moduleId)})`)
-    } else if (specifier !== undefined && !EXTERNALS.has(specifier)) {
+    } else if (specifier !== undefined && !CLIENT_EXTERNALS.has(specifier)) {
       throw new Error(`客户端外部依赖未列入原生单实例表：${specifier}`)
     }
     ts.forEachChild(node, visit)
@@ -147,7 +149,7 @@ export function finalizeClientChunks(bundle, edges, emitFile) {
     assertNativeRequires(chunk)
     if (!chunk.isEntry && !CLIENT_CHUNK_PATTERN.test(chunk.fileName)) throw new Error(`非法客户端分块名：${chunk.fileName}`)
     // 同一插件只准保留宿主提供的 React 和 UI 原语实例。
-    if (Object.keys(chunk.modules ?? {}).some((id) => /node_modules[\\/](?:react[\\/]|@deepseek-ai[\\/]dsh-client-ui-primitives[\\/])/u.test(id))) {
+    if (Object.keys(chunk.modules ?? {}).some((id) => /node_modules[\\/](?:react(?:-dom)?[\\/]|@deepseek-ai[\\/]dsh-client-ui-primitives[\\/])/u.test(id))) {
       throw new Error(`客户端分块内联了单实例依赖：${chunk.fileName}`)
     }
   }

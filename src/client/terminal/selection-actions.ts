@@ -99,7 +99,7 @@ interface Props {
 export function TerminalSelectionActions({ selection, view, sessionId, sharing, t, onDismiss }: Props): ReactElement | null {
   const [snapshot, setSnapshot] = useState<TerminalTextSnapshot>()
   const [error, setError] = useState('')
-  const frozenSelection = useRef<TerminalSelectionActionsState>()
+  const frozenSelection = useRef<TerminalSelectionActionsState>(undefined)
   const root = useRef<HTMLDivElement>(null)
   const busyRef = useRef(false)
   const display = snapshot === undefined ? selection : frozenSelection.current

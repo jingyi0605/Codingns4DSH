@@ -2,7 +2,7 @@ import React from 'react'
 
 /** 无浏览器的组件控制测试：保留 Hook 状态并执行订阅清理，不模拟 DOM 或音频设备。 */
 export function createHookRenderer<P, R>(component: (props: P) => R, initialProps: P, options: { readonly checkHookOrder?: boolean } = {}) {
-  const internals = (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED
+  const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
   const cells: any[] = []
   let cursor = 0
   let dirty = true
@@ -52,9 +52,9 @@ export function createHookRenderer<P, R>(component: (props: P) => R, initialProp
       for (let attempts = 0; dirty; attempts++) {
         if (attempts > 30) throw new Error('组件更新没有收敛')
         dirty = false; cursor = 0; effects = []
-        const previous = internals.ReactCurrentDispatcher.current
-        internals.ReactCurrentDispatcher.current = dispatcher
-        try { output = component(props) } finally { internals.ReactCurrentDispatcher.current = previous }
+        const previous = internals.H
+        internals.H = dispatcher
+        try { output = component(props) } finally { internals.H = previous }
         if (options.checkHookOrder && hookCount !== undefined && cursor !== hookCount) {
           throw new Error(`Hook 调用数量变化：${hookCount} → ${cursor}`)
         }
