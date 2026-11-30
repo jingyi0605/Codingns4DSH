@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { createElement } from 'react'
 import type { CodingNsRpcClient } from './features/types.js'
 import { callCodingNsRpc } from './settings-bridge.js'
 import { resolveCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator } from './locale.js'
@@ -56,10 +57,18 @@ export function registerFileManagementContextMenus(
       resolve: (value, signal) => resolveFileActions(value, true, signal),
     }),
   ]
+  const routeDownload = isNonLoopbackWebPage() ? menuService.routeFileDownload?.(value => {
+    const target = readTarget(value)
+    if (!enabled || target === undefined || parseVirtualSessionId(target.sessionId) !== null) return false
+    void downloadFile(target)
+    return true
+  }, createElement) : undefined
 
   return {
     setEnabled(value) { enabled = value },
     dispose() {
+      enabled = false
+      routeDownload?.()
       nativeSave?.dispose()
       for (const dispose of disposers) dispose()
     },
@@ -139,12 +148,17 @@ export function registerFileManagementContextMenus(
       const result = await call('download', target) as { contentBase64: string; fileName?: string; mimeType?: string }
       const blob = new Blob([decodeBase64(result.contentBase64)], { type: result.mimeType ?? 'application/octet-stream' })
       const link = document.createElement('a')
-      link.href = URL.createObjectURL(blob)
+      const url = URL.createObjectURL(blob)
+      link.href = url
       link.download = result.fileName ?? leaf(target.path)
-      document.body.append(link)
-      link.click()
-      link.remove()
-      globalThis.setTimeout(() => URL.revokeObjectURL(link.href), 30_000)
+      try {
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        globalThis.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      }
+      notify(t('fileMenu.downloadStarted'), true)
     } catch (error) {
       notify(errorMessage(error))
     }
@@ -167,6 +181,14 @@ export function registerFileManagementContextMenus(
   function notify(message: string, success = false): void {
     menuService.notify(message, success)
   }
+}
+
+function isNonLoopbackWebPage(): boolean {
+  const location = typeof document === 'undefined' ? undefined : document.location
+  if (location?.protocol !== 'http:' && location?.protocol !== 'https:') return false
+  const hostname = location.hostname.toLowerCase().replace(/\.$/u, '')
+  return hostname !== 'localhost' && !hostname.endsWith('.localhost')
+    && hostname !== '[::1]' && !/^127(?:\.\d{1,3}){3}$/u.test(hostname)
 }
 
 function readTarget(value: unknown): FileTarget | undefined {
