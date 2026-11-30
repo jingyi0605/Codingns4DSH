@@ -378,6 +378,118 @@ test('Magpie Web resends a mutation only when the connection was refused', async
   await service.dispose()
 })
 
+test('Magpie Web replaces an unreachable owned child once when no new port is announced', async () => {
+  const key = '0123456789abcdef'
+  const children: ReturnType<typeof createMockWebChild>[] = []
+  let pagePort = 54371
+  const service = new MagpieWebService({
+    webKey: key,
+    resolveCommand: async () => '/mock/bin/magpie',
+    spawn: (() => {
+      const child = createMockWebChild()
+      children.push(child)
+      const port = pagePort
+      queueMicrotask(() => child.stdout.write(`magpie web on http://127.0.0.1:${port}/\n`))
+      return child
+    }) as typeof import('node:child_process').spawn,
+    fetch: (async (input, init) => {
+      const url = new URL(String(input))
+      if (url.port !== String(pagePort)) throw connectionFailure(url.port)
+      if (url.pathname === '/') return mockWebLogin(url.port, key)
+      assert.equal(new Headers(init?.headers).get('cookie'), `magpie_web_${pagePort}=${key}`)
+      if (url.pathname === '/api/providers') return Response.json({ providers: [] })
+      return Response.json({ port: url.port })
+    }) as typeof fetch,
+  })
+
+  try {
+    assert.deepEqual(await service.requestJson('/api/settings'), { port: '54371' })
+    pagePort = 54372
+    assert.deepEqual(await Promise.all([
+      service.requestJson('/api/settings'),
+      service.requestJson('/api/usage'),
+      service.requestJson('/api/provider/save', { method: 'POST', body: { id: 'synthetic' } }),
+    ]), [{ port: '54372' }, { port: '54372' }, { port: '54372' }])
+    assert.deepEqual(children.map(child => child.exitCode), [0, null])
+  } finally {
+    await service.dispose()
+  }
+})
+
+test('Magpie Web authenticates the new port while a login to the old port is still in flight', async () => {
+  const key = '0123456789abcdef'
+  const child = createMockWebChild()
+  const oldLoginStarted = Promise.withResolvers<void>()
+  const oldLogin = Promise.withResolvers<Response>()
+  let pagePort = 54381
+  let refreshOldLogin = false
+  let newLogins = 0
+  const service = new MagpieWebService({
+    webKey: key,
+    resolveCommand: async () => '/mock/bin/magpie',
+    spawn: (() => {
+      queueMicrotask(() => child.stdout.write(`magpie web on http://127.0.0.1:${pagePort}/\n`))
+      return child
+    }) as typeof import('node:child_process').spawn,
+    fetch: (async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/' && url.port === '54381' && refreshOldLogin) {
+        oldLoginStarted.resolve()
+        return oldLogin.promise
+      }
+      if (url.port !== String(pagePort)) throw connectionFailure(url.port)
+      if (url.pathname === '/') {
+        if (url.port === '54382') newLogins += 1
+        return mockWebLogin(url.port, key)
+      }
+      assert.equal(new Headers(init?.headers).get('cookie'), `magpie_web_${pagePort}=${key}`)
+      if (url.pathname === '/api/providers') return Response.json({ providers: [] })
+      if (url.port === '54381') return new Response(null, { status: 401 })
+      return Response.json({ port: url.port })
+    }) as typeof fetch,
+  })
+
+  let previousRequest: Promise<unknown> | undefined
+  try {
+    await assert.rejects(service.requestJson('/api/settings'), /HTTP 401/u)
+    refreshOldLogin = true
+    previousRequest = service.requestJson('/api/settings')
+    await oldLoginStarted.promise
+    pagePort = 54382
+    child.stdout.write(`magpie web on http://127.0.0.1:${pagePort}/\n`)
+    const restartedRequest = service.requestJson('/api/settings')
+    await new Promise(resolve => setImmediate(resolve))
+    oldLogin.resolve(mockWebLogin('54381', key))
+    assert.deepEqual(await Promise.all([restartedRequest, previousRequest]), [{ port: '54382' }, { port: '54382' }])
+    assert.equal(newLogins, 1)
+  } finally {
+    oldLogin.resolve(mockWebLogin('54381', key))
+    await previousRequest?.catch(() => undefined)
+    await service.dispose()
+  }
+})
+
+function createMockWebChild(): ChildProcess & { stdout: PassThrough } {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null,
+    kill: () => {
+      child.exitCode = 0
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return true
+    },
+  })
+  return child as unknown as ChildProcess & { stdout: PassThrough }
+}
+
+function mockWebLogin(port: string, key: string): Response {
+  return new Response(null, {
+    status: 303,
+    headers: { location: '/', 'set-cookie': `magpie_web_${port}=${key}; Path=/; HttpOnly` },
+  })
+}
+
 function connectionFailure(port: string, code = 'ECONNREFUSED'): TypeError {
   const error = new TypeError('fetch failed')
   Object.defineProperty(error, 'cause', {
