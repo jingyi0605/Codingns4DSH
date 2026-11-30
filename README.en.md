@@ -11,7 +11,7 @@
 
 [简体中文](README.md) · **English**
 
-**Development version `@jingyi0605/codingns4dsh@0.2.3-beta.4` (unpublished)** · DSH minimum **`0.2.2-alpha.2`** (temporary Stage0 tested on `0.2.2-rc.5` and `0.2.3-alpha.3`; newer versions only warn) · Node **`>= 24.9`** · macOS / Linux / Windows
+**Prerelease `@jingyi0605/codingns4dsh@0.2.3-beta.5`** · DSH minimum **`0.2.2-alpha.2`** (temporary Stage0 tested on `0.2.2-rc.5` and `0.2.3-alpha.3`; newer versions only warn) · Node **`>= 24.9`** · macOS / Linux / Windows
 
 Verification ran in two isolated Stage0 profiles on macOS. The `0.2.3-alpha.3` npm CLI needed Cordis components built from the matching upstream tag. The existing Stage0 was not switched. See the [Stage0 verification notes](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md) for scope and limitations.
 
@@ -237,12 +237,10 @@ The account menu shows login status, access method, connection latency and Host 
 
 **Requirements**: DSH `>=0.2.2-alpha.2` (tested with `0.2.3-alpha.3`; newer versions show an unverified-compatibility warning but do not block installation or operation), Node.js `>=24.9`, and pnpm. Persistent terminals on macOS/Linux also require tmux.
 
-The `0.2.3-beta.2` install commands below will work once that version is published.
-
 ### Use the Built-in Web Profile
 
 ```bash
-dsh plugin --profile web add @jingyi0605/codingns4dsh@0.2.3-beta.4
+dsh plugin --profile web add @jingyi0605/codingns4dsh@0.2.3-beta.5
 dsh web
 ```
 
@@ -252,7 +250,7 @@ Create a separate environment from the built-in Web profile:
 
 ```bash
 dsh codingns --from-default-profile web --dump-config
-dsh plugin --profile codingns add @jingyi0605/codingns4dsh@0.2.3-beta.4
+dsh plugin --profile codingns add @jingyi0605/codingns4dsh@0.2.3-beta.5
 dsh codingns
 ```
 

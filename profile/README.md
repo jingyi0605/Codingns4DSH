@@ -1,6 +1,6 @@
 # Codingns4DSH Profile
 
-这是独立的 `codingns` Profile，插件版本为 `0.2.3-beta.4`，最低支持 DSH `0.2.2-alpha.2`。更新的 DSH 版本会显示未验证警告，但不会阻止安装或启用。
+这是独立的 `codingns` Profile，插件版本为 `0.2.3-beta.5`，最低支持 DSH `0.2.2-alpha.2`。更新的 DSH 版本会显示未验证警告，但不会阻止安装或启用。
 
 本次在 macOS 的隔离 Stage0 Profile 上验证了 `0.2.2-rc.5` 和 `0.2.3-alpha.3`；详见 [临时 Stage0 验收记录](../docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)。
 
@@ -11,10 +11,10 @@ Profile 选择 `dsh-multi-model-provider` 和 `@jingyi0605/codingns4dsh` Bundle�
 `cordis.patch.yml` 仍只登记 Bundle 级补丁；启动期 Transport 由外部 pre-Cordis
 启动胶水在 DSH Client/Cordis 创建前登记。
 
-发布后，在 DSH 的 Profile 中安装精确版本的插件 Bundle：
+在 DSH 的 Profile 中安装精确版本的插件 Bundle：
 
 ```bash
-dsh plugin --profile codingns add @jingyi0605/codingns4dsh@0.2.3-beta.4
+dsh plugin --profile codingns add @jingyi0605/codingns4dsh@0.2.3-beta.5
 ```
 
 Profile 安装完成后，使用 DSH 官方启动器启动：
