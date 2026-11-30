@@ -5,6 +5,7 @@
 | Agent | 模式 | 执行参数 |
 | --- | --- | --- |
 | Codex | 人工审批、自动审查、只读、完全访问，危险操作需确认、完全访问 | 原有 sandbox/approvalPolicy；自动审查将 thread 和 turn 的 `approvalsReviewer` 设为 `auto_review`，其余模式恢复 `user` |
+| Claude Code | DSH presets and Full access, confirm dangerous actions | `--permission-mode bypassPermissions` with DSH confirmation for Claude's approval requests |
 | ZCode | 人工审批、自主审批、规划、自动接受编辑、完全访问 | `build`、`guarded`、`plan`、`edit`、`yolo` |
 | Antigravity | 默认、自动接受编辑、规划、完全访问 | `agy acp` 的 `default`、`accept-edits`、`plan`，以及启动开关 `--dangerously-skip-permissions` |
 
@@ -20,7 +21,7 @@
 
 ## Codex 完全访问并保留危险操作确认
 
-Codex 新增「完全访问，危险操作需确认」，持久化值为 `full-access-confirm`。启用前复用 DSH 的风险确认组件，必须勾选确认后才能保存；取消、关闭、切换会话或保存失败均保留原选项。这个模式只对 Codex 开放，其他 Agent 和子会话不会借用普通 Codex 会话的偏好。
+Codex 新增「完全访问，危险操作需确认」，持久化值为 `full-access-confirm`。启用前复用 DSH 的风险确认组件，必须勾选确认后才能保存；取消、关闭、切换会话或保存失败均保留原选项。Codex preferences apply only to ordinary Codex conversations.
 
 | 模式 | Codex 文件沙箱 | 审批策略 | 审批处理者 |
 | --- | --- | --- | --- |
@@ -35,6 +36,12 @@ Codex 新增「完全访问，危险操作需确认」，持久化值为 `full-a
 `custom` 是 DSH 根据当时的沙箱与审批值计算出来的显示值，不是保存选项。插件配置只记录 Codex 的 `full-access-confirm` 选择；原生会话日志中的临时 `ask` 后紧跟恢复的 `never`，不改原生预设。原「完全访问」仍使用 `never`，其危险命令可能在进程启动前被直接拒绝。
 
 初版在 Windows Stage0 验证了批准、拒绝、取消、实际设置持久化和重启后恢复同一 Codex 会话，详见 [2026-11-21 Stage0 验收记录](../specs/spec007.1-外部Agent适配器扩展/docs/20261121-Codex完全访问危险操作确认Stage0验收.md)。后续策略恢复由同会话回归测试单独覆盖。验收部署的插件设置应放在可写 Profile 中；放到命令行覆盖层会让 DSH 拒绝保存会话索引。
+
+## Claude Code full access with confirmation
+
+Choose **Full access, confirm dangerous actions** in the conversation permission menu and acknowledge the risk. The choice takes effect on the next turn and is remembered for new Claude Code conversations. Selecting a DSH preset again returns the conversation to that preset.
+
+Claude Code runs in `bypassPermissions` mode. When Claude requests approval, the adapter uses the same DSH confirmation flow as Codex and returns the decision to Claude. With an explicit DSH `never` policy, the shared flow restores that policy as soon as DSH accepts the request. The adapter checks that this flow is available before starting a turn in this mode.
 
 ## CLI 条件
 

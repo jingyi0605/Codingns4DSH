@@ -127,6 +127,55 @@ for (const adapterId of ['codex', 'zcode']) {
   })
 }
 
+test('Claude adds confirmation alongside DSH presets and returns to the selected preset', async () => {
+  const sessionId = `approval-ui-${next++}`
+  let selection = { adapterId: 'claude-code', nativeApprovalMode: 'inherit' }
+  let preset = 'danger-full-access'
+  let nativeSaves = 0
+  const rpc = { async call(_channel: string, endpoint: string, payload: typeof selection) {
+    if (endpoint === 'cli/session/set') selection = payload
+    else assert.equal(endpoint, 'cli/session/get')
+    return { ok: true, value: selection }
+  } }
+  const slots = createPresentationSlots()
+  const removeRoot = slots.register({ name: 'root', children: {
+    'conversation.input.permission': { kind: 'single', scope: 'session' },
+  } } as any, () => null)
+  const removeNative = slots.register({ name: 'conversation.input.permission' } as any, () => null)
+  const dispose = registerCliConversationSlots(slots as never, rpc as never, locale)
+  const slot = slots.entries('conversation.input.permission').find(entry => entry.options.id === 'codingns4dsh-native-approval')! as any
+  const nativeOptions = [{ value: 'workspace-write', name: 'Workspace' }, { value: 'danger-full-access', name: 'Full access' }]
+  const mounted = slot.component({
+    ...slot.inject(sessionId),
+    useProjection: () => ({ currentValue: preset }),
+    usePermissionCatalog: (select: any) => select({ value: { options: nativeOptions } }),
+    useSession: (select: any) => select({ sessionId, running: false, queue: [] }),
+    t: (key: string) => key,
+    async select(value: string) { nativeSaves++; preset = value; return true },
+  })
+  const renderer = createHookRenderer(mounted.type, mounted.props, { checkHookOrder: true })
+  const render = () => (renderer.render() as any).props.children
+  try {
+    renderer.render(); await flush()
+    const control = () => render()[0].props
+    assert.deepEqual(control().usePermissionCatalog((state: any) => state.value.options).map((option: any) => option.value),
+      ['workspace-write', 'danger-full-access', 'full-access-confirm'])
+    assert.equal(control().useProjection('permissions').currentValue, 'danger-full-access')
+    const choice = control().select('full-access-confirm')
+    assert.match(render()[2].props.description, /Claude Code/u)
+    render()[2].props.onAcknowledgedChange(true)
+    render()[2].props.onConfirm()
+    assert.equal(await choice, true)
+    assert.equal(nativeSaves, 0)
+    assert.equal(selection.nativeApprovalMode, 'full-access-confirm')
+    assert.equal(control().useProjection('permissions').currentValue, 'full-access-confirm')
+    assert.equal(await control().select('workspace-write'), true)
+    assert.equal(nativeSaves, 1)
+    assert.equal(selection.nativeApprovalMode, 'inherit')
+    assert.equal(control().useProjection('permissions').currentValue, 'workspace-write')
+  } finally { renderer.dispose(); dispose(); removeNative(); removeRoot() }
+})
+
 test('permission presentation follows late native registration, replacement and unload', async () => {
   const slots = createPresentationSlots()
   const root = slots.register({ name: 'root', children: { 'conversation.input.permission': { kind: 'single', scope: 'session' } } } as any, () => null)

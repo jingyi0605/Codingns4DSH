@@ -341,11 +341,16 @@ export function registerCliConversationSlots(
   }
 }
 
+interface NativePermissionCatalogState {
+  readonly value?: { readonly options: readonly { readonly value: string }[] } | null
+}
+
 function NativeApprovalSlot(props: CliSlotProps & {
   readonly codingnsLocale: CodingNsLocale
   readonly NativePermission: React.ComponentType<any>
   readonly t: (key: string, values?: Record<string, unknown>) => string
   readonly locked?: boolean
+  readonly usePermissionCatalog?: <Selected>(select: (state: NativePermissionCatalogState) => Selected) => Selected
   readonly select: (value: string) => Promise<boolean>
 }): ReactElement | null {
   const t = useCodingNsTranslator(props.codingnsLocale)
@@ -376,15 +381,25 @@ function NativeApprovalSlot(props: CliSlotProps & {
   }
   const catalog = nativeApprovalCatalog(selection.adapterId, t)
   if (catalog.options.length === 0) return createElement(props.NativePermission, { ...props, key: selection.adapterId })
+  const keepNativePresets = selection.adapterId === 'claude-code'
   return createElement('div', { 'data-codingns-approval': 'override', 'data-codingns-approval-disabled': disabledReason,
     'data-codingns-approval-applies': nextTurn ? 'next-turn' : 'next-message',
     style: { position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0, whiteSpace: 'nowrap' } },
     createElement(props.NativePermission, {
       ...props, key: selection.adapterId,
-      locked: pending || confirming || sessionId === undefined || !canChangeNativeApproval(session),
-      usePermissionCatalog: (select: (state: unknown) => unknown) => select({ value: catalog }),
-      useProjection: (key: string) => key === 'permissions' ? { ...inherited, currentValue } : props.useProjection?.(key),
+      locked: pending || confirming || sessionId === undefined || !canChangeNativeApproval(session) || (keepNativePresets && props.locked),
+      usePermissionCatalog: (select: (state: NativePermissionCatalogState) => unknown) => {
+        if (!keepNativePresets) return select({ value: catalog })
+        const native = props.usePermissionCatalog?.(state => state)
+        return select({ ...native, value: { ...native?.value, options: [...(native?.value?.options ?? []), ...catalog.options] } })
+      },
+      useProjection: (key: string) => {
+        if (key !== 'permissions') return props.useProjection?.(key)
+        if (keepNativePresets && selection.nativeApprovalMode !== 'full-access-confirm') return inherited
+        return { ...inherited, currentValue }
+      },
       t: (key: string, values?: Record<string, unknown>) => {
+        if (keepNativePresets) return props.t(key, values)
         if (key === 'confirm.description') return t(nativeApprovalHintKey(selection.adapterId, 'full-access'))
         if (key === 'auto.label') return t(selection.adapterId === 'zcode' ? 'nativeApproval.zcodeAuto' : 'nativeApproval.auto-review')
         if (key === 'auto.description' || key === 'auto.confirm.description') return t(nativeApprovalHintKey(selection.adapterId, 'auto-review'))
@@ -392,7 +407,11 @@ function NativeApprovalSlot(props: CliSlotProps & {
       },
       select: async (value: string): Promise<boolean> => {
         const next = nativeApprovalModeForValue(selection.adapterId, value)
-        if (next === undefined || pending || confirmChoice.current !== null || !canChangeNativeApproval(session)) return false
+        if (pending || confirmChoice.current !== null || !canChangeNativeApproval(session) || (keepNativePresets && props.locked)) return false
+        if (next === undefined) {
+          if (!keepNativePresets) return false
+          if (selection.nativeApprovalMode !== 'full-access-confirm') return props.select(value)
+        }
         if (next === 'full-access-confirm') {
           const approved = await new Promise<boolean>(resolve => {
             confirmChoice.current = resolve
@@ -404,7 +423,9 @@ function NativeApprovalSlot(props: CliSlotProps & {
         setPending(true)
         setFailed(false)
         try {
-          const saved = await update({ ...selection, nativeApprovalMode: next })
+          const saved = next === undefined
+            ? await props.select(value) && await update({ ...selection, nativeApprovalMode: 'inherit' })
+            : await update({ ...selection, nativeApprovalMode: next })
           setFailed(!saved)
           return saved
         } catch { setFailed(true); return false } finally { setPending(false) }
@@ -414,7 +435,7 @@ function NativeApprovalSlot(props: CliSlotProps & {
     confirming && createElement(DshRiskConfirmation, {
       open: true,
       title: t('nativeApproval.fullConfirmTitle'),
-      description: t('nativeApproval.fullConfirmHint'),
+      description: t(nativeApprovalHintKey(selection.adapterId, 'full-access-confirm')),
       acknowledgeLabel: t('nativeApproval.confirmAcknowledge'),
       cancelLabel: t('nativeApproval.confirmCancel'),
       closeLabel: t('nativeApproval.confirmClose'),

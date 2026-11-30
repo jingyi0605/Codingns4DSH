@@ -29,6 +29,9 @@ test('实际 UI 各自展示自动风险审批与完全访问；只支持 ZCode 
   assert.equal(nativeApprovalModeForValue('codex', 'accept-edits'), undefined)
   assert.equal(isNativeApprovalMode('codex', 'accept-edits'), false)
   assert.equal(nativeApprovalModeForValue('codex', 'full-access-confirm'), 'full-access-confirm')
+  assert.deepEqual(nativeApprovalModes('claude-code'), ['full-access-confirm'])
+  assert.equal(nativeApprovalModeForValue('claude-code', 'full-access-confirm'), 'full-access-confirm')
+  assert.match(nativeApprovalCatalog('claude-code', t).options[0]?.description ?? '', /Claude Code/u)
   for (const adapterId of ['zcode', 'antigravity', 'dsh']) assert.equal(isNativeApprovalMode(adapterId, 'full-access-confirm'), false)
 })
 
@@ -45,14 +48,16 @@ test('显式模式覆盖 DSH 权限；旧跟随、缺省和未知值保留原有
     sandboxMode: 'workspace-write', approvalPolicy: 'ask', nativeApprovalMode: 'auto-review',
   })
   assert.deepEqual(resolveNativeApprovalPermission({ adapterId: 'zcode', nativeApprovalMode: 'auto-review' }, inherited), { approvalPolicy: 'ask', nativeApprovalMode: 'auto-review' })
-  assert.deepEqual(resolveNativeApprovalPermission({ adapterId: 'codex', nativeApprovalMode: 'full-access-confirm' }, inherited), {
-    sandboxMode: 'danger-full-access', approvalPolicy: 'ask', nativeApprovalMode: 'full-access-confirm',
-  })
+  for (const adapterId of ['codex', 'claude-code']) {
+    assert.deepEqual(resolveNativeApprovalPermission({ adapterId, nativeApprovalMode: 'full-access-confirm' }, inherited), {
+      sandboxMode: 'danger-full-access', approvalPolicy: 'ask', nativeApprovalMode: 'full-access-confirm',
+    })
+  }
   assert.deepEqual(resolveNativeApprovalPermission({ adapterId: 'codex', nativeApprovalMode: 'full-access' }, inherited), {
     sandboxMode: 'danger-full-access', approvalPolicy: 'never', nativeApprovalMode: 'full-access',
   })
   for (const nativeApprovalMode of ['inherit', undefined, 'unknown'] as const) {
-    for (const adapterId of ['codex', 'zcode']) {
+    for (const adapterId of ['codex', 'zcode', 'claude-code']) {
       assert.equal(resolveNativeApprovalPermission({ adapterId, nativeApprovalMode } as never, inherited), inherited)
       assert.equal(resolveNativeApprovalPermission({ adapterId, nativeApprovalMode } as never, undefined), undefined)
     }
