@@ -32,6 +32,21 @@ const versionFile = await readJson('version.json')
 const previousVersion = versionFile.dshTestedVersion
 const previousCompatibility = versionFile.dshCompatibility
 const nextCompatibility = requestedCompatibility ?? createDefaultCompatibility(nextVersion, previousCompatibility)
+if (compareVersion(nextCompatibility.slice(2), nextVersion) > 0) {
+  throw new Error(`Tested DSH version ${nextVersion} does not satisfy ${nextCompatibility}`)
+}
+
+const versionPath = join(root, 'src/shared/contracts/version.ts')
+const source = await readFile(versionPath, 'utf8')
+const versionPattern = /^(export const DSH_VERSION = ')[^']+(' as const)$/mu
+const compatibilitySourcePattern = /^(export const DSH_COMPATIBILITY = ')[^']+(' as const)$/mu
+if (!versionPattern.test(source) || !compatibilitySourcePattern.test(source)) {
+  throw new Error('Could not find DSH_VERSION and DSH_COMPATIBILITY in the version contract')
+}
+const updated = source
+  .replace(versionPattern, `$1${nextVersion}$2`)
+  .replace(compatibilitySourcePattern, `$1${nextCompatibility}$2`)
+
 versionFile.dshTestedVersion = nextVersion
 versionFile.dshCompatibility = nextCompatibility
 await writeJson('version.json', versionFile)
@@ -65,13 +80,7 @@ profileVersion.dshTestedVersion = nextVersion
 profileVersion.dshCompatibility = nextCompatibility
 await writeJson('profile/version.json', profileVersion)
 
-const versionPath = join(root, 'src/shared/contracts/version.ts')
-const source = await readFile(versionPath, 'utf8')
-const updated = source
-  .replace(/^(export const DSH_VERSION = ')[^']+(' as const)$/mu, `$1${nextVersion}$2`)
-  .replace(/^(export const DSH_COMPATIBILITY = ')[^']+(' as const)$/mu, `$1${nextCompatibility}$2`)
-if (updated === source) throw new Error('没有找到 DSH_VERSION 或 DSH_COMPATIBILITY')
-await writeFile(versionPath, updated)
+if (updated !== source) await writeFile(versionPath, updated)
 
 // 共享下界随 DSH_COMPATIBILITY 更新；不能改写路由中写明的历史接口版本。
 

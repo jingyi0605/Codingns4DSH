@@ -65,14 +65,18 @@ const compareVersion = (left, right) => {
 }
 const rangePattern = /^>=([^ ]+)$/u
 const compatibilityBounds = rangePattern.exec(dshCompatibility)
+const compatibilityFloor = parseVersion(compatibilityBounds?.[1])
+const testedVersion = parseVersion(dshVersion)
+if (compatibilityFloor && testedVersion && compareVersion(testedVersion, compatibilityFloor) < 0) {
+  failures.push(`Tested DSH version ${dshVersion} does not satisfy ${dshCompatibility}`)
+}
 if (compatibilityBounds && matrixRanges.length > 0) {
-  const lower = parseVersion(compatibilityBounds[1])
   const matrixBounds = matrixRanges.map((range) => rangePattern.exec(range)).filter(Boolean)
   const matrixLower = matrixBounds.map((match) => parseVersion(match[1])).filter(Boolean).sort(compareVersion)[0]
-  if (lower && matrixLower && compareVersion(lower, matrixLower) < 0) failures.push(`manifest DSH 下界低于能力矩阵: ${dshCompatibility}`)
-  if (dshVersion && !matrixBounds.some((match) => {
-    const min = parseVersion(match[1]); const actual = parseVersion(dshVersion)
-    return min && actual && compareVersion(actual, min) >= 0
+  if (compatibilityFloor && matrixLower && compareVersion(compatibilityFloor, matrixLower) < 0) failures.push(`manifest DSH 下界低于能力矩阵: ${dshCompatibility}`)
+  if (testedVersion && !matrixBounds.some((match) => {
+    const minimum = parseVersion(match[1])
+    return minimum && compareVersion(testedVersion, minimum) >= 0
   })) failures.push(`当前测试 DSH 版本不在能力矩阵中: ${dshVersion}`)
 }
 
