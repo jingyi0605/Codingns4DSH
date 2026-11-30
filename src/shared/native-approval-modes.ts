@@ -1,11 +1,12 @@
 import type { CodingNsCliPermissionState, CodingNsCliSessionConfig, CodingNsNativeApprovalMode } from './contracts/cli-adapter.js'
 
 const CODEX: readonly CodingNsNativeApprovalMode[] = ['manual', 'auto-review', 'read-only', 'full-access-confirm', 'full-access']
+const CLAUDE: readonly CodingNsNativeApprovalMode[] = ['full-access-confirm']
 const ZCODE: readonly CodingNsNativeApprovalMode[] = ['manual', 'auto-review', 'read-only', 'accept-edits', 'full-access']
 const ANTIGRAVITY: readonly CodingNsNativeApprovalMode[] = ['manual', 'accept-edits', 'read-only', 'full-access']
 
 export function nativeApprovalModes(adapterId: string): readonly CodingNsNativeApprovalMode[] {
-  return adapterId === 'codex' ? CODEX : adapterId === 'zcode' ? ZCODE : adapterId === 'antigravity' ? ANTIGRAVITY : []
+  return adapterId === 'codex' ? CODEX : adapterId === 'claude-code' ? CLAUDE : adapterId === 'zcode' ? ZCODE : adapterId === 'antigravity' ? ANTIGRAVITY : []
 }
 
 export function isNativeApprovalMode(adapterId: string, value: unknown): value is CodingNsNativeApprovalMode {

@@ -816,7 +816,7 @@ export class CodingNsCliAdapterRegistry {
       // 原生服务失败不能阻断外部 Agent，消息仍由现有 llm/stream 链路处理。
       try { nativeSessionReady = await this.nativeSessions?.ensure(input.sessionId, input.cwd) === input.sessionId } catch { /* Optional native projection is unavailable. */ }
       // Check before launch without changing the native policy for the whole turn.
-      if (!resumingSegmentedTurn && input.adapterId === 'codex' && driverInput.permission?.nativeApprovalMode === 'full-access-confirm'
+      if (!resumingSegmentedTurn && driverInput.permission?.nativeApprovalMode === 'full-access-confirm'
         && this.nativeSessions?.supportsInteractiveApproval?.(input.sessionId) !== true) {
         throw new CodingNsRpcError('CODINGNS_CLI_APPROVAL_UNAVAILABLE', 'DSH interactive approval is unavailable. Select another approval mode or restore the approval service.')
       }

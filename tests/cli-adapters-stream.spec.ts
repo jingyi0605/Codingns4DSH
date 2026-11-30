@@ -7,6 +7,9 @@ import { GeminiCliDriver } from '../data/build/dist/host/cli-adapters/gemini-dri
 import { KimiCliDriver } from '../data/build/dist/host/cli-adapters/kimi-driver.js'
 import { CodingNsAgentEventNormalizer } from '../data/build/dist/host/cli-adapters/stream-normalizer.js'
 import { CodingNsDshMessageProjector } from '../data/build/dist/host/cli-adapters/dsh-message-projector.js'
+import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
+import { createCodingNsNativeSessionBridge } from '../data/build/dist/host/native-session-bridge.js'
+import { resolveNativeApprovalPermission } from '../data/build/dist/shared/native-approval-modes.js'
 
 // Protocol fixtures receive argv directly. Windows .cmd quoting and cleanup are
 // covered separately in cli-adapters-claude-process.spec.ts.
@@ -191,6 +194,107 @@ test('Claude Code 通过公开 control_request/control_response 接入权限与�
   assert.equal(driver.descriptor.capabilities?.includes('questions'), true)
   driver.dispose()
 })
+
+for (const outcome of ['allowed-once', 'rejected', 'cancelled', 'legacy', 'unavailable'] as const) {
+  test(`Claude bypass mode handles DSH approval outcome ${outcome}`, { timeout: 5_000 }, async () => {
+    const sessionId = 'claude-approval'
+    const adapterId = 'claude-code'
+    const agent = { session: { id: sessionId } }
+    const nativeApprovalMode = outcome === 'legacy' ? 'inherit' : 'full-access-confirm'
+    const permission = resolveNativeApprovalPermission({ adapterId, nativeApprovalMode }, {
+      sandboxMode: 'danger-full-access', approvalPolicy: 'never',
+    })!
+    const command = { command: 'printf "%s\\n" reviewed' }
+    const decision = Promise.withResolvers<string>()
+    const requested = Promise.withResolvers<unknown>()
+    const policyChanges: string[] = []
+    let policy = 'never'
+    let cliStarted = false
+    let cliReply: Record<string, unknown> | undefined
+    const approval = {
+      effectivePolicy: () => policy,
+      overrideOf: () => outcome === 'unavailable' ? undefined : policy,
+      setPolicy(_agent: unknown, next: string) { policy = next; policyChanges.push(next) },
+      request(request: unknown) {
+        if (policy === 'never') return 'rejected'
+        requested.resolve(request)
+        return decision.promise
+      },
+    }
+    const nativeSessions = createCodingNsNativeSessionBridge({
+      get(name: string) {
+        if (name === 'agents') return { get: (id: string) => id === sessionId ? agent : undefined }
+        if (name === 'approval') return approval
+      },
+    } as never)
+    const driver = new ClaudeCodeDriver({
+      binaries: ['fake-claude.exe'],
+      spawnSync: (() => ({ status: 0, stdout: 'claude 2.1.288', stderr: '' })) as never,
+      spawn: ((_command: string, args: string[]) => {
+        cliStarted = true
+        assert.deepEqual(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2),
+          ['--permission-mode', 'bypassPermissions'])
+        assert.deepEqual(args.slice(args.indexOf('--permission-prompt-tool'), args.indexOf('--permission-prompt-tool') + 2),
+          ['--permission-prompt-tool', 'stdio'])
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const stdin = new PassThrough()
+        const send = (event: unknown) => stdout.write(`${JSON.stringify(event)}\n`)
+        stdin.on('data', chunk => {
+          const message = JSON.parse(String(chunk))
+          if (message.type === 'user') {
+            send({ type: 'control_request', request_id: 'approval-1', request: {
+              subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'bash-1', input: command, decision_reason: 'Review this command',
+            } })
+          }
+          if (message.type === 'control_response') {
+            cliReply = message.response.response
+            send({ type: 'result', subtype: 'success' })
+          }
+        })
+        return Object.assign(new EventEmitter(), { stdout, stderr, stdin, kill() { stdout.end(); stderr.end(); return true } })
+      }) as never,
+    })
+    const registry = new CodingNsCliAdapterRegistry([driver], {}, { nativeSessions })
+    const projector = new CodingNsDshMessageProjector({
+      adapterId, sessionId, permission, nativeSessions, respondPermission: response => registry.respondPermission(sessionId, response),
+    })
+    const running = (async () => {
+      for await (const event of registry.execute({ adapterId, sessionId, messages: [], prompt: 'Review tool usage', permission })) {
+        await projector.push(event)
+      }
+    })()
+    try {
+      if (outcome === 'unavailable') {
+        await assert.rejects(running, /DSH interactive approval is unavailable/u)
+        assert.equal(cliStarted, false)
+        assert.deepEqual(policyChanges, [])
+        return
+      }
+      if (outcome !== 'legacy') {
+        const request = await Promise.race([requested.promise, running.then(() => {
+          throw new Error('Claude finished before DSH requested approval')
+        })])
+        assert.deepEqual(request, { agent, toolName: 'Bash', callId: 'bash-1', reason: 'Review this command' })
+        assert.equal(cliReply, undefined)
+        assert.equal(policy, 'never')
+        assert.deepEqual(policyChanges, ['ask', 'never'])
+        decision.resolve(outcome)
+      }
+      await running
+      assert.equal(cliReply?.behavior, outcome === 'allowed-once' ? 'allow' : 'deny')
+      assert.equal(cliReply?.toolUseID, 'bash-1')
+      if (outcome === 'allowed-once') assert.deepEqual(cliReply?.updatedInput, command)
+      if (outcome === 'legacy') {
+        assert.deepEqual(policyChanges, [])
+        assert.match(String(cliReply?.message), /never/u)
+      }
+    } finally {
+      decision.resolve('cancelled')
+      await registry.dispose()
+    }
+  })
+}
 
 test('Claude stdio 提问在完全权限下仍进入 DSH 组件，多选和自定义回答按原题文本回传', async () => {
   const questions = [

@@ -8,7 +8,7 @@ import type { CodingNsCliTurnInput } from '../src/shared/contracts/cli-adapter.j
 const drain = async (stream: AsyncIterable<unknown>) => { for await (const _event of stream) {} }
 const manual = { nativeApprovalMode: 'manual', sandboxMode: 'workspace-write', approvalPolicy: 'ask' } as const
 
-for (const [adapterId, nextMode] of [['codex', 'full-access'], ['zcode', 'full-access'], ['codex', 'full-access-confirm']] as const) test(`${adapterId}: save ${nextMode} while running, preserve the current turn and late binding, apply next turn`, async () => {
+for (const [adapterId, nextMode] of [['codex', 'full-access'], ['zcode', 'full-access'], ['codex', 'full-access-confirm'], ['claude-code', 'full-access-confirm']] as const) test(`${adapterId}: save ${nextMode} while running, preserve the current turn and late binding, apply next turn`, async () => {
   let started!: () => void, release!: () => void
   const reached = new Promise<void>(resolve => { started = resolve })
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -23,7 +23,7 @@ for (const [adapterId, nextMode] of [['codex', 'full-access'], ['zcode', 'full-a
       yield { type: 'finish', reason: 'stop' } as const
     },
   }] as never, {}, { sessionStore: store, nativeSessions: { ensure: async () => null, supportsInteractiveApproval() { approvalActivations++; return true } } as never })
-  registry.setSession('running', { adapterId, nativeApprovalMode: 'manual' })
+  registry.setSession('running', { adapterId, nativeApprovalMode: adapterId === 'claude-code' ? 'inherit' : 'manual' })
   const running = drain(registry.execute({ adapterId, sessionId: 'running', messages: [], prompt: 'first', permission: manual }))
   try {
     await reached

@@ -997,7 +997,10 @@ function positiveNumber(value: unknown): number | undefined {
 
 /** 把 DSH 的生效权限映射到 Claude Code 公开的 permission-mode。 */
 function claudePermissionArgs(permission: CodingNsCliTurnInput['permission']): readonly string[] {
-  if (permission?.sandboxMode === 'danger-full-access' && permission.approvalPolicy === 'never') return ['--permission-mode', 'bypassPermissions']
+  if (permission?.sandboxMode === 'danger-full-access'
+    && (permission.approvalPolicy === 'never' || permission.nativeApprovalMode === 'full-access-confirm')) {
+    return ['--permission-mode', 'bypassPermissions']
+  }
   if (permission?.sandboxMode === 'workspace-write' && permission.approvalPolicy === 'never') return ['--permission-mode', 'acceptEdits']
   if (permission?.sandboxMode === 'read-only') return ['--permission-mode', 'plan']
   if (permission?.approvalPolicy === 'ask' && permission.sandboxMode !== undefined) return ['--permission-mode', 'manual']
