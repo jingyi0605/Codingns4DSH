@@ -6,7 +6,7 @@ const WEB_KEY_PATTERN = /^[A-Za-z0-9._~-]{16,256}$/u
 /** `magpie web` announces its page on stdout at every start, an in-place update restart included. */
 const WEB_LINK_PATTERN = /\bmagpie web on http:\/\/127\.0\.0\.1:(\d+)(?:\/|\s)/gu
 /** Codes a loopback connection fails with when the page's listener moved or went away. */
-const CONNECTION_FAILURE_CODE = /^(?:ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN)$/u
+const CONNECTION_FAILURE_CODE = /^(?:ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET)$/u
 /** The subset that never reached the page, so a mutation may be sent again as well. */
 const CONNECT_FAILURE_CODE = /^(?:ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)$/u
 const PORT_ANNOUNCEMENT_WAITS_MS = [100, 200, 400] as const
@@ -36,6 +36,16 @@ export interface MagpieWebServiceOptions {
   readonly startupTimeoutMs?: number
 }
 
+interface MagpieWebAuth {
+  readonly cookie: Promise<string>
+  expiresAt: number
+}
+
+interface MagpieWebPage {
+  readonly url: URL
+  auth: MagpieWebAuth | null
+}
+
 /** Owns only the `magpie web` child started by this Host and its authenticated API session. */
 export class MagpieWebService {
   private readonly requestFetch: typeof fetch
@@ -47,16 +57,11 @@ export class MagpieWebService {
   private readonly startupTimeoutMs: number
   private readonly key: string
   private child: ChildProcess | null = null
-  private baseUrl: URL | null = null
-  /** 子进程最近一次在 stdout 上声明的页面端口；`magpie web` 原地更新重启后会重新声明。 */
-  private announcedPort: number | null = null
+  private page: MagpieWebPage | null = null
   private startup: Promise<void> | null = null
   private stopped = false
   private disposed = false
   private lifecycle = 0
-  private authCookie: string | null = null
-  private authCookieExpiresAt = 0
-  private authLoad: Promise<string> | null = null
 
   constructor(options: MagpieWebServiceOptions = {}) {
     this.requestFetch = options.fetch ?? globalThis.fetch.bind(globalThis)
@@ -73,14 +78,17 @@ export class MagpieWebService {
   async start(): Promise<void> {
     if (this.disposed) throw new Error('Magpie Web service has been disposed')
     this.stopped = false
-    if (this.child !== null && this.baseUrl !== null) {
-      // 更新后的 `magpie web` 会以同一 PID 重启到新的临时端口，这里先跟随最新声明。
-      this.adoptAnnouncedPort()
-      return
-    }
     if (this.startup !== null) return this.startup
+    if (this.page !== null) return
+    return this.launch()
+  }
+
+  private async launch(previousChild?: ChildProcess): Promise<void> {
     const lifecycle = this.lifecycle
-    const starting = this.startMagpieWeb(lifecycle)
+    const starting = (async () => {
+      if (previousChild !== undefined) await this.stopChild(previousChild)
+      await this.startMagpieWeb(lifecycle)
+    })()
     this.startup = starting
     try {
       await starting
@@ -94,9 +102,7 @@ export class MagpieWebService {
     this.lifecycle += 1
     const child = this.child
     this.child = null
-    this.baseUrl = null
-    this.announcedPort = null
-    this.clearAuthCookie()
+    this.page = null
     if (child !== null) await this.stopChild(child)
     await this.startup?.catch(() => undefined)
   }
@@ -108,13 +114,13 @@ export class MagpieWebService {
 
   async requestJson(path: string, options: MagpieWebRequestOptions = {}): Promise<unknown> {
     assertApiPath(path)
-    return this.withStalePageRecovery(() => this.performJson(path, options, false), options.method === 'POST')
+    return this.withStalePageRecovery(page => this.fetchJson(page, path, options, false), options)
   }
 
   /** Fixed wrappers may accept Magpie's 204 response when an operation hands over to a restart. */
   async requestJsonOrNoContent(path: string, options: MagpieWebRequestOptions = {}): Promise<unknown | null> {
     assertApiPath(path)
-    return this.withStalePageRecovery(() => this.performJson(path, options, true), options.method === 'POST')
+    return this.withStalePageRecovery(page => this.fetchJson(page, path, options, true), options)
   }
 
   /** Fetch a Magpie-owned image through the authenticated Web session. */
@@ -124,56 +130,55 @@ export class MagpieWebService {
     if (!MAGPIE_ASSET_PATH_PATTERN.test(path) || path.includes('..') || decodedPath.includes('..') || decodedPath.includes('\\')) {
       throw new TypeError('Invalid Magpie Web asset route')
     }
-    return this.withStalePageRecovery(async () => {
-      const baseUrl = await this.ensureRunning()
-      return this.fetchAssetDataUrl(baseUrl, this.key, path, options)
-    })
+    return this.withStalePageRecovery(page => this.fetchAssetDataUrl(page, path, options), options)
   }
 
-  private async performJson(path: string, options: MagpieWebRequestOptions, allowNoContent: boolean): Promise<unknown | null> {
-    const baseUrl = await this.ensureRunning()
-    return this.fetchJson(baseUrl, this.key, path, options, allowNoContent)
-  }
-
-  private async ensureRunning(): Promise<URL> {
+  private async withStalePageRecovery<T>(
+    request: (page: MagpieWebPage) => Promise<T>,
+    options: MagpieWebRequestOptions,
+  ): Promise<T> {
+    const { signal } = options
+    signal?.throwIfAborted()
+    const lifecycle = this.lifecycle
     await this.start()
-    if (this.baseUrl === null || this.child === null) throw new Error('Magpie Web is not running')
-    return this.baseUrl
-  }
-
-  /**
-   * Magpie applies an update by restarting its own `web` process in place: the PID stays,
-   * the ephemeral port changes, and the previous listener stops answering. A connection
-   * that never reached the page is retried once against the port it announced again;
-   * anything else (an HTTP status, a malformed body, an abort) is reported as it is.
-   */
-  private async withStalePageRecovery<T>(request: () => Promise<T>, mutation = false): Promise<T> {
+    signal?.throwIfAborted()
+    const page = this.page
+    if (page === null || lifecycle !== this.lifecycle) throw new Error('Magpie Web is not running')
     try {
-      return await request()
+      return await request(page)
     } catch (error) {
-      if (!isConnectionFailure(error, mutation) || !await this.adoptRestartedPort()) throw error
-      return request()
+      if (!isConnectionFailure(error, options.method === 'POST')) throw error
+      const recovered = await this.recoverPage(page, lifecycle, signal)
+      if (recovered === null) throw error
+      return request(recovered)
     }
   }
 
-  /** Wait briefly for the restarted child to announce its new link, then follow it. */
-  private async adoptRestartedPort(): Promise<boolean> {
-    if (this.adoptAnnouncedPort()) return true
+  private async recoverPage(failedPage: MagpieWebPage, lifecycle: number, signal: AbortSignal | undefined): Promise<MagpieWebPage | null> {
     for (const wait of PORT_ANNOUNCEMENT_WAITS_MS) {
-      await delay(wait)
-      if (this.adoptAnnouncedPort()) return true
+      if (lifecycle !== this.lifecycle || this.page !== failedPage) break
+      signal?.throwIfAborted()
+      const pause = delay(wait)
+      await (signal === undefined ? pause : awaitWithSignal(pause, signal))
     }
-    return false
-  }
-
-  /** Follow the page port the child announced last; the auth cookie is named after the port. */
-  private adoptAnnouncedPort(): boolean {
-    const announced = this.announcedPort
-    if (announced === null || this.child === null || this.baseUrl === null) return false
-    if (this.baseUrl.port === String(announced)) return false
-    this.baseUrl = new URL(`http://127.0.0.1:${announced}`)
-    this.clearAuthCookie()
-    return true
+    signal?.throwIfAborted()
+    if (lifecycle !== this.lifecycle) return null
+    let replaceChild = false
+    if (this.page === failedPage) {
+      const probeOptions = signal === undefined ? {} : { signal }
+      const unreachable = await this.fetchJson(failedPage, '/api/providers', probeOptions, false)
+        .then(() => false, error => isConnectionFailure(error, true))
+      signal?.throwIfAborted()
+      if (lifecycle !== this.lifecycle) return null
+      if (this.page === failedPage) {
+        if (!unreachable) return null
+        replaceChild = true
+      }
+    }
+    const startup = this.startup ?? (replaceChild || this.page === null ? this.launch(this.child ?? undefined) : null)
+    if (startup !== null) await (signal === undefined ? startup : awaitWithSignal(startup, signal))
+    signal?.throwIfAborted()
+    return lifecycle === this.lifecycle ? this.page : null
   }
 
   private async startMagpieWeb(lifecycle: number): Promise<void> {
@@ -199,43 +204,43 @@ export class MagpieWebService {
       ...(WINDOWS && /\.(?:cmd|bat)$/iu.test(command) ? { windowsVerbatimArguments: true } : {}),
     })
     this.child = child
-    this.announcedPort = null
-    child.once('error', () => {
-      if (this.child === child) { this.child = null; this.baseUrl = null; this.announcedPort = null; this.clearAuthCookie() }
-    })
-    child.once('exit', () => {
-      if (this.child === child) { this.child = null; this.baseUrl = null; this.announcedPort = null; this.clearAuthCookie() }
-    })
 
     const deadline = Date.now() + this.startupTimeoutMs
     let startupOutput = ''
-    let webPort: number | null = null
     const readStartupOutput = (chunk: Buffer | string): void => {
+      if (this.child !== child) return
       startupOutput = `${startupOutput}${chunk.toString()}`.slice(-8_192)
-      // 更新后原地重启的同一个子进程会再打印一次链接：取最后一条声明，启动等待仍用第一条。
       const matches = [...startupOutput.matchAll(WEB_LINK_PATTERN)]
       const last = matches.at(-1)
       if (last === undefined) return
+      startupOutput = startupOutput.slice(last.index + last[0].length)
       const port = Number(last[1])
       if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) return
-      if (this.child === child) this.announcedPort = port
-      if (webPort === null) webPort = port
+      this.page = { url: new URL(`http://127.0.0.1:${port}`), auth: null }
     }
+    const onChildEnd = (): void => {
+      child.stdout?.off('data', readStartupOutput)
+      if (this.child === child) {
+        this.child = null
+        this.page = null
+      }
+    }
+    child.once('error', onChildEnd)
+    child.once('exit', onChildEnd)
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', readStartupOutput)
     while (Date.now() < deadline) {
       if (this.stopped || lifecycle !== this.lifecycle || this.child !== child || child.exitCode !== null || child.signalCode !== null) {
         throw new Error('Magpie Web stopped before it became ready')
       }
-      if (webPort === null) {
+      const page = this.page
+      if (page === null) {
         await delay(50)
         continue
       }
-      const baseUrl = new URL(`http://127.0.0.1:${webPort}`)
-      this.baseUrl = baseUrl
       try {
-        const value = await this.fetchJson(baseUrl, this.key, '/api/providers', {}, false)
-        if (isRecord(value) && Array.isArray(value.providers)) return
+        const value = await this.fetchJson(page, '/api/providers', {}, false)
+        if (this.page === page && isRecord(value) && Array.isArray(value.providers)) return
       } catch {
         if (this.stopped || lifecycle !== this.lifecycle || this.child !== child) {
           throw new Error('Magpie Web stopped before it became ready')
@@ -248,10 +253,9 @@ export class MagpieWebService {
     throw new Error('Magpie Web did not become ready before the startup timeout')
   }
 
-  private async fetchJson(baseUrl: URL, key: string, path: string, options: MagpieWebRequestOptions, allowNoContent: boolean): Promise<unknown | null> {
-    const response = await this.fetchAuthenticated(baseUrl, key, path, 'application/json', options)
+  private async fetchJson(page: MagpieWebPage, path: string, options: MagpieWebRequestOptions, allowNoContent: boolean): Promise<unknown | null> {
+    const response = await this.fetchAuthenticated(page, path, 'application/json', options)
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) this.clearAuthCookie()
       await discard(response)
       throw new Error(`Magpie Web API returned HTTP ${response.status}`)
     }
@@ -264,10 +268,9 @@ export class MagpieWebService {
     return value
   }
 
-  private async fetchAssetDataUrl(baseUrl: URL, key: string, path: string, options: Pick<MagpieWebRequestOptions, 'signal'>): Promise<string | null> {
-    const response = await this.fetchAuthenticated(baseUrl, key, path, 'image/*', options)
+  private async fetchAssetDataUrl(page: MagpieWebPage, path: string, options: Pick<MagpieWebRequestOptions, 'signal'>): Promise<string | null> {
+    const response = await this.fetchAuthenticated(page, path, 'image/*', options)
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) this.clearAuthCookie()
       await discard(response)
       return null
     }
@@ -280,11 +283,13 @@ export class MagpieWebService {
     return bytes === null ? null : `data:${contentType};base64,${Buffer.from(bytes).toString('base64')}`
   }
 
-  private async fetchAuthenticated(baseUrl: URL, key: string, path: string, accept: string, options: MagpieWebRequestOptions): Promise<Response> {
+  private async fetchAuthenticated(page: MagpieWebPage, path: string, accept: string, options: MagpieWebRequestOptions): Promise<Response> {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
-    const cookie = await this.getAuthCookie(baseUrl, key, signal)
-    return this.requestFetch(new URL(path, baseUrl), {
+    signal.throwIfAborted()
+    const auth = this.getAuth(page)
+    const cookie = await awaitWithSignal(auth.cookie, signal)
+    const response = await this.requestFetch(new URL(path, page.url), {
       method: options.method ?? 'GET', redirect: 'error', cache: 'no-store', signal,
       headers: {
         accept,
@@ -293,43 +298,43 @@ export class MagpieWebService {
       },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     })
+    if ((response.status === 401 || response.status === 403) && page.auth === auth) page.auth = null
+    return response
   }
 
-  private async getAuthCookie(baseUrl: URL, key: string, signal: AbortSignal): Promise<string> {
-    if (this.authCookie !== null && Date.now() < this.authCookieExpiresAt) return this.authCookie
-    if (this.authLoad !== null) return awaitWithSignal(this.authLoad, signal)
-    const load = (async (): Promise<string> => {
-      const loginUrl = new URL('/', baseUrl)
-      loginUrl.searchParams.set('k', key)
-      const login = await this.requestFetch(loginUrl, {
-        method: 'GET', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        headers: { accept: 'text/html' },
-      })
-      const location = login.headers.get('location')
-      const cookie = readPortCookie(login.headers, baseUrl, key)
-      await discard(login)
-      if (login.status !== 303 || location === null || cookie === null) throw new Error('Magpie Web authentication failed')
-      const redirected = new URL(location, baseUrl)
-      if (redirected.origin !== baseUrl.origin || redirected.pathname !== '/' || redirected.search !== '' || redirected.hash !== '') {
-        throw new Error('Magpie Web returned an unexpected authentication redirect')
-      }
-      this.authCookie = cookie
-      this.authCookieExpiresAt = Date.now() + AUTH_COOKIE_TTL_MS
-      return cookie
-    })()
-    this.authLoad = load
-    try { return await load } finally { if (this.authLoad === load) this.authLoad = null }
+  private getAuth(page: MagpieWebPage): MagpieWebAuth {
+    if (page.auth !== null && Date.now() < page.auth.expiresAt) return page.auth
+    const auth = { cookie: this.loadAuthCookie(page.url), expiresAt: Infinity }
+    page.auth = auth
+    void auth.cookie.then(
+      () => { auth.expiresAt = Date.now() + AUTH_COOKIE_TTL_MS },
+      () => { if (page.auth === auth) page.auth = null },
+    )
+    return auth
   }
 
-  private clearAuthCookie(): void {
-    this.authCookie = null
-    this.authCookieExpiresAt = 0
+  private async loadAuthCookie(baseUrl: URL): Promise<string> {
+    const loginUrl = new URL('/', baseUrl)
+    loginUrl.searchParams.set('k', this.key)
+    const login = await this.requestFetch(loginUrl, {
+      method: 'GET', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      headers: { accept: 'text/html' },
+    })
+    const location = login.headers.get('location')
+    const cookie = readPortCookie(login.headers, baseUrl, this.key)
+    await discard(login)
+    if (login.status !== 303 || location === null || cookie === null) throw new Error('Magpie Web authentication failed')
+    const redirected = new URL(location, baseUrl)
+    if (redirected.origin !== baseUrl.origin || redirected.pathname !== '/' || redirected.search !== '' || redirected.hash !== '') {
+      throw new Error('Magpie Web returned an unexpected authentication redirect')
+    }
+    return cookie
   }
 
   private async stopChild(child: ChildProcess): Promise<void> {
     if (this.child === child) {
       this.child = null
-      this.baseUrl = null
+      this.page = null
     }
     if (child.exitCode !== null || child.signalCode !== null) return
     if (!WINDOWS && typeof child.pid === 'number') {
