@@ -56,7 +56,7 @@ import { getSubagentBridge, setSubagentBridge } from '../cli-bridge/bridge-holde
 import { delegateCapability, dispatchDelegateSubagent, type DelegateAgentRegistry } from './delegate-dispatch.js'
 import { guardNativeSubagentParentTurn, markNativeSubagentParentTurnStarted, setMaxNativeSubagentsPerParent } from './native-subagent-dispatch.js'
 import { containsDelegationCarrier, delegationAdapterIds, rewriteDelegationMessages } from './delegation-mention-rewrite.js'
-import { clearDelegationAuthorization, setDelegationAuthorization } from './delegation-authorization.js'
+import { clearDelegationAuthorization, clearDelegationAuthorizations, setDelegationAuthorization } from './delegation-authorization.js'
 import { debugInfo } from '../../shared/debug.js'
 import { hasLegacySessionAdapterHint } from './legacy-session-adapter.js'
 import {
@@ -711,6 +711,7 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(async () => {
         const server = bridgeServer
         bridgeServer = undefined
+        clearDelegationAuthorizations()
         setSubagentBridge(undefined)
         await server?.close()
       })
@@ -746,19 +747,7 @@ export function createCliAdaptersFeature(options: {
 
       const events = context.services.events
       if (events !== undefined) {
-        const dispose = events.on('llm/stream', async function* (options: unknown, next: () => AsyncIterable<unknown>) {
-          const value = asRecord(options)
-          // 翻译服务也复用 DSH 原生 LLM，但它不是外部 Agent 回合；必须在这里
-          // 旁路 CLI Provider 接管，否则翻译请求会被再次当成 Grok/Codex 请求。
-          if (isSessionTranslationLlmRequest(value)) {
-            yield* next()
-            return
-          }
-          const sessionId = readAgentSessionId(value)
-          if (value?.purpose === 'session-title' || value?.purpose === 'compaction') {
-            yield* next()
-            return
-          }
+        const stream = async function* (value: Record<string, unknown> | null, sessionId: string, messages: CodingNsCliMessage[], next: () => AsyncIterable<unknown>) {
           // fork 子会话继承父会话历史，但可能还没被任何 RPC 触碰过；用户直接在
           // 子会话里发消息时，这里必须补一次迁移，否则子会话会被当成默认 DSH
           // 会话，用户看到的仍是 DSH 主模型而不是原来的外部 Agent。子会话的
@@ -774,24 +763,6 @@ export function createCliAdaptersFeature(options: {
           // 被恢复成 dsh，但 provider 已明确指向外部 Agent；继续旁路会让
           // 第二轮直接落入 DSH 空流，并丢失外部驱动的 usage/context 修正。
           const dshSelection = readDshSelection(value)
-          let messages = Array.isArray(value?.messages) ? value.messages.filter(isMessage) : []
-          // 委派 carrier 只在普通对话提交时消费。选择 Agent 本身不会经过这里，也不会创建
-          // 子会话；Agent Loop 请求会在 agent/pre-step 边界完成改写。这里仅保留
-          // 非 Agent Loop 手工 llm/stream 调用的错误消费和外部 Agent 局部解析。
-          if (containsDelegationCarrier(messages)) {
-            const delegation = rewriteDelegationMessages(messages, await registry.catalogForUse(delegationAdapterIds(messages)))
-            if (delegation.kind === 'error') {
-              yield* delegationErrorStream(`${delegation.error.code}: ${delegation.error.message}`)
-              return
-            }
-            if (delegation.kind === 'rewritten') {
-              // DSH Agent Loop 传入的 options 是深冻结对象，不能把改写结果写回
-              // `value.messages`。外部适配器只消费本地快照，原生 Agent 的 carrier
-              // 已在 agent/pre-step 中被替换并持久化。
-              setDelegationAuthorization(sessionId, delegation.value.targets)
-              messages = [...delegation.value.messages]
-            }
-          } else if (sessionId !== '') clearDelegationAuthorization(sessionId)
           const selectedExternalAdapter = storedConfig.adapterId === 'dsh' && storedConfig.teamId ? undefined : selectExternalAdapter(
             fromCliProviderId(dshSelection.providerId),
             inferMessageAdapter(messages),
@@ -1018,6 +989,32 @@ export function createCliAdaptersFeature(options: {
             // 原生 turn/end 与 agent/status idle 补齐。
             if (!suspendedForNextStep) publishExternalStatus(sessionId, false)
           }
+        }
+        const dispose = events.on('llm/stream', async function* (options: unknown, next: () => AsyncIterable<unknown>) {
+          const value = asRecord(options)
+          if (isSessionTranslationLlmRequest(value) || value?.purpose === 'session-title' || value?.purpose === 'compaction') {
+            yield* next()
+            return
+          }
+          const sessionId = readAgentSessionId(value)
+          let messages = Array.isArray(value?.messages) ? value.messages.filter(isMessage) : []
+          let releaseDelegation: (() => void) | undefined
+          if (containsDelegationCarrier(messages)) {
+            const delegation = rewriteDelegationMessages(messages, await registry.catalogForUse(delegationAdapterIds(messages)))
+            if (delegation.kind === 'error') {
+              yield* delegationErrorStream(`${delegation.error.code}: ${delegation.error.message}`)
+              return
+            }
+            if (delegation.kind === 'rewritten') {
+              releaseDelegation = setDelegationAuthorization(sessionId, delegation.value.targets)
+              messages = [...delegation.value.messages]
+            }
+          }
+          try {
+            yield* stream(value, sessionId, messages, next)
+          } finally {
+            releaseDelegation?.()
+          }
         }, { global: true })
         if (typeof dispose === 'function') context.resources.add(() => { (dispose as () => void)() })
       }
@@ -1161,10 +1158,7 @@ function registerDelegationAgentHooks(
     if (containsDelegationCarrier(messages)) {
       delegation = rewriteDelegationMessages(messages, await registry.catalogForUse(delegationAdapterIds(messages)))
       if (delegation.kind === 'error') clearDelegationAuthorization(sessionId)
-      else if (delegation.kind === 'rewritten') {
-        setDelegationAuthorization(sessionId, delegation.value.targets)
-        messages = [...delegation.value.messages]
-      }
+      else if (delegation.kind === 'rewritten') messages = [...delegation.value.messages]
     }
 
     let translatedInput: readonly (CodingNsCliMessage | undefined)[] | undefined
@@ -1207,7 +1201,11 @@ function registerDelegationAgentHooks(
     try {
       const scope = sessionPromptScope(record?.agent, isAbortSignal(record?.signal) ? record.signal : undefined)
       const translated = await promptTranslation.translateMessages(accepted, scope)
+      if (scope.signal?.aborted) return { kind: 'reject' }
       if (registry.getSession(sessionId).adapterId !== 'dsh') teamInputs?.accept(sessionId, translated)
+      if (delegation?.kind === 'rewritten' && [...replaced].some(index => messages[index] !== incoming[index])) {
+        setDelegationAuthorization(sessionId, delegation.value.targets)
+      }
       return { ...decision, messages: translated }
     } catch (error) {
       if (error instanceof SessionTranslationCancelled || record?.signal?.aborted === true) return { kind: 'reject' }

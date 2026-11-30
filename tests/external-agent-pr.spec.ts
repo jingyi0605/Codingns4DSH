@@ -15,6 +15,7 @@ import { setNativeSubagents } from '../data/build/dist/host/cli-adapters/native-
 import { EXTERNAL_SUBAGENT_IDS, registerNativeTeamSubagentProviders, withTeamSubagentSelection } from '../data/build/dist/host/cli-adapters/native-team-subagent.js'
 import { setAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry-holder.js'
 import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
+import { antigravityDelegationMode } from '../data/build/dist/host/cli-bridge/injections.js'
 
 function fakeRpcSpawn(onRequest: (request: Record<string, unknown>, stdout: PassThrough) => void) {
   return (() => {
@@ -571,8 +572,8 @@ test('子代理完整生命周期：创建、读取、发送报告、结束，�
       handler = value
       return () => { handler = undefined }
     },
-    injectNextStep: (sessionId: string, summary?: string) => {
-      injected.push(`${sessionId}:${summary ?? ''}`)
+    injectNextStep: (sessionId: string, summary?: string, purpose?: string) => {
+      injected.push(`${sessionId}:${purpose ?? ''}:${summary ?? ''}`)
       return true
     },
     injectMessage: (sessionId: string, message: string) => {
@@ -595,6 +596,7 @@ test('子代理完整生命周期：创建、读取、发送报告、结束，�
       { agent: 'mcode', prompt: '执行完整生命周期模拟' }, exec,
     )
     assert.equal(started.status, 'running')
+    assert.equal(antigravityDelegationMode('parent-lifecycle', []), 'follow-up')
     const childId = String(started.childSessionId)
     const childExec = { agent: { id: childId, options: { subagentDepth: 1 }, session: { header: { id: childId } } } }
     const report = await (tool.execute as (args: Record<string, unknown>, exec: unknown) => Promise<Record<string, unknown>>)(
@@ -619,7 +621,7 @@ test('子代理完整生命周期：创建、读取、发送报告、结束，�
     assert.equal(blocked.blocked, true)
     assert.equal(blocked.injected, true)
     assert.equal(injected.length, 1)
-    assert.match(injected[0]!, /child-lifecycle/u)
+    assert.match(injected[0]!, /^parent-lifecycle:subagent-settlement:.*child-lifecycle/u)
     // 同一父轮次只注入一次，避免重复消息造成父 Agent 自激循环。
     assert.equal(guardNativeSubagentParentTurn(sessions, 'parent-lifecycle').injected, false)
 
@@ -632,6 +634,7 @@ test('子代理完整生命周期：创建、读取、发送报告、结束，�
     assert.equal(finished?.completed, true)
     assert.equal(finished?.text, '子代理报告：模拟完成')
     assert.equal(finished?.toolCalls, 1)
+    assert.equal(antigravityDelegationMode('parent-lifecycle', []), undefined)
 
     // 终态后父会话屏障放行；下一轮开始时清除上一轮的 guard。
     markNativeSubagentParentTurnStarted('parent-lifecycle')

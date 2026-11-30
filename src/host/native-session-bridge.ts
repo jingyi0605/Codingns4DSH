@@ -207,7 +207,7 @@ export interface CodingNsNativeSessionBridge {
   /** 判断指定会话是否真的具备下一步注入能力。 */
   canInjectNextStep?(sessionId: string): boolean
   /** 在当前 Agent turn 的下一个合法 step 注入插件上下文，不唤醒空闲 Agent。 */
-  injectNextStep?(sessionId: string, summary?: string): boolean
+  injectNextStep?(sessionId: string, summary?: string, purpose?: 'subagent-settlement'): boolean
   /** 向指定原生会话投递完整用户消息；用于子代理把报告回传父会话。 */
   injectMessage?(sessionId: string, message: string): boolean
   /** 使用 DSH 原生 approval 组件请求一次权限决定；服务不可用时拒绝。 */
@@ -651,7 +651,7 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
       return false
     }
   }
-  const injectNativeNextStep = (sessionId: string, summary = 'The external tool has finished. Continue the current task.'): boolean => {
+  const injectNativeNextStep = (sessionId: string, summary = 'The external tool has finished. Continue the current task.', purpose?: 'subagent-settlement'): boolean => {
     const agent = nativeAgent(ctx, sessionId)
     if (agent === null || typeof (agent as { inject?: unknown }).inject !== 'function') {
       // 子代理会话一旦注入失败，DSH 不会发起第二次 llm/stream，子会话就停在当前
@@ -675,7 +675,7 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
     try {
       if (on !== undefined) pendingStepTransitions.add(sessionId)
       ;(agent as { inject(message: unknown): void }).inject({
-        id: `codingns-external-step-${injectedStepSequence}-${randomUUID()}`,
+        id: `codingns-external-step-${purpose === undefined ? '' : `${purpose}-`}${injectedStepSequence}-${randomUUID()}`,
         role: 'user',
         content: [{ type: 'text', text: boundedSummary }],
         source: producerOwned
@@ -809,8 +809,8 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
     canInjectNextStep(sessionId) {
       return canInjectNativeNextStep(sessionId)
     },
-    injectNextStep(sessionId, summary) {
-      return injectNativeNextStep(sessionId, summary)
+    injectNextStep(sessionId, summary, purpose) {
+      return injectNativeNextStep(sessionId, summary, purpose)
     },
     injectMessage(sessionId, message) {
       return injectNativeMessage(sessionId, message)

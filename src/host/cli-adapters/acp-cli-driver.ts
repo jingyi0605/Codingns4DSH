@@ -493,7 +493,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
     const open = (): Promise<unknown> => input.providerSessionId === undefined
       ? session.rpc.request('session/new', {
         cwd: input.cwd ?? process.cwd(),
-        mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id),
+        mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id, input.messages),
       }, { signal: input.signal, killOnAbort: false })
       : this.loadWithReplayGuard(session, input)
     let created: unknown
@@ -652,12 +652,12 @@ export class AcpCliDriver implements CodingNsCliDriver {
       return rpc.request('session/load', {
         sessionId: input.providerSessionId,
         cwd: input.cwd ?? process.cwd(),
-        mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id),
+        mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id, input.messages),
       }, { signal: input.signal, killOnAbort: false })
     }
     return rpc.request('session/new', {
       cwd: input.cwd ?? process.cwd(),
-      mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id),
+      mcpServers: acpBridgeMcpServers(input.sessionId, this.descriptor.id, input.messages),
     }, { signal: input.signal, killOnAbort: false })
   }
 }

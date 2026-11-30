@@ -17,6 +17,7 @@ import { normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
+import { antigravityDelegationMode, subagentBridgeActive } from '../cli-bridge/injections.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
 
@@ -273,6 +274,15 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const canUseMagpieStream = magpie !== null && modelId?.startsWith('magpie/') === true
       && nativeMode === 'full-access' && antigravityPermissionMode(input.permission) === null
     const useAcp = hasImage || (nativeMode !== undefined && !canUseMagpieStream)
+    const bridgeActive = subagentBridgeActive(input.sessionId)
+    if ((!bridgeActive || !useAcp) && antigravityDelegationMode(input.sessionId, input.messages) !== undefined) {
+      if (!bridgeActive) {
+        yield { type: 'finish', reason: 'error', failure: { code: 'AGY_DELEGATION_BRIDGE_UNAVAILABLE', message: 'Enable Managed subagents to use /delegate with Antigravity.' } }
+        return
+      }
+      yield { type: 'finish', reason: 'error', failure: { code: 'AGY_DELEGATION_REQUIRES_ACP', message: 'This Antigravity route cannot load the /delegate tool. Select Manual approval to use the ACP route, then retry.' } }
+      return
+    }
     // ACP 校验内置 ID，网关按用户选中的供应商模型转发生成请求。
     const geminiModel = useAcp && magpie !== null
       ? /^magpie\/agy-cli\/(gemini-[0-9][a-z0-9.-]*)$/u.exec(modelId?.trim() ?? '')?.[1] : undefined

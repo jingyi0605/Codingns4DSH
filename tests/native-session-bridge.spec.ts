@@ -1254,6 +1254,8 @@ test('DSH 0.1.7 使用 model-selection source 注入下一个 step', () => {
     form: 'notice',
     summary: '工具已完成',
   })
+  assert.equal(bridge.injectNextStep?.('modern-step-session', 'Read the child result', 'subagent-settlement'), true)
+  assert.match((messages[1] as { id: string }).id, /^codingns-external-step-subagent-settlement-/u)
 })
 
 test('注入消息的 source 语法跟随会话 generation 而不是运行时版本号', () => {

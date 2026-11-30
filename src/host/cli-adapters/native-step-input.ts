@@ -18,10 +18,13 @@ export function isHumanUserMessage(message: CodingNsCliMessage): boolean {
 }
 
 /** Later context injections cannot replace a notice; a new human message can. */
-export function hasNativeStepNoticeInput(messages: readonly CodingNsCliMessage[]): boolean {
+export function hasNativeStepNoticeInput(
+  messages: readonly CodingNsCliMessage[],
+  idPrefix?: string,
+): boolean {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!
-    if (isInjectedStepNotice(message)) return true
+    if (isInjectedStepNotice(message)) return idPrefix === undefined || message.id?.startsWith(idPrefix) === true
     if (isHumanUserMessage(message)) return false
   }
   return false

@@ -9,9 +9,9 @@ const allowedTargets = new Map<string, ReadonlyMap<string, string | undefined>>(
 export function setDelegationAuthorization(
   sessionId: string,
   targets: readonly (string | DelegationAuthorizationTarget)[],
-): void {
+): () => void {
   const id = sessionId.trim()
-  if (id === '') return
+  if (id === '') return () => {}
   const normalized = new Map<string, string | undefined>()
   for (const target of targets) {
     const adapterId = typeof target === 'string' ? target.trim() : target.adapterId.trim()
@@ -21,10 +21,21 @@ export function setDelegationAuthorization(
   }
   if (normalized.size === 0) allowedTargets.delete(id)
   else allowedTargets.set(id, normalized)
+  return () => {
+    if (allowedTargets.get(id) === normalized) allowedTargets.delete(id)
+  }
 }
 
 export function clearDelegationAuthorization(sessionId: string): void {
   allowedTargets.delete(sessionId.trim())
+}
+
+export function clearDelegationAuthorizations(): void {
+  allowedTargets.clear()
+}
+
+export function hasDelegationAuthorization(sessionId: string): boolean {
+  return allowedTargets.has(sessionId.trim())
 }
 
 export function isDelegationTargetAllowed(sessionId: string, adapterId: string): boolean {

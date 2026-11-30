@@ -412,7 +412,7 @@ export function guardNativeSubagentParentTurn(
   const summary = hasFailed
     ? `A subagent failed, so the parent task cannot finish yet. Use agent_subagent action=read/wait to inspect the failure and existing report, then decide whether to recreate it with action=start or take over with action=send. Only summarize after confirming no further work is needed: ${childIds}.`
     : `A subagent is still running, so the parent task cannot finish yet. Use agent_subagent action=wait/read to check: ${childIds || `${String(activeCount)} subagent(s) are still starting`}. Summarize only after every subagent reaches a terminal state.`
-  const injected = sessions.injectNextStep?.(id, summary) === true
+  const injected = sessions.injectNextStep?.(id, summary, 'subagent-settlement') === true
   if (injected) guardedParentTurns.add(id)
   return { parentSessionId: id, blocked: true, pending, activeCount, injected }
 }

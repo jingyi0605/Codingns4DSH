@@ -1,5 +1,6 @@
 import type { CodingNsCliAdapterDescriptor, CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
+import { isHumanUserMessage, isInjectedStepNotice } from './native-step-input.js'
 
 export interface DelegationRewriteTarget {
   readonly adapterId: string
@@ -29,9 +30,8 @@ export type DelegationRewriteOutcome =
 
 /** 判断当前提交是否含有委派 carrier，避免普通对话每轮读取完整 Agent 目录。 */
 export function containsDelegationCarrier(messages: readonly CodingNsCliMessage[]): boolean {
-  return messages.some((message) => typeof message.content === 'string'
-    ? message.content.includes('<!--codingns:delegate:')
-    : Array.isArray(message.content) && message.content.some((part) => isRecord(part) && typeof part.text === 'string' && part.text.includes('<!--codingns:delegate:')))
+  const message = messages[findLatestHumanMessage(messages)]
+  return message !== undefined && extractText(message.content).includes('<!--codingns:delegate:')
 }
 
 /** 首轮检测尚未完成时，只等待本次委派明确选择的适配器。 */
@@ -115,15 +115,11 @@ function buildDelegationInstruction(task: string, targets: readonly DelegationRe
 function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message !== undefined && message.role === 'user' && isHumanSource(message.source)) return index
+    if (message === undefined) continue
+    if (message.role === 'assistant' || isInjectedStepNotice(message)) return -1
+    if (isHumanUserMessage(message)) return index
   }
   return -1
-}
-
-function isHumanSource(source: unknown): boolean {
-  if (source === undefined) return true
-  if (!isRecord(source)) return false
-  return source.kind === undefined || source.kind === 'user'
 }
 
 function extractText(content: unknown): string {

@@ -9,8 +9,15 @@ import test from 'node:test'
 import { PassThrough } from 'node:stream'
 import { setImmediate as nextTick } from 'node:timers/promises'
 import { AntigravityDriver } from '../data/build/dist/host/cli-adapters/antigravity-driver.js'
+import { createSubagentBridgeRuntime, setSubagentBridge } from '../src/host/cli-bridge/bridge-holder.js'
+import { setDelegationAuthorization } from '../src/host/cli-adapters/delegation-authorization.js'
 import { CodingNsDshMessageProjector } from '../src/host/cli-adapters/dsh-message-projector.js'
+import { createCliAdaptersFeature } from '../src/host/cli-adapters/feature.js'
 import { CodingNsCliAdapterRegistry } from '../src/host/cli-adapters/registry.js'
+import { CodingNsRpcTable } from '../src/host/rpc-table.js'
+import { FeatureRegistry } from '../src/features/registry.js'
+import { encodeDelegationCarrier } from '../src/shared/delegation-carrier.js'
+import type { CodingNsCliMessage } from '../src/shared/contracts/cli-adapter.js'
 import { resolveNativeApprovalPermission } from '../src/shared/native-approval-modes.js'
 
 /** 8 字节 PNG 签名足够让内容识别判定为 image/png。 */
@@ -199,6 +206,76 @@ test('Antigravity 图片回合恢复会话用 session/load，并在回合结束�
     assert.equal(requests.some((request) => request.method === 'session/new'), false)
     assert.equal(killed(), 1, 'Agy ACP 带完整 Language Server，不能为图片回合留下常驻进程')
   })
+})
+
+test('Antigravity reloads ACP tools for a submitted /delegate, settlement, and the next plain chat', async () => {
+  const { driver, requests } = acpDriver()
+  const registry = new CodingNsCliAdapterRegistry([driver])
+  const hooks = new Map<string, (...args: any[]) => any>()
+  const features = new FeatureRegistry({
+    rpc: new CodingNsRpcTable(),
+    events: { on(name: string, listener: (...args: any[]) => any) { hooks.set(name, listener) } },
+    dshContext: { get() {}, on(name: string, listener: (...args: any[]) => any) { hooks.set(name, listener) } } as never,
+  })
+  const sessionId = 'agy-delegation'
+  const agent = { id: sessionId }
+  const chat: CodingNsCliMessage = { role: 'user', id: 'chat', content: 'Hello' }
+  const delegated: CodingNsCliMessage = { role: 'user', id: 'delegated', content: `${encodeDelegationCarrier('dsh', 'DSH')}Summarize the task` }
+  const settlement: CodingNsCliMessage = {
+    role: 'user', id: 'codingns-external-step-subagent-settlement-fixture', content: 'Read the completed child report.',
+    source: { kind: 'model-selection', form: 'notice' },
+  }
+  const send = async (messages: readonly CodingNsCliMessage[]) => {
+    const chunks = []
+    for await (const chunk of hooks.get('llm/stream')!({ sessionId, messages }, async function* () { assert.fail('Expected Antigravity routing') })) chunks.push(chunk)
+    return chunks.at(-1)
+  }
+  const delegationMode = (request: RpcRequest) => request.params.mcpServers[0].env.find((entry: { name: string }) => entry.name === 'CODINGNS_SUBAGENT_MODE')?.value
+  features.register(createCliAdaptersFeature({ registry }))
+  await features.start('cliAdapters')
+  setSubagentBridge(createSubagentBridgeRuntime({ baseUrl: 'http://127.0.0.1:1', token: 'fixture' }))
+  registry.setSession(sessionId, { adapterId: 'antigravity', nativeApprovalMode: 'manual' })
+  try {
+    assert.equal((await send([chat])).reason.kind, 'stop')
+    const decision = await hooks.get('agent/pre-step')!({ agent, messages: [delegated] }, async () => ({ kind: 'enter', messages: [{ ...delegated }] }))
+    assert.match(String(decision.messages[0].content), /agent_subagent/u)
+    assert.doesNotMatch(String(decision.messages[0].content), /codingns:delegate/u)
+    assert.equal((await send([chat, ...decision.messages])).reason.kind, 'stop')
+    hooks.get('agent/status')!({ agent, status: 'idle' })
+    assert.equal((await send([...decision.messages, settlement])).reason.kind, 'stop')
+    assert.equal((await send([...decision.messages, settlement, { ...chat, id: 'next-chat' }])).reason.kind, 'stop')
+    assert.equal((await send([delegated])).reason.kind, 'stop')
+    assert.equal((await send([{ ...chat, id: 'after-direct-delegation' }])).reason.kind, 'stop')
+    const sessions = requests.filter(request => request.method === 'session/new' || request.method === 'session/load')
+    assert.deepEqual(sessions.map(request => request.method), ['session/new', ...Array(5).fill('session/load')])
+    assert.deepEqual(sessions.map(delegationMode), ['disabled', 'delegate', 'follow-up', 'disabled', 'delegate', 'disabled'])
+    assert.match(requests.filter(request => request.method === 'session/prompt')[1]?.params.prompt[0].text, /agent_subagent/u)
+
+    await hooks.get('agent/pre-step')!({ agent, messages: [delegated] }, async () => ({ kind: 'reject' }))
+    assert.equal((await send([chat])).reason.kind, 'stop')
+    assert.equal(delegationMode(requests.findLast(request => request.method === 'session/load')!), 'disabled')
+  } finally {
+    hooks.get('agent/status')!({ agent, status: 'idle' })
+    await features.disable('cliAdapters')
+  }
+})
+
+test('Antigravity rejects delegation without a bridge or ACP before sending a prompt', async () => {
+  const { driver, calls } = acpDriver()
+  const sessionId = 'agy-unsupported-delegation'
+  const release = setDelegationAuthorization(sessionId, ['dsh'])
+  try {
+    const unavailable = await collect(driver, { sessionId, permission: { nativeApprovalMode: 'manual' } })
+    assert.equal(unavailable.at(-1)?.failure?.code, 'AGY_DELEGATION_BRIDGE_UNAVAILABLE')
+    setSubagentBridge(createSubagentBridgeRuntime({ baseUrl: 'http://127.0.0.1:1', token: 'fixture' }))
+    const streamJson = await collect(driver, { sessionId })
+    assert.equal(streamJson.at(-1)?.failure?.code, 'AGY_DELEGATION_REQUIRES_ACP')
+    assert.deepEqual(calls, [])
+  } finally {
+    release()
+    setSubagentBridge(undefined)
+    driver.dispose()
+  }
 })
 
 const backgroundCommand = {

@@ -2,6 +2,10 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
+import { hasDelegationAuthorization } from '../cli-adapters/delegation-authorization.js'
+import { hasNativeStepNoticeInput } from '../cli-adapters/native-step-input.js'
+import { hasPendingNativeSubagents } from '../cli-adapters/native-subagent-dispatch.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
 import { getSubagentBridge } from './bridge-holder.js'
 import { teamGuidance } from '../../shared/contracts/agent-team.js'
@@ -162,14 +166,23 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
   return sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)
 }
 
+export function antigravityDelegationMode(sessionId: string, messages: readonly CodingNsCliMessage[]): 'delegate' | 'follow-up' | undefined {
+  if (hasDelegationAuthorization(sessionId)) return 'delegate'
+  if (hasPendingNativeSubagents(sessionId) || hasNativeStepNoticeInput(messages, 'codingns-external-step-subagent-settlement-')) return 'follow-up'
+  return undefined
+}
+
 /**
  * ACP 适配器（含 command-code/gemini/grok/mcode）：session/new 与 session/load
  * 都带上 MCP server。Command Code 自己另有 Mod 注入，用于屏蔽原生 agent。
  */
-export function acpBridgeMcpServers(sessionId: string, adapterId: string): readonly Record<string, unknown>[] {
+export function acpBridgeMcpServers(sessionId: string, adapterId: string, messages: readonly CodingNsCliMessage[] = []): readonly Record<string, unknown>[] {
   const env = bridgeEnvironment(sessionId, adapterId)
   if (env === undefined) return []
   if (adapterId === 'command-code' && env.CODINGNS_TEAM_TOKEN) return []
+  if (adapterId === 'antigravity' && !env.CODINGNS_TEAM_TOKEN && !env[SUBAGENT_CHILD_MARKER]) {
+    env.CODINGNS_SUBAGENT_MODE = antigravityDelegationMode(sessionId, messages) ?? 'disabled'
+  }
   return [{
     name: 'codingns',
     command: process.execPath,

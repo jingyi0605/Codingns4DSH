@@ -14,9 +14,11 @@ const ADAPTER_ID = process.env.CODINGNS_ADAPTER_ID ?? ''
 const TEAM_TOKEN = process.env.CODINGNS_TEAM_TOKEN ?? ''
 const TEAM_ROLE = process.env.CODINGNS_TEAM_ROLE === 'lead' ? 'lead' : 'teammate'
 const TEAM_SUPPORTS_INTERRUPT = process.env.CODINGNS_TEAM_INTERRUPT === '1'
-// OpenCode V2 会把同目录下的 MCP server 全部放进工具目录，子会话需要独立
-// 的回传工具名；其他 ACP/Claude/Codex 适配器仍兼容原有 agent_subagent schema。
-const IS_SUBAGENT_CHILD = process.env.CODINGNS_SUBAGENT_CHILD === '1' && ADAPTER_ID === 'opencode'
+const IS_ANTIGRAVITY = ADAPTER_ID === 'antigravity'
+const IS_SUBAGENT_CHILD = process.env.CODINGNS_SUBAGENT_CHILD === '1' && (IS_ANTIGRAVITY || ADAPTER_ID === 'opencode')
+const SUBAGENT_MODE = process.env.CODINGNS_SUBAGENT_MODE
+const FOLLOW_UP_ONLY = IS_ANTIGRAVITY && TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'
+const HAS_COORDINATION_TOOL = !IS_ANTIGRAVITY || TEAM_TOKEN !== '' || IS_SUBAGENT_CHILD || SUBAGENT_MODE === 'delegate' || FOLLOW_UP_ONLY
 /** 子会话的协调工具只保留回传入口，避免在多个历史 codingns_* 桥接间猜路由。 */
 const TOOL_NAME = TEAM_TOKEN !== '' ? 'agent_team' : IS_SUBAGENT_CHILD ? 'send_message' : 'agent_subagent'
 // MCP 客户端通常把单次 tools/call 限制在 300 秒左右。start 永远后台返回；
@@ -39,7 +41,9 @@ const TOOL_DEFINITION = TEAM_TOKEN !== '' ? {
   name: TOOL_NAME,
   description: IS_SUBAGENT_CHILD
     ? 'Report the completed result to the parent DSH session. This is the only supported child-to-parent report tool; do not search another codingns_* namespace. The parent session is inferred from the current child session, so child_session_id and agent_id are optional.'
-    : 'Start external Agent subtasks asynchronously in independent DSH sessions. action=start returns immediately with child_session_id; action=send normally delivers a follow-up message from parent to child, while a child session may use its own parent session id (or omit child_session_id) to report back to that parent. Child sessions cannot use action=start to create nested external agents; use action=send for the report. Use action=read for an immediate status check or action=wait for a bounded wait (at most 240 seconds per call). A failed child must be inspected with read/wait before deciding whether to recreate or take over. Respect depends_on before starting dependent work.',
+    : FOLLOW_UP_ONLY
+      ? 'Use read or wait to inspect an existing child session, or send to give it a follow-up. Starting a child session requires a new /delegate request.'
+      : 'Start external Agent subtasks asynchronously in independent DSH sessions. action=start returns immediately with child_session_id; action=send normally delivers a follow-up message from parent to child, while a child session may use its own parent session id (or omit child_session_id) to report back to that parent. Child sessions cannot use action=start to create nested external agents; use action=send for the report. Use action=read for an immediate status check or action=wait for a bounded wait (at most 240 seconds per call). A failed child must be inspected with read/wait before deciding whether to recreate or take over. Respect depends_on before starting dependent work.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -48,7 +52,7 @@ const TOOL_DEFINITION = TEAM_TOKEN !== '' ? {
       model: { type: 'string', description: 'Optional model ID. Keep this separate from agent.' },
       description: { type: 'string', description: 'Short title for the subtask.' },
       subagent_type: { type: 'string', description: 'Subagent type hint (explore/plan/general).' },
-      action: { type: 'string', enum: ['start', 'read', 'wait', 'send'] },
+      action: { type: 'string', enum: FOLLOW_UP_ONLY ? ['read', 'wait', 'send'] : ['start', 'read', 'wait', 'send'] },
       run_in_background: { type: 'boolean', description: 'Whether start returns immediately; defaults to true.' },
       child_session_id: { type: 'string', description: 'Child session id for a parent follow-up; a child may provide its parent session id or omit it when reporting back.' },
       agent_id: { type: 'string', description: 'Compatibility field for parent reports; child sessions usually omit it because the parent is inferred from the current session.' },
@@ -56,7 +60,7 @@ const TOOL_DEFINITION = TEAM_TOKEN !== '' ? {
       timeout_ms: { type: 'number' },
       depends_on: { type: 'array', items: { type: 'string' } },
     },
-    required: [],
+    required: FOLLOW_UP_ONLY ? ['action'] : [],
     additionalProperties: false,
   },
 } as const
@@ -86,6 +90,12 @@ const FETCH_TOOL_DEFINITION = {
     additionalProperties: false,
   },
 } as const
+
+const AVAILABLE_TOOLS = [
+  ...(HAS_COORDINATION_TOOL ? [TOOL_DEFINITION] : []),
+  ...(!IS_ANTIGRAVITY ? [SEARCH_TOOL_DEFINITION] : []),
+  FETCH_TOOL_DEFINITION,
+]
 
 let buffer = ''
 process.stdin.setEncoding('utf8')
@@ -128,7 +138,7 @@ async function handleLine(line: string): Promise<void> {
       return
     }
     if (method === 'tools/list') {
-      respond(id, { tools: [TOOL_DEFINITION, SEARCH_TOOL_DEFINITION, FETCH_TOOL_DEFINITION] })
+      respond(id, { tools: AVAILABLE_TOOLS })
       return
     }
     if (method === 'tools/call') {
@@ -145,9 +155,9 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
   const record = asRecord(params)
   const name = typeof record?.name === 'string' ? record.name : ''
   const args = asRecord(record?.arguments) ?? {}
+  if (!AVAILABLE_TOOLS.some(tool => tool.name === name)) return textResult(`Unknown tool: ${name}`, true)
   if (name === SEARCH_TOOL_DEFINITION.name) return callSearch(args)
   if (name === FETCH_TOOL_DEFINITION.name) return callFetch(args)
-  if (name !== TOOL_DEFINITION.name) return textResult(`Unknown tool: ${name}`, true)
   if (TEAM_TOKEN !== '') {
     try {
       const response = await fetch(`${BRIDGE_URL}/v1/team`, {
@@ -163,6 +173,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
   const action = IS_SUBAGENT_CHILD
     ? 'send'
     : args.action === 'wait' || args.action === 'read' || args.action === 'send' ? args.action : 'start'
+  if (FOLLOW_UP_ONLY && action === 'start') return textResult('Starting a child session requires a new /delegate request.', true)
   const prompt = typeof args.prompt === 'string' ? args.prompt : ''
   const message = typeof args.message === 'string' ? args.message : ''
   if (action === 'start' && prompt.trim() === '') return textResult('The prompt is required for the start action.', true)
@@ -185,7 +196,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
             : {}),
         ...(Array.isArray(args.depends_on) ? { dependsOn: args.depends_on.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) } : {}),
         ...(action === 'wait' ? { timeoutMs: boundedWaitTimeout(args.timeout_ms) } : {}),
-        ...(typeof args.agent === 'string' && args.agent.trim() !== '' ? { agent: args.agent.trim() } : { agent: ADAPTER_ID }),
+        ...(typeof args.agent === 'string' && args.agent.trim() !== '' ? { agent: args.agent.trim() } : IS_ANTIGRAVITY ? {} : { agent: ADAPTER_ID }),
         ...(typeof args.model === 'string' && args.model.trim() !== '' ? { model: args.model.trim() } : {}),
         ...(typeof args.description === 'string' && args.description.trim() !== '' ? { description: args.description.trim() } : {}),
         ...(typeof args.subagent_type === 'string' && args.subagent_type.trim() !== '' ? { subagentType: args.subagent_type.trim() } : {}),

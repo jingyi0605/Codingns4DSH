@@ -3,6 +3,8 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { Readable, PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSubagentBridgeRuntime, setSubagentBridge } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
@@ -441,6 +443,84 @@ test('MCP 入口：initialize / tools/list / tools/call 端到端经过桥接', 
     child.kill()
     await server.close()
     setSubagentBridge(undefined)
+  }
+})
+
+test('Antigravity MCP filters discovery and calls for delegation, follow-up, Team, and child sessions', { timeout: 15_000 }, async () => {
+  const dispatched: Array<Record<string, unknown>> = []
+  const teamSignal = new AbortController()
+  const server = await startSubagentBridgeServer({
+    dispatch: async (request) => {
+      dispatched.push({ ...request })
+      return { ok: true, text: 'Child result', status: 'completed', completed: true }
+    },
+    fetch: async () => ({ ok: true, text: 'Fetched content' }),
+    teamAccess: id => id === 'team'
+      ? { identity: { role: 'lead', name: 'Lead', sessionId: id, teamId: 'team-id' }, caller: teamSignal, signal: teamSignal.signal }
+      : undefined,
+  })
+  setSubagentBridge(server.runtime)
+  setAdapterRegistry({ nativeSession: (id: string) => id === 'child' ? { header: { origin: 'subagent', parentSession: 'ordinary' } } : undefined } as never)
+  const release = setDelegationAuthorization('delegate', ['dsh'])
+  const settlement = {
+    id: 'codingns-external-step-subagent-settlement-test', role: 'user' as const, content: 'Read the child result.',
+    source: { kind: 'model-selection', form: 'notice' },
+  }
+  const scenarios = [
+    { id: 'ordinary', tools: ['web_fetch'], blocked: 'agent_subagent', allowed: 'web_fetch', args: { url: 'https://example.com/' } },
+    { id: 'delegate', tools: ['agent_subagent', 'web_fetch'], blocked: 'web_search', allowed: 'agent_subagent', args: { prompt: 'Delegate this task' } },
+    { id: 'follow-up', tools: ['agent_subagent', 'web_fetch'], blocked: 'web_search', allowed: 'agent_subagent', args: { action: 'read', child_session_id: 'child' } },
+    { id: 'team', tools: ['agent_team', 'web_fetch'], blocked: 'agent_subagent' },
+    { id: 'child', tools: ['send_message', 'web_fetch'], blocked: 'agent_subagent', allowed: 'send_message', args: { message: 'Child report' } },
+  ]
+  try {
+    for (const scenario of scenarios) {
+      const [config] = acpBridgeMcpServers(scenario.id, 'antigravity', scenario.id === 'follow-up' ? [settlement] : []) as readonly {
+        env: readonly { name: string; value: string }[]
+      }[]
+      const child = spawn(process.execPath, bridgeEntryArgs(), {
+        env: { ...process.env, ...Object.fromEntries(config!.env.map(({ name, value }) => [name, value])) },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const closed = once(child, 'close')
+      const lines = createInterface({ input: child.stdout })
+      const replies = lines[Symbol.asyncIterator]()
+      const request = async (method: string, params?: Record<string, unknown>) => {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })}\n`)
+        const reply = await replies.next()
+        assert.equal(reply.done, false)
+        return JSON.parse(reply.value!).result
+      }
+      try {
+        const { tools } = await request('tools/list')
+        assert.deepEqual(tools.map((tool: { name: string }) => tool.name), scenario.tools)
+        const hidden = await request('tools/call', { name: scenario.blocked })
+        assert.equal(hidden.isError, true)
+        assert.equal(hidden.content[0].text, `Unknown tool: ${scenario.blocked}`)
+        if (scenario.id === 'follow-up') {
+          assert.deepEqual(tools[0].inputSchema.properties.action.enum, ['read', 'wait', 'send'])
+          const start = await request('tools/call', { name: 'agent_subagent', arguments: { prompt: 'New task' } })
+          assert.equal(start.isError, true)
+          assert.match(start.content[0].text, /requires a new \/delegate/u)
+        }
+        if (scenario.allowed) {
+          const allowed = await request('tools/call', { name: scenario.allowed, arguments: scenario.args })
+          assert.equal(allowed.isError, undefined)
+        }
+      } finally {
+        lines.close()
+        child.kill()
+        await closed
+      }
+    }
+    assert.deepEqual(dispatched.map(request => [request.sessionId, request.action, request.agent]), [
+      ['delegate', 'start', undefined], ['follow-up', 'read', undefined], ['child', 'send', undefined],
+    ])
+  } finally {
+    release()
+    setAdapterRegistry(undefined)
+    setSubagentBridge(undefined)
+    await server.close()
   }
 })
 
