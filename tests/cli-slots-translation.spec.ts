@@ -26,6 +26,7 @@ function createProbe(adapterId = 'dsh', options: {
   failSessionSet?: boolean
   modelGroups?: readonly CodingNsCliModelGroup[]
   modelId?: string
+  officialSubscription?: boolean
   teamMember?: boolean
   failTeamMode?: boolean
 } = {}) {
@@ -49,6 +50,7 @@ function createProbe(adapterId = 'dsh', options: {
       else if (endpoint === 'cli/models') value = {
         groups: options.modelGroups ?? [{ id: adapterId, name: adapterId, models: [{ id: 'test-model', name: 'Test model', efforts: ['high'] }] }],
         currentModel: options.modelId ?? 'test-model', currentEffort: 'high',
+        officialSubscription: options.officialSubscription,
       }
       else throw new Error(`Unexpected RPC: ${endpoint}`)
       return { ok: true as const, value }
@@ -586,6 +588,71 @@ function modelOptions(node: ReactNode): Array<ReactElement<any>> {
   visit(node)
   return found
 }
+
+test('Codex speed menu selects Ultrafast, preserves it on effort changes, and clears it on incompatible models', async () => {
+  const fast = { id: 'priority', name: 'Fast' }
+  const groups = [{ id: 'codex', name: 'Codex', models: [
+    { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['high', 'low'], serviceTiers: [fast, { id: 'ultrafast', name: 'Ultrafast' }] },
+    { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', efforts: ['high', 'low'], serviceTiers: [fast] },
+  ] }]
+  for (const officialSubscription of [true, false]) {
+    const probe = createProbe('codex', { modelGroups: groups, modelId: 'gpt-6.2-sol', officialSubscription })
+    const slot = probe.registered.get('codingns4dsh-model')!
+    const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+    const find = (key: string) => elementWhere(renderer.render(), (element) => element.key === key)
+    const selection = () => probe.calls.filter((call) => call.endpoint === 'cli/session/set').at(-1)?.payload
+    const openMenu = () => elementWhere(renderer.render(), (element) => element.props['aria-haspopup'] === 'menu')!.props.onClick()
+    const openSpeed = () => {
+      const row = find('service-tier')!
+      assert.equal(row.props.role, 'menuitem')
+      row.props.onClick()
+    }
+    try {
+      renderer.render()
+      await flush()
+      renderer.render()
+      await flush()
+      openMenu()
+      if (!officialSubscription) {
+        assert.ok(!find('service-tier'))
+        continue
+      }
+
+      openSpeed()
+      assert.equal(find('default')?.props['aria-checked'], true)
+      for (const [id, label] of [['default', '标准'], ['priority', '快速'], ['ultrafast', '超快']]) {
+        const option = find(id)!
+        assert.equal(option.props.role, 'menuitemradio')
+        assert.ok(renderToStaticMarkup(option).includes(label))
+      }
+      find('ultrafast')!.props.onClick()
+      await flush()
+      assert.equal(selection().serviceTierId, 'ultrafast')
+
+      openMenu()
+      assert.match(renderToStaticMarkup(find('service-tier')!), /超快/u)
+      find('effort')!.props.onClick()
+      find('low')!.props.onClick()
+      await flush()
+      assert.equal(selection().effortId, 'low')
+      assert.equal(selection().serviceTierId, 'ultrafast')
+
+      openMenu()
+      find('model')!.props.onClick()
+      find('codex:gpt-6.2-astra')!.props.onClick()
+      await flush()
+      assert.equal(selection().modelId, 'gpt-6.2-astra')
+      assert.equal(selection().serviceTierId, 'default')
+      openMenu()
+      openSpeed()
+      assert.equal(find('default')?.props['aria-checked'], true)
+      assert.ok(!find('ultrafast'))
+      find('priority')!.props.onClick()
+      await flush()
+      assert.equal(selection().serviceTierId, 'priority')
+    } finally { renderer.dispose(); probe.dispose() }
+  }
+})
 
 test('external Agent 模型列表只为 Host 确认的 Magpie 模型显示来源标签', async () => {
   const groups: readonly CodingNsCliModelGroup[] = [{
