@@ -71,6 +71,28 @@ async function output(stream: AsyncIterable<any>): Promise<string> {
   return text
 }
 
+test('首轮自动标题保留宿主的输出预算，转到原生模型后仍能生成标题', async () => {
+  for (const provider of ['native-provider', 'codingns-cli-codex']) {
+    const f = fixture([async function* (options) {
+      if (options.maxTokens < 372) {
+        yield { type: 'finish', reason: { kind: 'length' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: '排查首轮会话标题生成失败' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }], { provider, maxTokens: 4096 }, { provider: 'native-provider', model: 'native-model', reasoningEffort: 'low' })
+    try {
+      f.adapter.setEnabled(true)
+      assert.equal(await output(f.ctx.llm.stream(f.request)), '排查首轮会话标题生成失败')
+      assert.equal(f.calls[0].provider, 'native-provider')
+      assert.equal(f.calls[0].maxTokens, 4096)
+      assert.equal(f.logs[0].data.maxTokens, 4096)
+    } finally {
+      f.adapter.dispose()
+    }
+  }
+})
+
 test('旧设置缺省关闭，schema 支持开启并拒绝非布尔值', () => {
   assert.equal(DEFAULT_CODINGNS_SETTINGS.workspaceSessionEnhancement.optimizeSessionTitles, false)
   assert.equal(CodingNsSettingsSchema({ workspaceSessionEnhancement: {} } as never).workspaceSessionEnhancement.optimizeSessionTitles, false)

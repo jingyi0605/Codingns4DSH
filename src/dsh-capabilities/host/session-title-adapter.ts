@@ -22,6 +22,7 @@ interface TitleRequest {
   readonly model: string
   readonly sessionId: string
   readonly messages: readonly Record<string, any>[]
+  readonly maxTokens?: number
   readonly signal?: AbortSignal
   /**
    * alpha.2 起原生生成器会带上「调用时捕获的最新已接受标题」；旧版本没有该字段。
@@ -159,7 +160,8 @@ async function generateTitle(llm: LlmRuntime, session: NativeSession, request: T
   let messages = request.messages
   for (let attempt = 0; attempt < 2; attempt += 1) {
     signal.throwIfAborted()
-    const options = { ...request, system, messages, maxTokens: 128, signal }
+    // The native budget also covers reasoning on the target model.
+    const options = { ...request, system, messages, signal }
     // 原生生成器在进入中间件前已记录原始请求；另记实际调用，避免日志继续显示旧提示词。
     session.append('session/title-llm-request', {
       titleProvider: 'codingns-title-optimization', messageSeqs: inputs.map((input) => input.seq),
