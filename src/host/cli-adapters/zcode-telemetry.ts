@@ -31,7 +31,8 @@ export class ZcodeTurnTelemetry {
       if (sample?.type === 'usage') {
         this.samples.push(sample)
         if (payload.querySource === 'main_turn' || payload.querySource === undefined) {
-          this.context = { contextTokens: sample.totalTokens ?? sample.inputTokens + sample.outputTokens,
+          // ZCode 的请求总量已包含缓存输入。实时观察和结算共用这份占用。
+          this.context = { contextTokens: sample.contextTokens ?? sample.totalTokens ?? sample.inputTokens + sample.outputTokens,
             ...(positive(payload.contextWindow) === undefined ? {} : { contextWindow: payload.contextWindow }) }
           this.contextPending = true
         }

@@ -190,7 +190,7 @@ test('ZCode 驱动两轮用量不串账，原生上下文进入 DSH，会话不�
     const billed = samples.filter(sample => sample.contextObservation === undefined)
     const observations = samples.filter(sample => sample.contextObservation !== undefined)
     assert.deepEqual(billed.map((sample) => sample.inputTokens), [501, 502])
-    assert.deepEqual(billed.map((sample) => sample.contextTokens), [9501, 9502])
+    assert.deepEqual(billed.map((sample) => sample.contextTokens), [5011, 5012])
     assert.deepEqual(observations.map(sample => sample.contextTokens), [5011, 5012])
     assert.ok(observations.every(sample => sample.inputTokens === 0 && sample.outputTokens === 0), 'live occupancy does not add billable tokens')
     assert.ok(contexts.every((context) => context.contextWindow === 1_000_000 && context.confirmed))
@@ -210,12 +210,12 @@ test('ZCode 每次模型请求按真实规模上报上下文，不被整步累�
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
         // 一个 step 里两次模型请求：第二次的 prompt 仍只有十万量级，而不是
         // 「两次 cacheRead 累加」造成的百万级假象。
-        for (const inputTokens of [40_000, 41_000]) {
+        for (const inputTokens of [100_000, 101_000]) {
           notify(event(`step-${inputTokens}`, { querySource: 'main_turn', stopReason: 'tool_use', contextWindow: 1_000_000,
             usage: { inputTokens, outputTokens: 200, cacheReadTokens: 60_000, totalTokens: inputTokens + 200 } }))
         }
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 42_000, outputTokens: 300, cacheReadTokens: 60_000, totalTokens: 42_300 } }))
+          usage: { inputTokens: 102_000, outputTokens: 300, cacheReadTokens: 60_000, totalTokens: 102_300 } }))
         notify({ method: 'state.updated', params: { patch: { status: 'idle' } } })
       } } }
     }) as never })
@@ -224,10 +224,10 @@ test('ZCode 每次模型请求按真实规模上报上下文，不被整步累�
     for await (const chunk of driver.executeTurn({ sessionId: 'dsh', messages: [], prompt: '提问' })) events.push(chunk)
     const usage = events.find(event => event.type === 'usage')
     assert.ok(usage !== undefined, '没有产生 usage 事件')
-    assert.equal(usage.contextTokens, 102_000, '上下文占用应当取最近一次请求的真实规模')
-    assert.equal(usage.contextUsageRatio, 0.102)
+    assert.equal(usage.contextTokens, 102_300, '上下文占用应当取最近一次请求的真实规模')
+    assert.equal(usage.contextUsageRatio, 0.1023)
     // 计费仍然是整步累计：两次 4 万 + 最后一次 4.2 万。
-    assert.equal(usage.inputTokens, 123_000)
+    assert.equal(usage.uncachedInputTokens, 123_000)
     assert.equal(usage.cacheReadTokens, 180_000)
   } finally { driver.dispose() }
 })
@@ -257,7 +257,7 @@ test('ZCode 上下文超过阈值时，DSH 侧在回合结束后自动触发一�
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
         // 窗口 1M、占用 90%：已越过自动压缩阈值。
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 800_000, totalTokens: 100_200 } }, 'session.updated', 'sess-auto'))
+          usage: { inputTokens: 900_000, outputTokens: 200, cacheReadTokens: 800_000, totalTokens: 900_200 } }, 'session.updated', 'sess-auto'))
         notify({ method: 'state.updated', params: { patch: { status: 'idle', sessionId: 'sess-auto' } } })
       } } }
     }) as never })
@@ -305,7 +305,7 @@ test('ZCode 优先使用原生 autoCompactThresholdTokens 判定是否压缩', {
         if (request.method !== 'session/send') return
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 500_000, totalTokens: 100_200 } }, 'session.updated', 'sess-native'))
+          usage: { inputTokens: 600_000, outputTokens: 200, cacheReadTokens: 500_000, totalTokens: 600_200 } }, 'session.updated', 'sess-native'))
         notify({ method: 'state.updated', params: { patch: { status: 'idle', sessionId: 'sess-native' } } })
       } } }
     }) as never })
