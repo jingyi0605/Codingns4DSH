@@ -140,6 +140,49 @@ test('Antigravity model menu puts provider-default first and sorts Magpie provid
   } finally { renderer.dispose(); probe.dispose() }
 })
 
+test('Antigravity Orchestrator exposes separate native Planner and Executor choices and saves them together', async () => {
+  const models = [
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'] },
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'high', 'xhigh'] },
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
+    { id: 'magpie/neon', name: 'Gemini 4 Neon · Relay', efforts: ['high'], source: 'magpie' as const },
+  ]
+  const probe = createProbe('antigravity', { modelGroups: [{ id: 'agy', name: 'Antigravity', models }], modelId: models[0]!.id })
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  const find = (key: string) => elementWhere(renderer.render(), element => element.key === key)
+  const open = () => elementWhere(renderer.render(), element => element.props['aria-haspopup'] === 'menu')!.props.onClick()
+  const saved = () => probe.calls.filter(call => call.endpoint === 'cli/session/set').at(-1)?.payload
+  try {
+    renderer.render()
+    await flush()
+    renderer.render()
+    await flush()
+    open()
+    assert.ok(!find('effort'))
+    find('planner')!.props.onClick()
+    assert.equal(find('default')?.props['aria-checked'], true)
+    assert.ok(!find('Gemini 4 Hydrogen (Low)'))
+    find('Gemini 4 Neon (XHigh)')!.props.onClick()
+    await flush()
+    open()
+    find('executor')!.props.onClick()
+    assert.ok(!find('Gemini 4 Neon (High)'))
+    find('Claude Sonnet 5.5 (Medium)')!.props.onClick()
+    await flush()
+    assert.deepEqual(saved().antigravityOrchestrator, {
+      planner: 'Gemini 4 Neon (XHigh)', executor: 'Claude Sonnet 5.5 (Medium)',
+    })
+    open()
+    find('planner')!.props.onClick()
+    assert.equal(find('Gemini 4 Neon (XHigh)')?.props['aria-checked'], true)
+    find('default')!.props.onClick()
+    await flush()
+    assert.deepEqual(saved().antigravityOrchestrator, { executor: 'Claude Sonnet 5.5 (Medium)' })
+  } finally { renderer.dispose(); probe.dispose() }
+})
+
 test('Antigravity keeps native and Magpie Gemini choices visibly distinct with their exact selection IDs', async () => {
   const models = [
     { id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] },

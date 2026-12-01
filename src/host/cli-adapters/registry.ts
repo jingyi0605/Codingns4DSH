@@ -412,6 +412,7 @@ export class CodingNsCliAdapterRegistry {
     const providerSessionId = config.providerSessionId?.trim()
     const providerIdentityChanged = providerSessionId !== undefined
       && providerSessionId !== previous?.providerSessionId
+    const antigravityOrchestrator = config.antigravityOrchestrator ?? (sameAdapter ? previous?.antigravityOrchestrator : undefined)
     const normalized = {
       adapterId: config.adapterId,
       ...(nativeApprovalMode === undefined ? {} : { nativeApprovalMode }),
@@ -450,6 +451,7 @@ export class CodingNsCliAdapterRegistry {
         : sameAdapter && previous?.providerId
           ? { providerId: previous.providerId }
           : {}),
+      ...(config.adapterId === 'antigravity' && antigravityOrchestrator !== undefined ? { antigravityOrchestrator } : {}),
       ...(providerSessionId ? { providerSessionId } : sameAdapter && previous?.providerSessionId ? { providerSessionId: previous.providerSessionId } : {}),
       ...(config.rawStoreRef?.trim()
         ? { rawStoreRef: config.rawStoreRef.trim() }
@@ -602,6 +604,7 @@ export class CodingNsCliAdapterRegistry {
         ...(stored.effortId === undefined ? {} : { effortId: stored.effortId }),
         ...(stored.serviceTierId === undefined ? {} : { serviceTierId: stored.serviceTierId }),
         ...(stored.translationEnabled === undefined ? {} : { translationEnabled: stored.translationEnabled }),
+        ...(stored.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: stored.antigravityOrchestrator }),
         ...(stored.providerId === undefined ? {} : { providerId: stored.providerId }),
         ...(stored.providerSessionId === undefined ? {} : { providerSessionId: stored.providerSessionId }),
         ...(stored.rawStoreRef === undefined ? {} : { rawStoreRef: stored.rawStoreRef }),
@@ -1768,6 +1771,7 @@ function mergeStoredSessionFields(
     ...(config.effortId === undefined && stored.effortId !== undefined ? { effortId: stored.effortId } : {}),
     ...(config.serviceTierId === undefined && stored.serviceTierId !== undefined ? { serviceTierId: stored.serviceTierId } : {}),
     ...(config.translationEnabled === undefined && stored.translationEnabled !== undefined ? { translationEnabled: stored.translationEnabled } : {}),
+    ...(config.antigravityOrchestrator === undefined && stored.antigravityOrchestrator !== undefined ? { antigravityOrchestrator: stored.antigravityOrchestrator } : {}),
   }
 }
 

@@ -1,5 +1,6 @@
 import type { SessionTranslationInputRecord, SessionTranslationLanguage, SessionTranslationRecord } from './session-translation.js'
 import type { CredentialReference } from './credentials.js'
+import type { AntigravityOrchestratorSelection } from './antigravity-orchestrator.js'
 
 /** Codingns4DSH 当前可接入的外部 Agent 标识。内部字段沿用 cli 命名以保持协议兼容。 */
 export type CodingNsCliAdapterId = string
@@ -200,6 +201,7 @@ export interface CodingNsCliSessionConfig {
   readonly nativeApprovalMode?: CodingNsNativeApprovalMode
   /** 是否对当前外部 Agent 会话启用输入与输出翻译。 */
   readonly translationEnabled?: boolean
+  readonly antigravityOrchestrator?: AntigravityOrchestratorSelection
   /** DSH 原生模型提供商，例如 deepseek-official、glor；不包含凭据。 */
   readonly providerId?: string
   /** 外部运行时会话标识，只保存在 Host 会话表中。 */
@@ -309,6 +311,7 @@ export interface CodingNsCliTurnInput {
   readonly attachments?: readonly CodingNsCliAttachment[]
   /** Input language for host-generated prose; omitted when translation is disabled. */
   readonly translationLanguage?: SessionTranslationLanguage
+  readonly antigravityOrchestrator?: AntigravityOrchestratorSelection
   /** DSH 会话权限状态；缺省表示 Host 未读到，驱动沿用保守默认。 */
   readonly permission?: CodingNsCliPermissionState
   /** Provider 原生计划模式；由 Host 显式指定时才下发。 */

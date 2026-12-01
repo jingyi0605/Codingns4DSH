@@ -1,13 +1,15 @@
 import { spawn, spawnSync, type SpawnOptions } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { CodingNsAgentEvent, CodingNsAgentPermissionResponse, CodingNsAgentQuestionResponse, CodingNsAgentToolEvent, CodingNsCliAdapterDescriptor, CodingNsCliModelCatalog, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
+import { isAntigravityOrchestratorModel, readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import type { CodingNsCliDriver } from './driver.js'
 import { AcpCliDriver, type AcpPendingQuestionRequest } from './acp-cli-driver.js'
 import { acpElicitationResponse, readAcpElicitationRequest } from './acp-elicitation.js'
 import { JsonRpcRequestError, type JsonRpcMessage, type JsonRpcProcess } from './json-rpc-process.js'
 import { StandardStreamDriver, emptyCatalog, genericEventChunks } from './standard-stream-driver.js'
-import { ANTIGRAVITY_CATALOG, antigravitySupportsEffort, isProviderDefaultModel, knownAntigravityContextWindow, parseAntigravityModels, resolveAntigravityEffort, resolveAntigravityModelId } from './model-catalog.js'
+import { ANTIGRAVITY_CATALOG, antigravitySupportsEffort, isProviderDefaultModel, knownAntigravityContextWindow, parseAntigravityModels, resolveAntigravityEffort, resolveAntigravityModelId, resolveAntigravityOrchestratorDefaults } from './model-catalog.js'
 import { promptWithAttachmentPaths } from './attachment-utils.js'
 import { startMagpieSessionProxy } from './magpie-session-proxy.js'
 import { commandEnvironment, runAsyncCommand, terminateChildProcess, withCommandSignal, type CodingNsChildProcess } from './process-utils.js'
@@ -438,7 +440,8 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
 
   private buildAcpArgs(input: AntigravityTurnInput): readonly string[] {
     const args: string[] = []
-    if (input.magpieSettings !== undefined) args.push('--settings', input.magpieSettings)
+    const settings = antigravitySessionSettings(input)
+    if (settings !== undefined) args.push('--settings', settings)
     args.push('acp')
     if (antigravityPermissionMode(input.permission) === null) args.push('--dangerously-skip-permissions')
     // 图片已内联；这里只让 Agy 能读到同一回合里的普通文件附件。
@@ -467,7 +470,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const requested = explicit ? input.effortId?.trim() : this.resolveEffort() ?? undefined
     const effort = requested !== undefined && requested !== '' && requested !== 'default' ? requested : undefined
     // 与 buildArgs 一致：Claude 系列不支持思考档位，旧会话残留的档位不能下发。
-    if (effort !== undefined && antigravitySupportsEffort(model)) {
+    if (effort !== undefined && antigravitySupportsEffort(model) && !isAntigravityOrchestratorModel(model ?? undefined)) {
       await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: effort }, { signal: input.signal, killOnAbort: false })
     }
     const mode = antigravityPermissionMode(input.permission)
@@ -901,7 +904,8 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     // 选项误当成 prompt，或报 `flag needs an argument: -print`。
     const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', ...antigravityPermissionArgs(input.permission)]
     if (input.providerSessionId) args.unshift('--conversation', input.providerSessionId)
-    if (input.magpieSettings !== undefined) args.push('--settings', input.magpieSettings)
+    const settings = antigravitySessionSettings(input)
+    if (settings !== undefined) args.push('--settings', settings)
     const directories = new Set<string>([input.cwd ?? process.cwd()])
     for (const attachment of input.attachments ?? []) directories.add(dirname(attachment.path))
     for (const directory of directories) args.push('--add-dir', directory)
@@ -909,11 +913,23 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     // AGY 按模型校验 --effort 并把它当成 invalid model selection 处理；Claude 系列
     // 完全不支持，旧会话残留的档位不能让整轮失败，这里直接不下发。
     if (input.effortId !== undefined && input.effortId.trim() !== '' && input.effortId !== 'default'
+      && !isAntigravityOrchestratorModel(input.modelId)
       && antigravitySupportsEffort(this.resolveModelId(input.modelId))) {
       args.push('--effort', input.effortId)
     }
     return args
   }
+}
+
+function antigravitySessionSettings(input: AntigravityTurnInput): string | undefined {
+  if (!isAntigravityOrchestratorModel(input.modelId)) return input.magpieSettings
+  const selection = readAntigravityOrchestratorSelection(input.antigravityOrchestrator)
+  if (selection?.planner === undefined && selection?.executor === undefined) return input.magpieSettings
+  const base = input.magpieSettings?.trim()
+  const settings: unknown = base === undefined || base === '' ? {} : JSON.parse(base.startsWith('{') ? base : readFileSync(base, 'utf8'))
+  if (!isRecord(settings)) throw new Error('Antigravity settings must be a JSON object')
+  const previous = isRecord(settings.orchestrator) ? settings.orchestrator : {}
+  return JSON.stringify({ ...settings, orchestrator: { ...resolveAntigravityOrchestratorDefaults(), ...previous, ...selection } })
 }
 
 const AGY_FOLLOWUP_START_TIMEOUT_MS = 60_000

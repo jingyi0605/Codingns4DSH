@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { CodingNsCliModelCatalog } from '../../shared/contracts/cli-adapter.js'
+import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 
 /**
  * 外部 CLI 没有稳定的模型目录接口时，使用随适配器验证过的最小目录。
@@ -328,9 +329,9 @@ export const ANTIGRAVITY_CATALOG: CodingNsCliModelCatalog = {
   fallback: true,
 }
 
-const ANTIGRAVITY_EFFORTS = ['low', 'medium', 'high'] as const
-const ANTIGRAVITY_EFFORT_SUFFIX = /^(?<base>.+)-(?<effort>low|medium|high)$/u
-const ANTIGRAVITY_EFFORT_LABEL = /\s*\((?:low|medium|high)\)$/iu
+const ANTIGRAVITY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const ANTIGRAVITY_EFFORT_SUFFIX = /^(?<base>.+)-(?<effort>low|medium|high|xhigh|max)$/u
+const ANTIGRAVITY_EFFORT_LABEL = /\s*\((?:low|medium|high|xhigh|max)\)$/iu
 
 /** 解析 `agy models` 的制表符目录，并把带档位后缀的条目合并到同一模型。 */
 export function parseAntigravityModels(output: string): CodingNsCliModelCatalog {
@@ -487,7 +488,7 @@ export function antigravityModelIdFromLabel(label: string): string | null {
 
 /** 把 AGY 设置里模型展示名尾部的档位（如 "(High)"）还原成档位 id；没有标注时返回 null。 */
 export function antigravityEffortFromLabel(label: string): string | null {
-  return label.trim().toLowerCase().match(/\((low|medium|high)\)\s*$/u)?.[1] ?? null
+  return label.trim().toLowerCase().match(/\((low|medium|high|xhigh|max)\)\s*$/u)?.[1] ?? null
 }
 
 /**
@@ -502,13 +503,21 @@ export function resolveAntigravityEffort(options: AntigravityContextWindowOption
 }
 
 function readAntigravitySelectedLabel(options: AntigravityContextWindowOptions): string | null {
+  const label = readAntigravitySettings(options)?.model
+  return typeof label === 'string' ? label : null
+}
+
+export function resolveAntigravityOrchestratorDefaults(options: AntigravityContextWindowOptions = {}) {
+  return readAntigravityOrchestratorSelection(readAntigravitySettings(options)?.orchestrator)
+}
+
+function readAntigravitySettings(options: AntigravityContextWindowOptions): Record<string, unknown> | null {
   const read = options.readFile ?? ((path: string) => readFileSync(path, 'utf8'))
   const home = options.homeDirectory ?? homedir()
   try {
     const parsed: unknown = JSON.parse(read(join(home, '.gemini', 'antigravity-cli', 'settings.json')))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-    const label = (parsed as Record<string, unknown>).model
-    return typeof label === 'string' ? label : null
+    return parsed as Record<string, unknown>
   } catch {
     // 设置文件缺失或损坏时退回 AGY 的默认 Agent 模型窗口。
     return null

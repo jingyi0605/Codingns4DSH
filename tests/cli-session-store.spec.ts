@@ -52,6 +52,20 @@ codingns:
   })
 })
 
+test('Antigravity Orchestrator survives partial updates and reload, and can reset to native defaults', () => {
+  const store = new CodingNsCliSessionStore()
+  const pair = { planner: 'Gemini 4 Carbon (Low)', executor: 'Gemini 4 Hydrogen (XHigh)' }
+  store.upsert('orchestrator', { adapterId: 'antigravity', modelId: 'gemini-pro-orchestrator-neon', antigravityOrchestrator: pair })
+  store.upsert('orchestrator', { translationEnabled: true })
+  const restored = new CodingNsCliSessionStore()
+  restored.sync(JSON.parse(JSON.stringify(store.list())))
+  assert.deepEqual(restored.get('orchestrator')?.antigravityOrchestrator, pair)
+  restored.upsert('orchestrator', { antigravityOrchestrator: {} })
+  assert.deepEqual(restored.get('orchestrator')?.antigravityOrchestrator, {})
+  restored.upsert('orchestrator', { adapterId: 'zcode' })
+  assert.equal(restored.get('orchestrator')?.antigravityOrchestrator, undefined)
+})
+
 test('Host 会话索引串行持久化并支持归档筛选', async () => {
   const writes = []
   const store = new CodingNsCliSessionStore({ persistence: { async write(records) { writes.push(records) } } })

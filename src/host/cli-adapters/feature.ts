@@ -6,6 +6,7 @@ import { antigravityContextProjection, zcodeContextProjection } from './provider
 import { readAntigravityContextDetails } from './antigravity-session-db.js'
 import type { FeatureModule, FeatureResourceScope } from '../../shared/contracts/feature.js'
 import type { CodingNsCliAdapterId, CodingNsCliApprovalPolicy, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliPermissionState, CodingNsCliSandboxMode, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
+import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import { CommandCodeDriver } from './command-code-driver.js'
 import { ClaudeCodeDriver } from './claude-driver.js'
 import { GeminiCliDriver } from './gemini-driver.js'
@@ -912,6 +913,7 @@ export function createCliAdaptersFeature(options: {
             ...(config.effortId ? { effortId: config.effortId } : {}),
             ...(config.serviceTierId ? { serviceTierId: config.serviceTierId } : {}),
             ...(config.translationEnabled === undefined ? {} : { translationEnabled: config.translationEnabled }),
+            ...(config.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: config.antigravityOrchestrator }),
             ...(config.providerSessionId ? { providerSessionId: config.providerSessionId } : {}),
             ...(config.rawStoreRef ? { rawStoreRef: config.rawStoreRef } : {}),
             ...(cwd === undefined ? {} : { cwd }),
@@ -1542,6 +1544,8 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
   if (record?.nativeApprovalMode !== undefined && !isNativeApprovalMode(adapterId, record.nativeApprovalMode)) {
     throw new CodingNsRpcError('CODINGNS_CLI_INVALID_SESSION', 'Unsupported native approval mode')
   }
+  const antigravityOrchestrator = adapterId === 'antigravity'
+    ? readAntigravityOrchestratorSelection(record?.antigravityOrchestrator) : undefined
   return {
     adapterId,
     ...(isNativeApprovalMode(adapterId, record?.nativeApprovalMode) ? { nativeApprovalMode: record.nativeApprovalMode } : {}),
@@ -1551,6 +1555,7 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
     // Registry 回退成上一次记住的加速档。
     ...(typeof record?.serviceTierId === 'string' && record.serviceTierId.trim() ? { serviceTierId: record.serviceTierId.trim() } : {}),
     ...(typeof record?.translationEnabled === 'boolean' ? { translationEnabled: record.translationEnabled } : {}),
+    ...(antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator }),
     ...(typeof record?.providerId === 'string' && record.providerId.trim() ? { providerId: record.providerId.trim() } : {}),
     ...(typeof record?.providerSessionId === 'string' && record.providerSessionId.trim() ? { providerSessionId: record.providerSessionId.trim() } : {}),
     ...(typeof record?.rawStoreRef === 'string' && record.rawStoreRef.trim() ? { rawStoreRef: record.rawStoreRef.trim() } : {}),

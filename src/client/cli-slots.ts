@@ -9,6 +9,7 @@ import type { ReactElement } from 'react'
 import type { CSSProperties, ChangeEvent as ReactChangeEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CodingNsCliAdapterDescriptor, CodingNsCliModel, CodingNsCliModelCatalog, CodingNsCliSessionConfig } from '../shared/contracts/cli-adapter.js'
+import { antigravityOrchestratorOptions, isAntigravityOrchestratorModel, type AntigravityOrchestratorSelection } from '../shared/contracts/antigravity-orchestrator.js'
 import type { CodingNsClientServices, CodingNsRpcClient } from './features/types.js'
 import { adapterCatalogWithDsh, adapterDetectionLabel, callCliRpc, findModel, firstModel } from './cli-catalog.js'
 import {
@@ -287,6 +288,7 @@ function publishSelection(sessionId: string, next: SelectionState): void {
     ...(next.serviceTierId ? { serviceTierId: next.serviceTierId } : {}),
     ...(next.nativeApprovalMode === undefined ? {} : { nativeApprovalMode: next.nativeApprovalMode }),
     ...(next.translationEnabled === undefined ? {} : { translationEnabled: next.translationEnabled }),
+    ...(next.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: next.antigravityOrchestrator }),
     ...(next.credentialRefs === undefined ? {} : { credentialRefs: next.credentialRefs }),
   }
   selections.set(sessionId, normalized)
@@ -586,7 +588,7 @@ const agentOptionLabelStyle = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden
 const agentStatusStyle = { flex: '0 0 auto', color: dshThemeColor.labelTertiary, fontSize: uiFontSize(12), whiteSpace: 'nowrap' as const }
 const agentFallbackIconStyle = { flexGrow: 0, flexShrink: 0, borderRadius: 5, color: '#fff', background: dshThemeColor.labelTertiary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: uiFontSize(11), fontWeight: 600, lineHeight: 1 }
 
-type ModelPane = 'root' | 'model' | 'effort'
+type ModelPane = 'root' | 'model' | 'effort' | keyof AntigravityOrchestratorSelection
 
 interface ModelCatalogState {
   readonly sessionId: string | undefined
@@ -942,7 +944,22 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const modelDisplayName = (item: CodingNsCliModel): string => selection.adapterId === 'antigravity'
     && item.id !== 'provider-default' && !item.id.startsWith('magpie/') && item.source !== 'magpie'
     ? t('cli.antigravityNativeModel', { name: item.name }) : item.name
-  const modelLabel = model === undefined ? (loading ? t('cli.loadingModel') : t('cli.noModelsAvailable')) : modelDisplayName(model)
+  const orchestrator = selection.adapterId === 'antigravity' && isAntigravityOrchestratorModel(model?.id)
+  const modelLabel = orchestrator ? 'Orchestrator'
+    : model === undefined ? (loading ? t('cli.loadingModel') : t('cli.noModelsAvailable')) : modelDisplayName(model)
+  const roleLabel = (role: keyof AntigravityOrchestratorSelection): string =>
+    t(role === 'planner' ? 'cli.antigravityPlanner' : 'cli.antigravityExecutor')
+  const roleSelection = selection.antigravityOrchestrator ?? {}
+  const defaultRole = t('cli.antigravityRoleDefault')
+  const chooseRole = (role: keyof AntigravityOrchestratorSelection, value: string | undefined): void => {
+    if (model === undefined) return
+    const roles = { ...roleSelection }
+    if (value === undefined) delete roles[role]
+    else roles[role] = value
+    void update({ ...selection, modelId: model.id, antigravityOrchestrator: roles })
+    setOpen(false)
+    setPane('root')
+  }
   const effortLabel = effortDisplayName(model, effortValue, t('cli.defaultEffort'))
   const modelUnavailable = model === undefined
   const triggerDisabled = !loading && modelUnavailable
@@ -1091,8 +1108,16 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
             : []),
           createElement('button', { key: 'model', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => setPane('model'), style: nativeMenuCellStyle },
           createElement('span', { style: nativeMenuLabelStyle }, t('cli.model')), createElement('span', { style: nativeMenuValueStyle }, modelLabel), createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›')),
-        createElement('button', { key: 'effort', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => setPane('effort'), style: nativeMenuCellStyle },
-          createElement('span', undefined, t('cli.thinking')), createElement('span', { style: nativeMenuValueStyle }, effortLabel), createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›')),
+          ...(orchestrator
+            ? (['planner', 'executor'] as const).map(role => createElement('button', {
+                key: role, type: 'button', role: 'menuitem', onClick: () => setPane(role), style: nativeMenuCellStyle,
+              },
+                createElement('span', { style: nativeMenuLabelStyle }, roleLabel(role)),
+                createElement('span', { style: nativeMenuValueStyle }, roleSelection[role] ?? defaultRole),
+                createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›'),
+              ))
+            : [createElement('button', { key: 'effort', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => setPane('effort'), style: nativeMenuCellStyle },
+                createElement('span', undefined, t('cli.thinking')), createElement('span', { style: nativeMenuValueStyle }, effortLabel), createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›'))]),
       ]
     : pane === 'model'
       ? [
@@ -1151,6 +1176,16 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
               t(modelGroups.length === 0 ? 'cli.noModelsAvailable' : 'cli.modelSearchEmpty')),
           ),
         ]
+    : pane === 'planner' || pane === 'executor'
+      ? [
+          createElement('div', { key: 'title', style: nativeGroupTitleStyle }, roleLabel(pane)),
+          ...(orchestrator ? [undefined, ...antigravityOrchestratorOptions(modelGroups.flatMap(group => group.models), pane)]
+            .map(value => createElement('button', {
+              key: value ?? 'default', type: 'button', role: 'menuitemradio', 'aria-checked': value === roleSelection[pane],
+              onClick: () => chooseRole(pane, value), style: nativeOptionStyle,
+            }, createElement('span', { style: { flex: '1 1 auto' } }, value ?? defaultRole),
+            value === roleSelection[pane] && createElement('span', { 'aria-hidden': true }, '✓'))) : []),
+        ]
       : [
           // 思考档位同样是原生式下钻面板，没有返回按钮；Escape 回到根菜单。
           createElement('div', { key: 'title', style: nativeGroupTitleStyle }, t('cli.thinkingLevelTitle', { model: modelLabel })),
@@ -1163,7 +1198,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
       !loading && createElement(resolveDataIcon(), { className: 'codingns4dsh-model-icon', size: 16 }),
       loading && createElement('span', { className: 'codingns4dsh-cli-spinner', 'aria-hidden': true, style: modelSpinnerStyle }),
       createElement(ModelName, { label: modelLabel, loading }),
-      !loading && createElement('span', { className: 'codingns4dsh-model-effort', style: { color: dshThemeColor.labelCaption, whiteSpace: 'nowrap' } }, effortLabel),
+      !loading && !orchestrator && createElement('span', { className: 'codingns4dsh-model-effort', style: { color: dshThemeColor.labelCaption, whiteSpace: 'nowrap' } }, effortLabel),
       !loading && createElement(NativeDropdownChevron, { open }),
     ),
     open && createElement('div', {

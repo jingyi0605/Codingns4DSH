@@ -1,4 +1,5 @@
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
+import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import type { DshHostSettingsScope } from '../../dsh-capabilities/host/config-forms-adapter.js'
 import type {
   CodingNsCliAdapterId,
@@ -35,6 +36,7 @@ export interface CodingNsCliSessionPatch {
   readonly effortId?: string
   readonly serviceTierId?: string
   readonly translationEnabled?: boolean
+  readonly antigravityOrchestrator?: CodingNsCliSessionConfig['antigravityOrchestrator']
   readonly providerId?: string
   readonly providerSessionId?: string
   readonly rawStoreRef?: string
@@ -181,6 +183,7 @@ export class CodingNsCliSessionStore {
         ...(parent.effortId === undefined ? {} : { effortId: parent.effortId }),
         ...(parent.serviceTierId === undefined ? {} : { serviceTierId: parent.serviceTierId }),
         ...(parent.translationEnabled === undefined ? {} : { translationEnabled: parent.translationEnabled }),
+        ...(parent.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: parent.antigravityOrchestrator }),
         ...(cwd === undefined ? {} : { cwd }),
         status: existing?.status ?? 'idle',
       })
@@ -200,6 +203,7 @@ export class CodingNsCliSessionStore {
     const adapterId = normalizeAdapterId(patch.adapterId ?? previous?.adapterId ?? 'dsh')
     const sameAdapter = previous?.adapterId === adapterId
     const base = sameAdapter ? previous : undefined
+    const antigravityOrchestrator = patch.antigravityOrchestrator ?? base?.antigravityOrchestrator
     const providerSessionId = patch.providerSessionId?.trim()
     // providerSessionId 是 Provider 绑定的身份。即使适配器没变，身份一旦改变，
     // 旧路径和旧探测结果也不能继承，否则会拿旧会话的状态判断新会话。
@@ -215,6 +219,7 @@ export class CodingNsCliSessionStore {
       ...(patch.effortId?.trim() ? { effortId: patch.effortId.trim() } : base?.effortId ? { effortId: base.effortId } : {}),
       ...(patch.serviceTierId?.trim() ? { serviceTierId: patch.serviceTierId.trim() } : base?.serviceTierId ? { serviceTierId: base.serviceTierId } : {}),
       ...(patch.translationEnabled !== undefined ? { translationEnabled: patch.translationEnabled } : base?.translationEnabled === undefined ? {} : { translationEnabled: base.translationEnabled }),
+      ...(adapterId === 'antigravity' && antigravityOrchestrator !== undefined ? { antigravityOrchestrator } : {}),
       ...(patch.providerId?.trim() ? { providerId: patch.providerId.trim() } : base?.providerId ? { providerId: base.providerId } : {}),
       ...(providerSessionId ? { providerSessionId } : base?.providerSessionId ? { providerSessionId: base.providerSessionId } : {}),
       ...(patch.rawStoreRef?.trim() ? { rawStoreRef: patch.rawStoreRef.trim() } : providerBase?.rawStoreRef ? { rawStoreRef: providerBase.rawStoreRef } : {}),
@@ -299,6 +304,8 @@ export class CodingNsCliSessionStore {
     if (typeof value.adapterId !== 'string' || value.adapterId.trim() === '') return
     if (!isStatus(value.status) || typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') return
     const origin = isSessionOrigin(value.origin) ? value.origin : undefined
+    const antigravityOrchestrator = value.adapterId === 'antigravity'
+      ? readAntigravityOrchestratorSelection(value.antigravityOrchestrator) : undefined
     this.records.set(value.dshSessionId, {
       dshSessionId: value.dshSessionId,
       adapterId: normalizeAdapterId(value.adapterId),
@@ -307,6 +314,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(value.effortId) ? { effortId: stringValue(value.effortId)! } : {}),
       ...(stringValue(value.serviceTierId) ? { serviceTierId: stringValue(value.serviceTierId)! } : {}),
       ...(typeof value.translationEnabled === 'boolean' ? { translationEnabled: value.translationEnabled } : {}),
+      ...(antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator }),
       ...(stringValue(value.providerId) ? { providerId: stringValue(value.providerId)! } : {}),
       ...(stringValue(value.providerSessionId) ? { providerSessionId: stringValue(value.providerSessionId)! } : {}),
       ...(stringValue(value.rawStoreRef) ? { rawStoreRef: stringValue(value.rawStoreRef)! } : {}),
@@ -358,11 +366,16 @@ export class CodingNsCliSessionStore {
   }
 }
 
-/** 会话记录仅含标量字段；活动时间不应因为相同数据被重复提交而改变。 */
+/** 活动时间不应因为相同设置被重复提交而改变。 */
 function sameRecord(left: CodingNsCliSessionRecord, right: CodingNsCliSessionRecord, ignoreUpdatedAt = false): boolean {
   const keys = new Set([...Object.keys(left), ...Object.keys(right)])
   for (const key of keys) {
     if (ignoreUpdatedAt && key === 'updatedAt') continue
+    if (key === 'antigravityOrchestrator' && left.antigravityOrchestrator !== undefined && right.antigravityOrchestrator !== undefined) {
+      if (left.antigravityOrchestrator.planner !== right.antigravityOrchestrator.planner
+        || left.antigravityOrchestrator.executor !== right.antigravityOrchestrator.executor) return false
+      continue
+    }
     if (left[key as keyof CodingNsCliSessionRecord] !== right[key as keyof CodingNsCliSessionRecord]) return false
   }
   return true
