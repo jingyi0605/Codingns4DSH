@@ -8,6 +8,7 @@ type UsageEvent = Extract<CodingNsAgentEvent, { type: 'usage' }>
 export class ZcodeTurnTelemetry {
   private readonly seen = new Set<string>()
   private readonly samples: UsageEvent[] = []
+  private reportedStepUsage = false
   private readonly tools = new Map<string, { name: string; input?: string }>()
   private context: Pick<UsageEvent, 'contextWindow' | 'contextTokens'> = {}
   private contextPending = false
@@ -95,6 +96,14 @@ export class ZcodeTurnTelemetry {
     return positive(projection.autoCompactThresholdTokens) ?? null
   }
 
+  takeStepUsage(): CodingNsAgentEvent | null {
+    if (this.samples.length === 0) return null
+    const usage = this.finish(null, undefined)
+    this.samples.length = 0
+    this.reportedStepUsage = true
+    return usage
+  }
+
   finish(legacyUsage: unknown, baseline: unknown): CodingNsAgentEvent | null {
     let usage: UsageEvent | null = null
     if (this.samples.length > 0) {
@@ -103,9 +112,9 @@ export class ZcodeTurnTelemetry {
       usage = usageChunk({ inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'),
         cacheReadTokens: sum('cacheReadTokens'), cacheWriteTokens: sum('cacheWriteTokens'),
         totalTokens: this.samples.reduce((total, sample) => total + (sample.totalTokens ?? sample.inputTokens + sample.outputTokens), 0) }) as UsageEvent
-    } else if (isRecord(legacyUsage) && !isRecord(legacyUsage.inputBaselineBySource)) {
+    } else if (!this.reportedStepUsage && isRecord(legacyUsage) && !isRecord(legacyUsage.inputBaselineBySource)) {
       // 旧 CLI 没有模型用量事件；只对原始累计桶求差。新 CLI 的基线去重口径
-      // 不是请求消耗，不能拿它冒充账单或推导缓存命中率。
+      // 不是请求消耗，也不能用累计桶重复结算已经上报的步骤。
       const current = usageChunk(legacyUsage)
       const previous = usageChunk(baseline)
       if (current?.type === 'usage') {

@@ -439,6 +439,59 @@ test('ZCode step-finish(tool-calls) 收口为 step 边界，直到回合终态',
   } finally { driver.dispose() }
 })
 
+async function checkZcodeToolBatchStep(includeLegacyBoundary: boolean): Promise<void> {
+  const firstUsage = { inputTokens: 1000, outputTokens: 25 }
+  const finalUsage = { inputTokens: 1200, outputTokens: 15 }
+  const driver = new ZcodeAppServerDriver({ desktopRuntime: null, binaries: ['fake-zcode'],
+    spawnSync: (() => ({ status: 0, stdout: '0.18.0', stderr: '' })) as never,
+    spawn: (() => {
+      const stdout = new PassThrough(); const stderr = new PassThrough()
+      const notify = (message: object) => stdout.write(`${JSON.stringify(message)}\n`)
+      return { stdout, stderr, kill() { stdout.end(); stderr.end(); return true }, stdin: { write(line: string) {
+        const request = JSON.parse(line)
+        notify({ id: request.id, result: request.method === 'session/create' ? { session: { sessionId: 'sess-probe' } } : {} })
+        if (request.method !== 'session/send') return
+        notify(event('prologue', { kind: 'text_delta', delta: '读取两个文件', assistantMessageId: 'msg-1' }, 'model.streaming'))
+        for (const id of ['read-a', 'read-b']) {
+          notify(event(id + '-start', { kind: 'started', toolCallId: id, toolName: 'Read' }, 'tool.updated'))
+        }
+        notify(event('main-1', { stopReason: 'tool-calls', querySource: 'main_turn', usage: firstUsage }))
+        for (const id of ['read-a', 'read-b']) {
+          notify(event(id + '-result', { kind: 'result', toolCallId: id, result: { success: true, content: id } }, 'tool.updated'))
+        }
+        notify(event('first-batch', { kind: 'batch', toolCallIds: ['read-a', 'read-b'], successCount: 2 }, 'tool.updated'))
+        if (includeLegacyBoundary) {
+          notify(event('previous-format', { part: { type: 'step-finish', reason: 'tool-calls' } }, 'part.upserted'))
+        }
+        notify(event('answer', { kind: 'text_delta', delta: '读取完成', assistantMessageId: 'msg-2' }, 'model.streaming'))
+        notify(event('main-2', { stopReason: 'stop', querySource: 'main_turn', usage: finalUsage }))
+        notify(event('complete', {}, 'turn.completed'))
+      } } }
+    }) as never })
+  try {
+    const steps = []
+    let current: string[] = []
+    for await (const chunk of driver.executeTurn({ sessionId: 'dsh', messages: [], prompt: '测试', splitToolSteps: true })) {
+      if (chunk.type === 'text-delta') current.push(chunk.text)
+      if (chunk.type === 'tool-event' && chunk.status === 'completed') current.push(chunk.callId!)
+      if (chunk.type === 'usage') current.push(`usage:${chunk.inputTokens}/${chunk.outputTokens}`)
+      if (chunk.type === 'step-boundary' || chunk.type === 'finish') {
+        steps.push(current)
+        current = []
+      }
+    }
+    assert.deepEqual(steps, [
+      ['读取两个文件', 'read-a', 'read-b', 'usage:1000/25'],
+      ['读取完成', 'usage:1200/15'],
+    ])
+  } finally { driver.dispose() }
+}
+
+test('ZCode 0.18 completes the tool batch before splitting and reports each step usage once', async () => {
+  await checkZcodeToolBatchStep(false)
+  await checkZcodeToolBatchStep(true)
+})
+
 test('ZCode 用量读取超时不杀死常驻 CLI，下一轮仍可执行', { timeout: 5000 }, async () => {
   let spawnCount = 0; let usageCalls = 0; let turn = 0
   // 真进程会保持事件循环；内存模拟需要一个句柄等待驱动的 unref 超时。

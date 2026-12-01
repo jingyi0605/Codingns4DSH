@@ -471,6 +471,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     let activeNativeTurnId: string | undefined
     let retiredNativeTurnId: string | undefined
     let replacedBySteer = false
+    let awaitingToolBatch = false
+    let stepBoundaryEmitted = false
     const activeTools = new Set<string>()
     const isRetiredNotification = (message: JsonRpcMessage): boolean => {
       const params = record(message.params)
@@ -598,6 +600,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             waitingForStop = false
             terminalReason = null
             activeTools.clear()
+            awaitingToolBatch = false
+            stepBoundaryEmitted = false
             session.sawRunning = false
             session.sawText = false
             session.streamingMessageId = undefined
@@ -624,11 +628,18 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             steerTimer.unref()
           }
         }
-        // ZCode 一个回合由多个 step 组成（每个 step 是一次模型请求加它发起的工具）。
-        // step-finish(reason=tool-calls) 表示本 step 还会续跑；在这里收口成 DSH
-        // step，思考与工具结果才各自成为可折叠的一块，而不是全挤进同一条消息。
-        const steps = readZcodeStepFinish(next.value, input)
-        if (terminalReason === null && steps === 'step') {
+        // ZCode 0.18 emits a model completion and a separate tool-batch
+        // completion. Keep tool results on the step that called them.
+        const stepEvent = input.splitToolSteps && terminalReason === null ? readZcodeStepEvent(next.value) : null
+        if (stepEvent === 'model-stream') stepBoundaryEmitted = false
+        if (stepEvent === 'tool-calls' && !stepBoundaryEmitted) awaitingToolBatch = true
+        const stepFinished = stepEvent === 'legacy-boundary'
+          || stepEvent === 'tool-batch' && awaitingToolBatch && activeTools.size === 0
+        if (stepFinished && !stepBoundaryEmitted) {
+          awaitingToolBatch = false
+          stepBoundaryEmitted = true
+          const usage = telemetry.takeStepUsage()
+          if (usage !== null) yield withZcodeContextPressure(usage, session)
           yield { type: 'step-boundary' }
           continue
         }
@@ -1159,21 +1170,18 @@ function zcodeMessageToChunk(message: JsonRpcMessage, session: ZcodeSession, inp
   return null
 }
 
-/**
- * 判定一条通知是否结束了一个「还会续跑」的 ZCode step。
- *
- * 只有同时满足才收口：ZCode 自己的 `step-finish` 且 reason 为工具调用。回合最后
- * 一个 step 的 reason 是 stop/其他终态，由 readZcodeTerminalReason 结算，绝不能
- * 再发 step 边界，否则会凭空多开一个 step。
- */
-function readZcodeStepFinish(message: JsonRpcMessage, input: CodingNsCliTurnInput): 'step' | null {
-  if (input.splitToolSteps !== true) return null
+/** Only a model request that asks for tools can continue into another step. */
+function readZcodeStepEvent(message: JsonRpcMessage): 'model-stream' | 'tool-calls' | 'tool-batch' | 'legacy-boundary' | null {
   if (message.method !== 'session/event') return null
-  const params = isRecord(message.params) ? message.params : {}
-  if (params.type !== 'part.upserted') return null
-  const part = isRecord(record(params.payload).part) ? record(params.payload).part as Record<string, unknown> : null
-  if (part === null || part.type !== 'step-finish') return null
-  return part.reason === 'tool-calls' ? 'step' : null
+  const params = record(message.params)
+  const payload = record(params.payload)
+  if (params.type === 'model.streaming'
+    && (payload.kind === 'text_delta' || payload.kind === 'reasoning_delta' || payload.kind === 'tool_input_start')) return 'model-stream'
+  if (params.type === 'session.updated' && payload.stopReason === 'tool-calls'
+    && (payload.querySource === undefined || payload.querySource === 'main_turn')) return 'tool-calls'
+  if (params.type === 'tool.updated' && payload.kind === 'batch') return 'tool-batch'
+  const part = record(payload.part)
+  return params.type === 'part.upserted' && part.type === 'step-finish' && part.reason === 'tool-calls' ? 'legacy-boundary' : null
 }
 
 /** 读取并推进当前 assistant 消息身份；切换消息时给出一次消息边界。 */
