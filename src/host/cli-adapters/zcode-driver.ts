@@ -84,7 +84,6 @@ interface ZcodeSession {
   readonly emittedInteractions: Set<string>
   lastUsage: unknown
   autoCompactThresholdTokens: number | undefined
-  lastRequestContext: number | undefined
   supportsContextSnapshot: boolean
   compacting: boolean
   readonly compactionTurnIds: Set<string>
@@ -346,7 +345,6 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       )
       // 压缩改变了原生会话规模：丢弃旧基线，下一轮按新会话重新取增量。
       session.lastUsage = undefined
-      session.lastRequestContext = undefined
       const events: Extract<CodingNsAgentEvent, { type: 'context-compaction' }>[] = [
         {
           type: 'context-compaction', phase: 'summary', compactionId,
@@ -471,6 +469,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     let activeNativeTurnId: string | undefined
     let retiredNativeTurnId: string | undefined
     let replacedBySteer = false
+    let awaitingToolBatch = false
+    let stepBoundaryEmitted = false
     const activeTools = new Set<string>()
     const isRetiredNotification = (message: JsonRpcMessage): boolean => {
       const params = record(message.params)
@@ -598,6 +598,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             waitingForStop = false
             terminalReason = null
             activeTools.clear()
+            awaitingToolBatch = false
+            stepBoundaryEmitted = false
             session.sawRunning = false
             session.sawText = false
             session.streamingMessageId = undefined
@@ -624,11 +626,18 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             steerTimer.unref()
           }
         }
-        // ZCode 一个回合由多个 step 组成（每个 step 是一次模型请求加它发起的工具）。
-        // step-finish(reason=tool-calls) 表示本 step 还会续跑；在这里收口成 DSH
-        // step，思考与工具结果才各自成为可折叠的一块，而不是全挤进同一条消息。
-        const steps = readZcodeStepFinish(next.value, input)
-        if (terminalReason === null && steps === 'step') {
+        // ZCode 0.18 emits a model completion and a separate tool-batch
+        // completion. Keep tool results on the step that called them.
+        const stepEvent = input.splitToolSteps && terminalReason === null ? readZcodeStepEvent(next.value) : null
+        if (stepEvent === 'model-stream') stepBoundaryEmitted = false
+        if (stepEvent === 'tool-calls' && !stepBoundaryEmitted) awaitingToolBatch = true
+        const stepFinished = stepEvent === 'legacy-boundary'
+          || stepEvent === 'tool-batch' && awaitingToolBatch && activeTools.size === 0
+        if (stepFinished && !stepBoundaryEmitted) {
+          awaitingToolBatch = false
+          stepBoundaryEmitted = true
+          const usage = telemetry.takeStepUsage()
+          if (usage !== null) yield withZcodeAutoCompactThreshold(usage, session)
           yield { type: 'step-boundary' }
           continue
         }
@@ -660,13 +669,13 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             if (threshold !== null) session.autoCompactThresholdTokens = threshold
           }
           const usage = telemetry.finish(rawUsage, baseline)
-          if (usage !== null) yield withZcodeContextPressure(usage, session)
+          if (usage !== null) yield withZcodeAutoCompactThreshold(usage, session)
           terminalReason = 'stop'
         }
       }
       if (terminalReason === 'error') {
         const usage = telemetry.finish(null, baseline)
-        if (usage !== null) yield withZcodeContextPressure(usage, session)
+        if (usage !== null) yield withZcodeAutoCompactThreshold(usage, session)
         // 失败详情已经在通知监听器中捕获；这里统一发唯一终态。
         yield { type: 'finish', reason: 'error', failure: { ...zcodeFailure(session), ...(isZcodeContextOverflow(session) ? { contextOverflow: true } : {}) } }
       } else if (terminalReason !== null) {
@@ -873,7 +882,6 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       emittedInteractions: new Set(),
       lastUsage: undefined,
       autoCompactThresholdTokens: undefined,
-      lastRequestContext: undefined,
       supportsContextSnapshot: false,
       compacting: false,
       compactionTurnIds: new Set(),
@@ -1080,20 +1088,6 @@ function zcodeMessageToChunk(message: JsonRpcMessage, session: ZcodeSession, inp
   if (method === '' || method.startsWith('startup/') || method.startsWith('process/')) return null
   const params = isRecord(message.params) ? message.params : {}
 
-  // 每次模型请求都只上报“这一次调用”的上下文占用。
-  //
-  // 从前整轮的多次模型请求会被累加成一条 usage（同一份历史被重复计费），
-  // DSH 的 contextPressure 会因此把上下文按几倍放大，于是每个 turn/start 都
-  // 触发一次核心自动压缩，而核心压缩对虚拟 Provider 只能失败。
-  // 这里按请求粒度回填真实占用，计费累计交给 DSH 自己完成。
-  if (method === 'session/event' && params.type === 'session.updated') {
-    const payload = isRecord(params.payload) ? params.payload : {}
-    if (typeof payload.stopReason === 'string' && (payload.querySource === undefined || payload.querySource === 'main_turn')) {
-      const used = zcodeUsagePressure(compactionRecord(payload.usage), payload.inputBaselineBySource)
-      if (used !== null) session.lastRequestContext = used
-      return null
-    }
-  }
   if (method === 'v4/telemetry/event') {
     if (params.kind === 'turn.terminal' && params.status === 'failed') {
       session.failureCode = typeof params.errorCode === 'string' ? params.errorCode : undefined
@@ -1159,21 +1153,18 @@ function zcodeMessageToChunk(message: JsonRpcMessage, session: ZcodeSession, inp
   return null
 }
 
-/**
- * 判定一条通知是否结束了一个「还会续跑」的 ZCode step。
- *
- * 只有同时满足才收口：ZCode 自己的 `step-finish` 且 reason 为工具调用。回合最后
- * 一个 step 的 reason 是 stop/其他终态，由 readZcodeTerminalReason 结算，绝不能
- * 再发 step 边界，否则会凭空多开一个 step。
- */
-function readZcodeStepFinish(message: JsonRpcMessage, input: CodingNsCliTurnInput): 'step' | null {
-  if (input.splitToolSteps !== true) return null
+/** Only a model request that asks for tools can continue into another step. */
+function readZcodeStepEvent(message: JsonRpcMessage): 'model-stream' | 'tool-calls' | 'tool-batch' | 'legacy-boundary' | null {
   if (message.method !== 'session/event') return null
-  const params = isRecord(message.params) ? message.params : {}
-  if (params.type !== 'part.upserted') return null
-  const part = isRecord(record(params.payload).part) ? record(params.payload).part as Record<string, unknown> : null
-  if (part === null || part.type !== 'step-finish') return null
-  return part.reason === 'tool-calls' ? 'step' : null
+  const params = record(message.params)
+  const payload = record(params.payload)
+  if (params.type === 'model.streaming'
+    && (payload.kind === 'text_delta' || payload.kind === 'reasoning_delta' || payload.kind === 'tool_input_start')) return 'model-stream'
+  if (params.type === 'session.updated' && payload.stopReason === 'tool-calls'
+    && (payload.querySource === undefined || payload.querySource === 'main_turn')) return 'tool-calls'
+  if (params.type === 'tool.updated' && payload.kind === 'batch') return 'tool-batch'
+  const part = record(payload.part)
+  return params.type === 'part.upserted' && part.type === 'step-finish' && part.reason === 'tool-calls' ? 'legacy-boundary' : null
 }
 
 /** 读取并推进当前 assistant 消息身份；切换消息时给出一次消息边界。 */
@@ -1788,44 +1779,7 @@ function cancelZcodeInteractions(session: ZcodeSession, ids?: ReadonlySet<string
   }
 }
 
-function withZcodeContextPressure(usage: CodingNsAgentEvent, session: ZcodeSession): CodingNsAgentEvent {
-  if (usage.type !== 'usage' || session.lastRequestContext === undefined) return usage
-  const contextTokens = session.lastRequestContext
-  const window = usage.contextWindow
-  return {
-    ...usage,
-    contextTokens,
-    ...(window === undefined || window <= 0
-      ? {}
-      : { contextUsageRatio: Number(Math.min(1, contextTokens / window).toFixed(6)) }),
-    // 原生阈值随用量一起交给上层：自动压缩优先用它，读不到时按比例兜底。
-    ...(session.autoCompactThresholdTokens === undefined ? {} : { autoCompactThresholdTokens: session.autoCompactThresholdTokens }),
-  }
-}
-
-/**
- * 一次模型请求的真实上下文占用。
- *
- * `session/usage` 查询返回的是去重后的累计值，缓存命中时会把真实占用低估到
- * 十分之一；模型完成事件里的 `usage` 才是这次请求实际发出的 prompt 规模。
- * 旧版事件没有 usage 时退回该来源的去重输入口径。
- */
-function zcodeUsagePressure(usage: Record<string, any>, baseline: unknown): number | null {
-  const inputTokens = numberOrNull(usage.inputTokens ?? usage.input_tokens)
-  const cacheReadTokens = numberOrNull(usage.cacheReadTokens ?? usage.cachedInputTokens ?? usage.cache_read_tokens) ?? 0
-  const cacheWriteTokens = numberOrNull(usage.cacheWriteTokens ?? usage.cache_write_tokens) ?? 0
-  if (inputTokens !== null) {
-    const explicitUncached = numberOrNull(usage.uncachedInputTokens ?? usage.uncached_input_tokens)
-    const fromBaseline = isRecord(baseline) ? numberOrNull(baseline.main_turn ?? baseline.mainTurn) : null
-    // 新版 CLI 的 inputTokens 已是未缓存输入（另有 baseline 去重口径）；
-    // 旧版是含缓存的完整输入。两种口径下都要还原成“这次请求的 prompt 规模”。
-    const uncached = explicitUncached ?? (fromBaseline === null ? inputTokens : Math.max(0, inputTokens - fromBaseline))
-    const used = uncached + cacheReadTokens + cacheWriteTokens
-    if (used > 0) return used
-  }
-  return null
-}
-
-function numberOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+function withZcodeAutoCompactThreshold(usage: CodingNsAgentEvent, session: ZcodeSession): CodingNsAgentEvent {
+  if (usage.type !== 'usage' || session.autoCompactThresholdTokens === undefined) return usage
+  return { ...usage, autoCompactThresholdTokens: session.autoCompactThresholdTokens }
 }

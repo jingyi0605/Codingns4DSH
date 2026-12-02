@@ -62,3 +62,21 @@ test('ZCode emits a context observation per main request before the tool loop fi
   assert.equal(billing?.type === 'usage' && billing.inputTokens, 247000)
   assert.equal(billing?.type === 'usage' && billing.outputTokens, 30)
 })
+
+test('ZCode replays live occupancy ahead of a conflicting billing sample in the same DSH step', () => {
+  const usageEvent = (turn: number, step: number, usage: object, observation?: object) => ({
+    type: 'assistant/attempt',
+    data: { turn, step, stream: [{ type: 'chunk', chunk: { type: 'usage', usage, codingnsContextObservation: observation } }] },
+  })
+  const apply = zcodeContextProjection.apply
+  let state = apply(zcodeContextProjection.init(), { type: 'request/context', data: {
+    provider: 'codingns-cli-zcode', model: 'account:bigmodel-individual-coding-plan/GLM-5.4',
+  } })
+  state = apply(state, usageEvent(8, 27, { inputTokens: 0, outputTokens: 0 }, { contextTokens: 210250 }))
+  state = JSON.parse(JSON.stringify(state))
+  state = apply(state, usageEvent(8, 27, { inputTokens: 5017, outputTokens: 305, cacheReadTokens: 204928,
+    totalTokens: 210250, contextTokens: 414873, contextWindow: 1_000_000 }))
+  assert.deepEqual(zcodeContextProjection.wire.view(state), { pressureTokens: 210250, contextWindow: 1_000_000 })
+  state = apply(state, usageEvent(9, 27, { contextTokens: 26200, contextWindow: 1_000_000 }))
+  assert.deepEqual(zcodeContextProjection.wire.view(state), { pressureTokens: 26200, contextWindow: 1_000_000 })
+})

@@ -109,9 +109,10 @@ test('ZCode 驱动两轮用量不串账，原生上下文进入 DSH，会话不�
     assert.match(calls.find((call) => call.method === 'session/send').params.content, /label、description/u)
     const billing = samples.filter(sample => sample.contextObservation === undefined)
     assert.deepEqual(billing.map((sample) => sample.inputTokens), [501, 502])
-    // 上下文占用取这次请求真实发出的 prompt 规模（去重输入 5001/5002 加上缓存读取
-    // 4500），不能再退回 usage 回读里被低估的去重值，否则 DSH 会误判并每轮触发压缩。
-    assert.deepEqual(billing.map((sample) => sample.contextTokens), [9501, 9502])
+    // 请求总量包含缓存输入与输出，结算和实时观测使用同一个上下文占用。
+    assert.deepEqual(billing.map((sample) => sample.contextTokens), [5011, 5012])
+    assert.deepEqual(samples.filter((sample) => sample.contextObservation !== undefined)
+      .map((sample) => sample.contextTokens), [5011, 5012])
     assert.equal(billing.length, 2, 'each turn contributes exactly one billing sample')
     assert.ok(contexts.every((context) => context.contextWindow === 1_000_000 && context.confirmed))
   } finally { driver.dispose() }
@@ -128,14 +129,13 @@ test('ZCode 每次模型请求按真实规模上报上下文，不被整步累�
         notify({ id: request.id, result: request.method === 'session/create' ? { session: { sessionId: 'sess-probe' } } : {} })
         if (request.method !== 'session/send') return
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
-        // 一个 step 里两次模型请求：第二次的 prompt 仍只有十万量级，而不是
-        // 「两次 cacheRead 累加」造成的百万级假象。
-        for (const inputTokens of [40_000, 41_000]) {
+        // 每次请求的输入已包含 60,000 个缓存 token，一个 step 内仍报告最近一次请求的占用。
+        for (const inputTokens of [100_000, 101_000]) {
           notify(event(`step-${inputTokens}`, { querySource: 'main_turn', stopReason: 'tool_use', contextWindow: 1_000_000,
             usage: { inputTokens, outputTokens: 200, cacheReadTokens: 60_000, totalTokens: inputTokens + 200 } }))
         }
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 42_000, outputTokens: 300, cacheReadTokens: 60_000, totalTokens: 42_300 } }))
+          usage: { inputTokens: 102_000, outputTokens: 300, cacheReadTokens: 60_000, totalTokens: 102_300 } }))
         notify({ method: 'state.updated', params: { patch: { status: 'idle' } } })
       } } }
     }) as never })
@@ -144,10 +144,10 @@ test('ZCode 每次模型请求按真实规模上报上下文，不被整步累�
     for await (const chunk of driver.executeTurn({ sessionId: 'dsh', messages: [], prompt: '提问' })) events.push(chunk)
     const usage = events.find(event => event.type === 'usage')
     assert.ok(usage !== undefined, '没有产生 usage 事件')
-    assert.equal(usage.contextTokens, 102_000, '上下文占用应当取最近一次请求的真实规模')
-    assert.equal(usage.contextUsageRatio, 0.102)
-    // 计费仍然是整步累计：两次 4 万 + 最后一次 4.2 万。
-    assert.equal(usage.inputTokens, 123_000)
+    assert.equal(usage.contextTokens, 102_300, '上下文占用应当取最近一次请求的真实规模')
+    assert.equal(usage.contextUsageRatio, 0.1023)
+    // 整步累计的未缓存输入为 40,000 + 41,000 + 42,000。
+    assert.equal(usage.uncachedInputTokens, 123_000)
     assert.equal(usage.cacheReadTokens, 180_000)
   } finally { driver.dispose() }
 })
@@ -177,7 +177,7 @@ test('ZCode 上下文超过阈值时，DSH 侧在回合结束后自动触发一�
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
         // 窗口 1M、占用 90%：已越过自动压缩阈值。
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 800_000, totalTokens: 100_200 } }, 'session.updated', 'sess-auto'))
+          usage: { inputTokens: 900_000, outputTokens: 200, cacheReadTokens: 800_000, totalTokens: 900_200 } }, 'session.updated', 'sess-auto'))
         notify({ method: 'state.updated', params: { patch: { status: 'idle', sessionId: 'sess-auto' } } })
       } } }
     }) as never })
@@ -225,7 +225,7 @@ test('ZCode 优先使用原生 autoCompactThresholdTokens 判定是否压缩', {
         if (request.method !== 'session/send') return
         notify({ method: 'state.updated', params: { patch: { status: 'running' } } })
         notify(event('final', { querySource: 'main_turn', stopReason: 'stop', contextWindow: 1_000_000,
-          usage: { inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 500_000, totalTokens: 100_200 } }, 'session.updated', 'sess-native'))
+          usage: { inputTokens: 600_000, outputTokens: 200, cacheReadTokens: 500_000, totalTokens: 600_200 } }, 'session.updated', 'sess-native'))
         notify({ method: 'state.updated', params: { patch: { status: 'idle', sessionId: 'sess-native' } } })
       } } }
     }) as never })
