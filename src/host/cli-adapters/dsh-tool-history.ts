@@ -337,16 +337,41 @@ function normalizeToolCall(toolName: string, input: string | undefined): Normali
 
   if (name === 'read' || name === 'write' || name === 'edit') {
     rename(args, 'path', 'file_path')
+    rename(args, 'Path', 'file_path')
     rename(args, 'filePath', 'file_path')
+    rename(args, 'FilePath', 'file_path')
     rename(args, 'target_file', 'file_path')
+  }
+  if (name === 'write') {
+    rename(args, 'Content', 'content')
   }
   if (name === 'edit') {
     rename(args, 'oldString', 'old_string')
+    rename(args, 'Target', 'old_string')
     rename(args, 'newString', 'new_string')
+    rename(args, 'Replacement', 'new_string')
     rename(args, 'replaceAll', 'replace_all')
     normalizeEditChanges(args)
+    normalizeEditEntries(args)
+  }
+  if (name === 'bash') {
+    rename(args, 'CommandLine', 'command')
+    rename(args, 'toolSummary', 'description')
   }
   return { name, arguments: JSON.stringify(args) }
+}
+
+/**
+ * 将同文件多处替换（如 Antigravity edit_file 的 Edits 数组）补齐为 DSH 原生 edit 卡片
+ * 可识别的顶层 old_string/new_string；原数组继续保留，由 toolResultMeta 输出全部 Diff。
+ */
+function normalizeEditEntries(args: Record<string, unknown>): void {
+  if (typeof args.old_string === 'string' && typeof args.new_string === 'string') return
+  const entries = readEditEntries(args)
+  const first = entries[0]
+  if (first === undefined) return
+  if (typeof args.old_string !== 'string') args.old_string = first.oldText
+  if (typeof args.new_string !== 'string') args.new_string = first.newText
 }
 
 /**
@@ -378,7 +403,7 @@ function canonicalToolName(value: string): string {
   if (['read', 'read_file'].includes(key)) return 'read'
   if (['write', 'write_file'].includes(key)) return 'write'
   if (['edit', 'edit_file', 'search_replace', 'str_replace', 'string_replace'].includes(key)) return 'edit'
-  if (['bash', 'shell', 'shell_command', 'run_shell_command', 'command_execution', 'run_terminal_command'].includes(key)) return 'bash'
+  if (['bash', 'shell', 'shell_command', 'run_shell_command', 'run_command', 'command_execution', 'run_terminal_command'].includes(key)) return 'bash'
   return original
 }
 
@@ -396,11 +421,19 @@ function toolResultMeta(name: string, argumentsJson: string): { readonly meta?: 
     return diffs.length > 0 ? { meta: { diffs } } : {}
   }
   const path = stringValue(args?.file_path)
-  const newText = stringValue(name === 'edit' ? args?.new_string : args?.content)
-  if (name === 'edit' && path !== null) {
-    const diff = stringValue(args?.diff ?? args?.patch)
-    if (diff !== null) return { meta: { diffs: [unifiedDiffMeta(path, diff, stringValue(args?.kind))] } }
+  if (name === 'edit' && path !== null && args !== null) {
+    const entries = readEditEntries(args)
+    if (entries.length > 0) {
+      return {
+        meta: {
+          diffs: entries.map((entry) => ({ path, oldText: entry.oldText, newText: entry.newText })),
+        },
+      }
+    }
+    const diff = stringValue(args.diff ?? args.patch)
+    if (diff !== null) return { meta: { diffs: [unifiedDiffMeta(path, diff, stringValue(args.kind))] } }
   }
+  const newText = stringValue(name === 'edit' ? args?.new_string : args?.content)
   if (path === null || newText === null) return {}
   const oldText = name === 'edit' ? stringValue(args?.old_string) : null
   return {
@@ -408,6 +441,20 @@ function toolResultMeta(name: string, argumentsJson: string): { readonly meta?: 
       diffs: [{ path, oldText, newText }],
     },
   }
+}
+
+function readEditEntries(args: Record<string, unknown>): readonly { readonly oldText: string; readonly newText: string }[] {
+  const raw = Array.isArray(args.Edits) ? args.Edits : Array.isArray(args.edits) ? args.edits : undefined
+  if (raw === undefined) return []
+  const result: Array<{ readonly oldText: string; readonly newText: string }> = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const oldText = stringValue(item.Target ?? item.target ?? item.old_string ?? item.oldString)
+    const newText = stringValue(item.Replacement ?? item.replacement ?? item.new_string ?? item.newString)
+    if (oldText === null || newText === null) continue
+    result.push({ oldText, newText })
+  }
+  return result
 }
 
 function unifiedDiffMeta(path: string, diff: string, kind: string | null): { readonly path: string; readonly oldText: string | null; readonly newText: string } {

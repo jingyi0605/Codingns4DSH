@@ -575,6 +575,138 @@ test('公共工具投影层把 Grok read 的 target_file 改名为 file_path', (
   })
 })
 
+test('公共工具投影层把 Antigravity ACP 的 write/edit/read/run_command 参数归一并生成 DSH Diff 元数据', () => {
+  const sink = createSink()
+  const projector = new CodingNsDshToolHistoryProjector(sink.bridge as never, 'session-agy-acp')
+
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'write_file',
+    callId: 'agy-write',
+    input: JSON.stringify({ Path: '/workspace/new.ts', Content: 'export const x = 1\n', Overwrite: true }),
+    status: 'running',
+  })
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'write_file',
+    callId: 'agy-write',
+    output: 'Created file.',
+    outputMode: 'snapshot',
+    status: 'completed',
+  })
+
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'edit_file',
+    callId: 'agy-edit-single',
+    input: JSON.stringify({ Path: '/workspace/a.ts', Target: 'const a = 1', Replacement: 'const a = 2' }),
+    status: 'running',
+  })
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'edit_file',
+    callId: 'agy-edit-single',
+    output: 'Edited file.',
+    outputMode: 'snapshot',
+    status: 'completed',
+  })
+
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'edit_file',
+    callId: 'agy-edit-multi',
+    input: JSON.stringify({
+      Path: '/workspace/b.ts',
+      Edits: [
+        { Target: 'foo()', Replacement: 'bar()' },
+        { Target: 'baz()', Replacement: 'qux()' },
+      ],
+    }),
+    status: 'running',
+  })
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'edit_file',
+    callId: 'agy-edit-multi',
+    output: 'Applied 2 edits.',
+    outputMode: 'snapshot',
+    status: 'completed',
+  })
+
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'read_file',
+    callId: 'agy-read',
+    input: JSON.stringify({ Path: '/workspace/readme.md', StartLine: 1, EndLine: 20 }),
+    status: 'completed',
+    output: 'hello',
+    outputMode: 'snapshot',
+  })
+
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'run_command',
+    callId: 'agy-cmd',
+    input: JSON.stringify({ CommandLine: 'pnpm run typecheck', toolSummary: 'Type check', WaitMsBeforeAsync: 5000 }),
+    status: 'completed',
+    output: 'ok',
+    outputMode: 'snapshot',
+  })
+
+  projector.finalize('stop')
+
+  assert.equal(sink.calls[0]?.call.name, 'write')
+  assert.deepEqual(JSON.parse(String(sink.calls[0]?.call.arguments)), {
+    Overwrite: true,
+    file_path: '/workspace/new.ts',
+    content: 'export const x = 1\n',
+  })
+  assert.deepEqual(sink.results[0]?.result.meta, {
+    diffs: [{ path: '/workspace/new.ts', oldText: null, newText: 'export const x = 1\n' }],
+  })
+
+  assert.equal(sink.calls[1]?.call.name, 'edit')
+  assert.deepEqual(JSON.parse(String(sink.calls[1]?.call.arguments)), {
+    file_path: '/workspace/a.ts',
+    old_string: 'const a = 1',
+    new_string: 'const a = 2',
+  })
+  assert.deepEqual(sink.results[1]?.result.meta, {
+    diffs: [{ path: '/workspace/a.ts', oldText: 'const a = 1', newText: 'const a = 2' }],
+  })
+
+  assert.equal(sink.calls[2]?.call.name, 'edit')
+  assert.deepEqual(JSON.parse(String(sink.calls[2]?.call.arguments)), {
+    file_path: '/workspace/b.ts',
+    Edits: [
+      { Target: 'foo()', Replacement: 'bar()' },
+      { Target: 'baz()', Replacement: 'qux()' },
+    ],
+    old_string: 'foo()',
+    new_string: 'bar()',
+  })
+  assert.deepEqual(sink.results[2]?.result.meta, {
+    diffs: [
+      { path: '/workspace/b.ts', oldText: 'foo()', newText: 'bar()' },
+      { path: '/workspace/b.ts', oldText: 'baz()', newText: 'qux()' },
+    ],
+  })
+
+  assert.equal(sink.calls[3]?.call.name, 'read')
+  assert.deepEqual(JSON.parse(String(sink.calls[3]?.call.arguments)), {
+    file_path: '/workspace/readme.md',
+    StartLine: 1,
+    EndLine: 20,
+  })
+
+  assert.equal(sink.calls[4]?.call.name, 'bash')
+  assert.deepEqual(JSON.parse(String(sink.calls[4]?.call.arguments)), {
+    WaitMsBeforeAsync: 5000,
+    command: 'pnpm run typecheck',
+    description: 'Type check',
+  })
+})
+
 test('所有外部 Agent 驱动只产出统一事件，不直接依赖 DSH 原生消息', async () => {
   const directory = join(projectRoot, 'src/host/cli-adapters')
   const files = (await readdir(directory)).filter((file) => file === 'driver.ts' || file.endsWith('-driver.ts'))

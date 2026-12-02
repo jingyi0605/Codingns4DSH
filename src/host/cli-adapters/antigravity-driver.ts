@@ -718,7 +718,8 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const pendingBody = !terminal && (args === null
       ? stepIndex !== undefined && scope?.pendingInputs.has(stepIndex) === true
       : toolName === 'write_file' && args.content === undefined
-        || toolName === 'edit_file' && (args.old_string === undefined || args.new_string === undefined))
+        || toolName === 'edit_file' && (args.old_string === undefined || args.new_string === undefined)
+          && !(Array.isArray(args.Edits) && args.Edits.length > 0))
     if (stepIndex !== undefined && (status === 'completed' || status === 'failed')) {
       scope?.settledSteps.add(stepIndex)
     }
