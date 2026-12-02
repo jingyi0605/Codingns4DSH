@@ -54,18 +54,6 @@ export function isServiceTierEnabled(
   return effectiveServiceTierId(catalog, selectedId) !== STANDARD_SERVICE_TIER_ID
 }
 
-/**
- * 计算切换开关后要写入的档位 id。
- *
- * 打开时使用模型声明的首个档位（Codex 目前只声明一个 `priority`）。目录声明了
- * 多个档位时仍取首个，避免把“开/关”语义偷偷变成“多选一”。
- */
-export function toggledServiceTierId(model: CodingNsCliModel | undefined, enabled: boolean): string | undefined {
-  if (!enabled) return STANDARD_SERVICE_TIER_ID
-  const tier = modelServiceTiers(model)[0]
-  return tier === undefined ? undefined : tier.id
-}
-
 /** 生效档位对应的目录条目；标准速度或未知档位返回 undefined。 */
 export function activeServiceTier(
   catalog: CodingNsCliModelCatalog | null,

@@ -15,10 +15,9 @@ import {
   activeServiceTier,
   canSelectServiceTier,
   carriedServiceTierId,
-  isServiceTierEnabled,
   modelServiceTiers,
   needsServiceTierRevalidation,
-  toggledServiceTierId,
+  STANDARD_SERVICE_TIER_ID,
 } from './service-tier.js'
 import { DshButton, DshInput, DshModal, DshRiskConfirmation, rankModelByName, resolveControlIcon, resolveCloseFillIcon, resolveDataIcon } from '../dsh-capabilities/client/primitives-adapter.js'
 import { composerSlotSelector } from '../dsh-capabilities/client/composer-slot-selectors.js'
@@ -713,7 +712,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const [refreshingAdapterId, setRefreshingAdapterId] = useState<string | null>(null)
   const [catalogRetry, setCatalogRetry] = useState(0)
   const [open, setOpen] = useState(false)
-  const [pane, setPane] = useState<ModelPane>('root')
+  const [pane, setPane] = useState<ModelPane | 'speed'>('root')
   const [modelMenuLeft, setModelMenuLeft] = useState<number | null>(null)
   const [translationSettingsOpen, setTranslationSettingsOpen] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
@@ -978,14 +977,20 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   }
   // 服务档位是官方订阅能力：只有目录确认官方订阅且当前模型声明了档位才展示。
   const serviceTierAvailable = canSelectServiceTier(catalog, model)
-  const serviceTierEnabled = isServiceTierEnabled(catalog, selection.serviceTierId)
+  const serviceTiers = modelServiceTiers(model)
   const activeTier = activeServiceTier(catalog, model, selection.serviceTierId)
-  const serviceTierLabel = activeTier?.name ?? t('cli.serviceTierFast')
-  const toggleServiceTier = (next: boolean): void => {
+  const tierLabel = (tier: (typeof serviceTiers)[number]): string => {
+    if (tier.id === 'priority') return t('cli.serviceTierFast')
+    if (tier.id === 'ultrafast') return t('cli.serviceTierUltrafast')
+    return tier.name
+  }
+  const serviceTierLabel = activeTier === undefined ? t('cli.serviceTierStandard') : tierLabel(activeTier)
+  const serviceTierValue = activeTier?.id ?? STANDARD_SERVICE_TIER_ID
+  const chooseServiceTier = (serviceTierId: string): void => {
     if (model === undefined) return
-    const serviceTierId = toggledServiceTierId(model, next)
-    if (serviceTierId === undefined) return
-    update({ adapterId: selection.adapterId, modelId: model.id, ...(selection.effortId ? { effortId: selection.effortId } : {}), serviceTierId, translationEnabled: selection.translationEnabled === true })
+    void update({ ...selection, modelId: model.id, serviceTierId })
+    setOpen(false)
+    setPane('root')
   }
   const translationAvailable = supportsSessionTranslation(selection.adapterId)
   const toggleTranslation = (next: boolean): void => {
@@ -1049,6 +1054,18 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
           createElement('span', undefined, t('cli.loadingModel')),
         ),
       ]
+    : pane === 'speed'
+      ? [
+          createElement('div', { key: 'title', style: nativeGroupTitleStyle }, t('cli.serviceTier')),
+          ...(serviceTierAvailable ? [
+            { id: STANDARD_SERVICE_TIER_ID, label: t('cli.serviceTierStandard'), description: undefined },
+            ...serviceTiers.map(tier => ({ id: tier.id, label: tierLabel(tier), description: tier.description })),
+          ].map(({ id, label, description }) => createElement('button', {
+            key: id, type: 'button', role: 'menuitemradio', title: description,
+            'aria-checked': id === serviceTierValue, onClick: () => chooseServiceTier(id), style: nativeOptionStyle,
+          }, createElement('span', { style: { flex: '1 1 auto' } }, label),
+          id === serviceTierValue && createElement('span', { 'aria-hidden': true }, '✓'))) : []),
+        ]
     : pane === 'root'
       ? [
           ...(translationAvailable
@@ -1077,16 +1094,11 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
                   t('cli.teamModeFailed', { message: teamMode.failure })),
               )]
             : []),
-          // 档位开关固定在「模型」行上方，与模型/思考等级同处一个弹层。
           ...(serviceTierAvailable
-            ? [createElement('div', { key: 'service-tier', className: 'codingns4dsh-service-tier', style: serviceTierRowStyle },
-                createElement('span', { style: serviceTierLabelStyle }, t('cli.serviceTier')),
-                createElement('span', { style: nativeMenuValueStyle }, serviceTierEnabled ? serviceTierLabel : t('cli.serviceTierStandard')),
-                createElement(Switch, {
-                  checked: serviceTierEnabled,
-                  onChange: toggleServiceTier,
-                  label: t('cli.serviceTierToggle', { name: serviceTierLabel }),
-                }),
+            ? [createElement('button', { key: 'service-tier', type: 'button', role: 'menuitem', className: 'codingns4dsh-service-tier', onClick: () => setPane('speed'), style: nativeMenuCellStyle },
+                createElement('span', { style: nativeMenuLabelStyle }, t('cli.serviceTier')),
+                createElement('span', { style: nativeMenuValueStyle }, serviceTierLabel),
+                createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›'),
               )]
             : []),
           createElement('button', { key: 'model', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => setPane('model'), style: nativeMenuCellStyle },

@@ -2917,22 +2917,22 @@ test('Codex recognizes ChatGPT OAuth behind a gateway when account/read omits th
   }
 })
 
-test('Codex 线程按 DSH 选择下发服务档位，并在关闭 Fast 时显式回落标准速度', async () => {
+test('Codex 线程按 DSH 选择下发超快、标准及快速档位', async () => {
   const { driver, state } = createCodexServiceTierRecorder()
 
-  // 首轮选择 Fast：thread/start 直接带上档位。
+  // 首轮选择超快：thread/start 直接带上档位。
   for await (const _chunk of driver.executeTurn({
     sessionId: 'codex-tier',
     messages: [],
     prompt: '开始',
-    modelId: 'gpt-6.1-sol',
-    serviceTierId: 'priority',
+    modelId: 'gpt-6.2-sol',
+    serviceTierId: 'ultrafast',
   })) { /* 只验证发出的 RPC 参数 */ }
 
   const start = state.calls.find((call) => call.method === 'thread/start')
-  assert.equal(start?.params.serviceTier, 'priority')
+  assert.equal(start?.params.serviceTier, 'ultrafast')
 
-  // 用户关掉 Fast：必须下发 default，不能只是停止下发而让线程保留加速档。
+  // 用户切回标准：显式覆盖线程保留的加速档。
   for await (const _chunk of driver.executeTurn({
     sessionId: 'codex-tier',
     messages: [],
@@ -2960,7 +2960,7 @@ test('Codex 线程按 DSH 选择下发服务档位，并在关闭 Fast 时显式
   })) { /* 只验证发出的 RPC 参数 */ }
   assert.equal(tierUpdates().length, 1)
 
-  // 重新打开 Fast 时再次下发。
+  // 切到快速时再次下发。
   for await (const _chunk of driver.executeTurn({
     sessionId: 'codex-tier',
     messages: [],

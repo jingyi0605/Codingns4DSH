@@ -8,7 +8,6 @@ import {
   isServiceTierEnabled,
   modelServiceTiers,
   needsServiceTierRevalidation,
-  toggledServiceTierId,
   STANDARD_SERVICE_TIER_ID,
 } from '../data/build/dist/client/service-tier.js'
 import type { CodingNsCliModel, CodingNsCliModelCatalog } from '../data/build/dist/shared/contracts/cli-adapter.js'
@@ -56,16 +55,6 @@ test('未选择档位时回落到 Provider 配置的默认档位，再回落到�
   assert.equal(isServiceTierEnabled(configuredFast, 'default'), false)
   // 空白选择等同于未选择。
   assert.equal(effectiveServiceTierId(configuredStandard, '  '), STANDARD_SERVICE_TIER_ID)
-})
-
-test('切换开关写入协议档位 id，关闭时显式写标准速度', () => {
-  const withTier = model({ serviceTiers: [fastTier] })
-  assert.equal(toggledServiceTierId(withTier, true), 'priority')
-  // 关闭必须写 `default` 而不是 undefined：undefined 表示“不下发”，
-  // 会让线程保留上一次的加速档。
-  assert.equal(toggledServiceTierId(withTier, false), STANDARD_SERVICE_TIER_ID)
-  // 模型没有声明档位时无法打开。
-  assert.equal(toggledServiceTierId(model(), true), undefined)
 })
 
 test('模型未声明档位时清空已有选择，避免向不支持档位的模型继续下发', () => {
