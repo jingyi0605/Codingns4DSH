@@ -69,6 +69,26 @@ function compareAntigravityModelOptions(left: CodingNsCliModel, right: CodingNsC
   return aliasRank(left.id) - aliasRank(right.id) || compareModelProviderAndName(left, right)
 }
 
+function antigravityModelMenuGroups(
+  catalog: CodingNsCliModelCatalog,
+  selectedId: string | undefined,
+): CodingNsCliModelCatalog['groups'] {
+  const isNativeOrchestrator = (model: CodingNsCliModel): boolean =>
+    model.source !== 'magpie' && isAntigravityOrchestratorModel(model.id)
+  const variants = catalog.groups.flatMap(group => group.models.filter(isNativeOrchestrator))
+  // Keep the session's native preset when possible; only the menu label is unified.
+  const preferred = variants.find(model => model.id === selectedId)
+    ?? variants.find(model => model.id === catalog.currentModel)
+    ?? variants.find(model => model.id === 'gemini-pro-orchestrator')
+    ?? variants[0]
+  if (preferred === undefined) return catalog.groups
+  return catalog.groups.map(group => ({
+    ...group,
+    models: group.models.flatMap(model => model === preferred ? [{ ...model, name: 'Orchestrator' }]
+      : isNativeOrchestrator(model) ? [] : [model]),
+  })).filter(group => group.models.length > 0)
+}
+
 interface SessionSnapshot {
   readonly sessionId?: string
   readonly modelSelection?: unknown
@@ -755,7 +775,9 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   // 有 stale 目录时直接可用，后台刷新不应阻塞模型/思考强度选择。
   const loading = catalog === null && refreshingAdapterId === selection.adapterId
   // 超过 4 个可选模型才出现搜索框，目录较少时保持原来的直接选择体验。
-  const modelChoiceCount = (catalog?.groups ?? []).reduce((count, group) => count + group.models.length, 0)
+  const menuGroups = selection.adapterId === 'antigravity' && catalog !== null
+    ? antigravityModelMenuGroups(catalog, selection.modelId) : catalog?.groups ?? []
+  const modelChoiceCount = menuGroups.reduce((count, group) => count + group.models.length, 0)
   const showModelSearch = modelChoiceCount > 4
   useEffect(() => {
     if (selection.adapterId === DSH_NATIVE_SESSION_ADAPTER_ID) {
@@ -1018,8 +1040,8 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const modelComparator = selection.adapterId === 'claude-code' ? compareClaudeModelOptions
     : selection.adapterId === 'antigravity' ? compareAntigravityModelOptions
       : undefined
-  const modelGroups = modelComparator === undefined ? catalog?.groups ?? []
-    : (catalog?.groups ?? []).map((group) => ({ ...group, models: [...group.models].sort(modelComparator) }))
+  const modelGroups = modelComparator === undefined ? menuGroups
+    : menuGroups.map((group) => ({ ...group, models: [...group.models].sort(modelComparator) }))
   // 搜索只在模型较多时启用；过滤按 Provider 分组进行，空分组直接隐藏，
   // 与内置模型选择器的 rankByName 分组结果一致。
   const modelQueryText = showModelSearch ? modelQuery.trim() : ''

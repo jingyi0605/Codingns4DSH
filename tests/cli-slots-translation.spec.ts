@@ -26,6 +26,7 @@ function createProbe(adapterId = 'dsh', options: {
   failSessionSet?: boolean
   modelGroups?: readonly CodingNsCliModelGroup[]
   modelId?: string
+  currentModel?: string
   teamMember?: boolean
   failTeamMode?: boolean
 } = {}) {
@@ -48,7 +49,7 @@ function createProbe(adapterId = 'dsh', options: {
       else if (endpoint === 'cli/catalog') value = SESSION_TRANSLATION_ADAPTER_IDS.map((id) => ({ id, name: id, installed: true, enabled: true, ...(options.teamMember === undefined ? {} : { team: { member: options.teamMember, lead: options.teamMember } }) }))
       else if (endpoint === 'cli/models') value = {
         groups: options.modelGroups ?? [{ id: adapterId, name: adapterId, models: [{ id: 'test-model', name: 'Test model', efforts: ['high'] }] }],
-        currentModel: options.modelId ?? 'test-model', currentEffort: 'high',
+        currentModel: options.currentModel ?? options.modelId ?? 'test-model', currentEffort: 'high',
       }
       else throw new Error(`Unexpected RPC: ${endpoint}`)
       return { ok: true as const, value }
@@ -138,6 +139,48 @@ test('Antigravity model menu puts provider-default first and sorts Magpie provid
     await flush()
     assert.ok(probe.calls.some(call => call.endpoint === 'cli/session/set' && call.payload.modelId === 'magpie/tlp/gpt-6.1-sol'))
   } finally { renderer.dispose(); probe.dispose() }
+})
+
+test('Antigravity lists one Orchestrator entry and keeps its original selectable model ID', async () => {
+  const models = [
+    { id: 'provider-default', name: 'Default', efforts: [] },
+    { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', efforts: [] },
+    { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: [] },
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['high'] },
+    { id: 'magpie/agy-cli/gemini-pro-orchestrator', name: 'Relay Orchestrator', efforts: [], source: 'magpie' as const },
+  ]
+  for (const [modelId, currentModel, expected] of [
+    ['gemini-pro-orchestrator-argon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator-argon'],
+    ['provider-default', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator-neon'],
+    ['provider-default', 'gemini-4-neon', 'gemini-pro-orchestrator'],
+  ]) {
+    const probe = createProbe('antigravity', { modelGroups: [{ id: 'agy', name: 'Antigravity', models }], modelId, currentModel })
+    const slot = probe.registered.get('codingns4dsh-model')!
+    const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+    const updates = () => probe.calls.filter(call => call.endpoint === 'cli/session/set')
+    try {
+      renderer.render()
+      await flush()
+      renderer.render()
+      await flush()
+      const initialUpdates = updates().length
+      elementWhere(renderer.render(), element => element.props['aria-haspopup'] === 'menu')!.props.onClick()
+      elementWhere(renderer.render(), element => element.key === 'model')!.props.onClick()
+      const options = modelOptions(renderer.render())
+      const orchestrators = options.filter(option => String(option.key).startsWith('agy:gemini-pro-orchestrator'))
+      assert.equal(orchestrators.length, 1)
+      const [orchestrator] = orchestrators
+      assert.equal(orchestrator?.key, `agy:${expected}`)
+      assert.equal(orchestrator?.props.title, 'Orchestrator · Antigravity')
+      assert.equal(orchestrator?.props['aria-checked'], modelId === expected)
+      assert.ok(options.some(option => option.key === 'agy:magpie/agy-cli/gemini-pro-orchestrator'))
+      assert.equal(updates().length, initialUpdates)
+      orchestrator!.props.onClick()
+      await flush()
+      assert.equal(updates().at(-1)?.payload.modelId, expected)
+    } finally { renderer.dispose(); probe.dispose() }
+  }
 })
 
 test('Antigravity Orchestrator exposes separate native Planner and Executor choices and saves them together', async () => {
