@@ -110,6 +110,7 @@ export async function restoreCliSession(
     ...(record.modelId ? { modelId: record.modelId } : {}),
     ...(record.effortId ? { effortId: record.effortId } : {}),
     ...(record.serviceTierId ? { serviceTierId: record.serviceTierId } : {}),
+    ...(record.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: record.antigravityOrchestrator }),
     ...(record.providerId ? { providerId: record.providerId } : {}),
     ...(record.providerSessionId ? { providerSessionId: record.providerSessionId } : {}),
   })

@@ -67,6 +67,23 @@ function stepUpdate(payload: Record<string, unknown>): Record<string, unknown> {
   return { event: 'step_update', step_update: { conversation_id: 'agy-provider-session', ...payload } }
 }
 
+test('Antigravity passes Orchestrator role choices via native stream settings without a global effort override', async () => {
+  const { driver, calls } = scriptedDriver([[resultEvent(undefined)]])
+  const pair = { planner: 'Gemini 4 Carbon (Low)', executor: 'Claude Sonnet 5.5 (Medium)' }
+  try {
+    await collect(driver, { modelId: 'gemini-pro-orchestrator-neon', effortId: 'high', antigravityOrchestrator: pair })
+    await collect(driver, { modelId: 'gemini-4-neon', effortId: 'high', antigravityOrchestrator: pair })
+    const [orchestrator, singleModel] = calls
+    assert.deepEqual(JSON.parse(orchestrator![orchestrator!.indexOf('--settings') + 1]!), { orchestrator: pair })
+    assert.equal(orchestrator![orchestrator!.indexOf('--model') + 1], 'gemini-pro-orchestrator-neon')
+    assert.ok(!orchestrator!.includes('--effort'))
+    assert.ok(!singleModel!.includes('--settings'))
+    assert.equal(singleModel![singleModel!.indexOf('--effort') + 1], 'high')
+  } finally {
+    driver.dispose()
+  }
+})
+
 function magpieDriver(readEnv: () => { status: number; stdout: string }, options: { command?: () => string | null } = {}) {
   const calls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = []
   const envCalls: string[][] = []

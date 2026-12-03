@@ -23,6 +23,25 @@ import { resolveNativeApprovalPermission } from '../src/shared/native-approval-m
 /** 8 字节 PNG 签名足够让内容识别判定为 image/png。 */
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake-pixels')])
 
+test('Antigravity carries Orchestrator role settings through ACP while retaining permission mode', async () => {
+  const { driver, calls, requests } = acpDriver()
+  const pair = { planner: 'Gemini 4 Neon (XHigh)', executor: 'Gemini 4 Hydrogen (Low)' }
+  try {
+    for await (const _event of driver.executeTurn({
+      sessionId: 'orchestrator-acp', messages: [], prompt: 'Inspect the fixture', modelId: 'gemini-pro-orchestrator-neon',
+      effortId: 'high', antigravityOrchestrator: pair, permission: { nativeApprovalMode: 'read-only' },
+    })) { /* record native transport */ }
+    const args = calls[0]!
+    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]!), { orchestrator: pair })
+    const options = requests.filter(request => request.method === 'session/set_config_option')
+    assert.deepEqual(options.map(request => [request.params.configId, request.params.value]), [['model', 'gemini-pro-orchestrator-neon']])
+    assert.equal(requests.find(request => request.method === 'session/set_mode')?.params.modeId, 'plan')
+    assert.ok(requests.some(request => request.method === 'session/prompt'))
+  } finally {
+    driver.dispose()
+  }
+})
+
 interface RpcRequest { readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any }
 
 interface FakeOptions {
