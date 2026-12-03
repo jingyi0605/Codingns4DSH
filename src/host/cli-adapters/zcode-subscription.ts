@@ -70,11 +70,12 @@ export class ZcodeSubscriptionService {
   }
 
   async read(): Promise<CliSubscriptionUsage | null> {
-    const runtime = this.options.runtime === undefined ? resolveZCodeDesktopRuntime() : this.options.runtime
+    const runtime = this.options.runtime === undefined
+      ? (this.options.resolveRuntime ?? resolveZCodeDesktopRuntime)() : this.options.runtime
     const appVersion = this.options.appVersion?.trim() || runtime?.appVersion?.trim() || process.env.ZCODE_APP_VERSION?.trim() || ''
     if (appVersion === '') return null
 
-    const token = await readZcodeJwtToken(this.credentialsPath(), this.options.credentialSecret)
+    const token = await readZcodeJwtToken(this.credentialsPath(), this.options.credentialSecret, runtime?.installRoot ?? null)
     const deviceMid = readDeviceMid(this.telemetryPath())
     if (token === null || deviceMid === null) return null
 
@@ -185,13 +186,13 @@ function normalizeBalance(payload: ZcodeBalanceEnvelope, upstreamUrl: string): P
   }
 }
 
-async function readZcodeJwtToken(path: string, secret: string | undefined): Promise<string | null> {
+async function readZcodeJwtToken(path: string, secret: string | undefined, installRoot: string | null): Promise<string | null> {
   if (!existsSync(path)) return null
   try {
     const value = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const raw = value[ZCODE_JWT_TOKEN_KEY]
     if (typeof raw !== 'string' || raw.trim() === '') return null
-    return await decryptZcodeCredential(raw, { credentialPath: path, ...(secret ? { env: { ...process.env, ZCODE_CREDENTIAL_SECRET: secret } } : {}) })
+    return await decryptZcodeCredential(raw, { credentialPath: path, installRoot, ...(secret ? { env: { ...process.env, ZCODE_CREDENTIAL_SECRET: secret } } : {}) })
   } catch {
     return null
   }

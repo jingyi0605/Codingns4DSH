@@ -1,6 +1,6 @@
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, normalize } from 'node:path'
 import { WINDOWS } from './process-utils.js'
 
 /**
@@ -43,7 +43,6 @@ export function codexCliCandidates(
   return candidates
 }
 
-const ZCODE_ENTRY_SEGMENTS = ['resources', 'glm', 'zcode.cjs'] as const
 const PROVIDER_CONFIG_SEGMENT = ['provider', 'zcode-builtin.json'] as const
 
 /** Read the installed app's version, which can be newer than its last launched provider snapshot. */
@@ -88,6 +87,9 @@ function candidateRoots(appDirName: string): string[] {
       roots.add(join(drive + ':\\', 'Program Files', appDirName))
       roots.add(join(drive + ':\\', 'Program Files (x86)', appDirName))
       roots.add(join(drive + ':\\', appDirName))
+      roots.add(join(drive + ':\\', 'Program Files', 'ZCode'))
+      roots.add(join(drive + ':\\', 'Program Files (x86)', 'ZCode'))
+      roots.add(join(drive + ':\\', 'ZCode'))
       roots.add(join(drive + ':\\', 'APP', 'ZCode'))
     }
   }
@@ -101,18 +103,40 @@ function candidateRoots(appDirName: string): string[] {
   return [...roots]
 }
 
-function firstExisting(paths: readonly string[]): string | null {
-  for (const path of paths) if (existsSync(path)) return path
+export const ZCODE_INSTALL_DIRECTORY_ERROR = 'Enter the absolute path to a ZCode installation folder containing its bundled zcode.cjs.'
+
+function resolveZcodeInstallation(roots: readonly string[]): { root: string; resources: string; entry: string } | null {
+  for (const root of roots) {
+    for (const resources of [join(root, 'resources'), join(root, 'Contents', 'resources'), join(root, 'Contents', 'Resources')]) {
+      const entry = join(resources, 'glm', 'zcode.cjs')
+      try {
+        if (!statSync(entry, { throwIfNoEntry: false })?.isFile()) continue
+        accessSync(entry, constants.R_OK)
+        return { root, resources, entry }
+      } catch { continue }
+    }
+  }
   return null
 }
 
+function normalizeZcodeInstallDirectory(directory: string): string | null {
+  if (!isAbsolute(directory) || directory.includes('\0') || (WINDOWS && /^[\\/](?![\\/])/u.test(directory))) return null
+  return normalize(directory)
+}
+
+export function validateZcodeInstallDirectory(directory: string): string | null {
+  const root = normalizeZcodeInstallDirectory(directory)
+  return root === null ? null : resolveZcodeInstallation([root])?.root ?? null
+}
+
 /** 读取桌面应用刷新到用户目录的运行时 provider 配置（含当前模型目录）。 */
-function resolveProviderRuntime(home: string): { configFile: string | null; appVersion: string | null } {
+function resolveProviderRuntime(home: string, appVersion?: string): { configFile: string | null; appVersion: string | null } {
   const runtimeRoot = join(home, '.zcode', 'v2', 'runtime', 'provider')
   if (!existsSync(runtimeRoot)) return { configFile: null, appVersion: null }
   let best: { file: string; appVersion: string; mtimeMs: number } | null = null
   for (const platformDir of safeReaddir(runtimeRoot)) {
     for (const versionDir of safeReaddir(join(runtimeRoot, platformDir))) {
+      if (appVersion !== undefined && versionDir !== appVersion) continue
       for (const endpointDir of safeReaddir(join(runtimeRoot, platformDir, versionDir))) {
         const endpointRoot = join(runtimeRoot, platformDir, versionDir, endpointDir)
         for (const file of [join(endpointRoot, 'zcode-builtin.json'), join(endpointRoot, ...PROVIDER_CONFIG_SEGMENT)]) {
@@ -148,29 +172,27 @@ function safeMtime(path: string): number {
  * provider 配置必须同时提供两份路径（CLI 才跳过内置发现逻辑）：
  * 桌面应用刷新出的活动配置与用户的个人配置规则。任一缺失时退回应用自带配置。
  */
-export function resolveZCodeDesktopRuntime(): CodingNsDesktopAppRuntime | null {
-  const root = firstExisting(candidateRoots('Zcode.app'))
-  if (root === null) return null
-  const directEntry = join(root, ...ZCODE_ENTRY_SEGMENTS)
-  const bundleEntry = join(root, 'Contents', ...ZCODE_ENTRY_SEGMENTS)
-  const entry = firstExisting([directEntry, bundleEntry])
-  if (entry === null) return null
+export function resolveZCodeDesktopRuntime(directory = '', autoRoots?: readonly string[]): CodingNsDesktopAppRuntime | null {
+  const root = directory === '' ? null : normalizeZcodeInstallDirectory(directory)
+  if (directory !== '' && root === null) return null
+  const installation = resolveZcodeInstallation(root === null ? autoRoots ?? candidateRoots('Zcode.app') : [root])
+  if (installation === null) return null
+  const { root: installRoot, resources, entry } = installation
   const home = homedir()
-  const runtime = resolveProviderRuntime(home)
+  const packagedVersion = readZcodePackagedVersion(resources)
+  const runtime = root === null ? resolveProviderRuntime(home)
+    : packagedVersion === null ? null : resolveProviderRuntime(home, packagedVersion)
   const personal = join(home, '.zcode', 'v2', 'provider_config.json')
-  const resourceRoot = entry.endsWith(join(...ZCODE_ENTRY_SEGMENTS))
-    ? join(entry, '..', '..')
-    : join(root, 'Contents', 'Resources')
-  const appVersion = readZcodePackagedVersion(resourceRoot) ?? runtime.appVersion
-  const packaged = join(resourceRoot, 'config', ...PROVIDER_CONFIG_SEGMENT)
+  const appVersion = packagedVersion ?? runtime?.appVersion ?? null
+  const packaged = join(resources, 'config', ...PROVIDER_CONFIG_SEGMENT)
   const env: Record<string, string> = { ZCODE_DATA_BASE_DIR: home }
-  const builtin = runtime.configFile ?? (existsSync(packaged) ? packaged : null)
+  const builtin = runtime?.configFile ?? (existsSync(packaged) ? packaged : null)
   if (builtin !== null && existsSync(personal)) {
     env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin
     env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = personal
   }
   if (appVersion !== null) env.ZCODE_APP_VERSION = appVersion
-  return { appId: 'zcode', appName: 'ZCode', installRoot: root, entry, appVersion, env }
+  return { appId: 'zcode', appName: 'ZCode', installRoot, entry, appVersion, env }
 }
 
 /** 启动桌面端 CLI 使用的 Node 运行时；桌面 Host 自身是 Electron，需要显式以 Node 方式复用。 */

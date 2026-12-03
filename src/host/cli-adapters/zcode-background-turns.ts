@@ -46,6 +46,7 @@ export class ZcodeBackgroundTurns {
   beginForeground(): void { this.foreground = true; this.foregroundId = undefined }
   endForeground(): void { this.foreground = false }
   get hasActive(): boolean { return this.active !== undefined }
+  get hasPending(): boolean { return this.turns.size > 0 }
   get pendingIds(): string[] { return [...this.turns.values()].filter(t => !t.claimed).map(t => t.id) }
   claim(id: string): ZcodeBackgroundTurn | undefined {
     const t = this.turns.get(id)

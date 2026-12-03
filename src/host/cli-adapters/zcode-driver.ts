@@ -10,6 +10,7 @@ import type {
   CodingNsAgentEvent,
   CodingNsAgentPermissionResponse,
   CodingNsAgentQuestionResponse,
+  CodingNsCliDetection,
   CodingNsCliModelCatalog,
   CodingNsCliTurnInput,
 } from '../../shared/contracts/cli-adapter.js'
@@ -18,7 +19,7 @@ import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsC
 import { JsonRpcProcess, JsonRpcRequestError, type JsonRpcMessage } from './json-rpc-process.js'
 import { detectBinary, emptyCatalog } from './rpc-driver-utils.js'
 import { ZCODE_CATALOG } from './model-catalog.js'
-import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
+import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, ZCODE_INSTALL_DIRECTORY_ERROR, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
 import { promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
 import { readZcodeInteraction, zcodePermissionMode, type ZcodeInteraction } from './zcode-interactions.js'
 import { ZcodeTurnTelemetry } from './zcode-telemetry.js'
@@ -34,6 +35,7 @@ export interface ZcodeCliDriverOptions {
   readonly steerToolWaitMs?: number
   readonly homeDirectory?: string
   readonly desktopRuntime?: CodingNsDesktopAppRuntime | null
+  readonly installDirectory?: () => string
   readonly binaries?: readonly string[]
   readonly spawnSync?: typeof spawnSync
   readonly spawn?: typeof spawn
@@ -41,6 +43,7 @@ export interface ZcodeCliDriverOptions {
 
 interface ZcodeSession {
   readonly background: ZcodeBackgroundTurns
+  readonly runtimeRevision: number
   readonly backgroundPermissions: Map<string, CodingNsCliTurnInput['permission']>
   foregroundNotification: ((message: JsonRpcMessage) => void) | undefined
   queueSteer?: (prompt: string) => void
@@ -157,8 +160,12 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
   private readonly binaries: readonly string[]
   private readonly runSpawnSync: typeof spawnSync
   private readonly runSpawn: typeof spawn
+  private readonly installDirectory: () => string
+  private readonly desktopRuntime: CodingNsDesktopAppRuntime | null | undefined
   private cachedRuntime: CodingNsDesktopAppRuntime | null | undefined
   private cachedBinary: string | null = null
+  private detectedDirectory: string | undefined
+  private runtimeRevision = 0
   private readonly sessions = new Map<string, ZcodeSession>()
   private readonly processes = new Set<JsonRpcProcess>()
   private cachedCatalog: CodingNsCliModelCatalog | null = null
@@ -173,32 +180,46 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     this.compactionTimeoutMs = options.compactionTimeoutMs ?? ZCODE_COMPACTION_TIMEOUT_MS
     this.steerToolWaitMs = options.steerToolWaitMs ?? ZCODE_STEER_TOOL_WAIT_MS
     this.homeDirectory = options.homeDirectory ?? homedir()
+    this.installDirectory = options.installDirectory ?? (() => '')
+    this.desktopRuntime = options.desktopRuntime
     this.cachedRuntime = options.desktopRuntime
     this.binaries = options.binaries ?? ['zcode', 'zcode.cmd']
     this.runSpawnSync = options.spawnSync ?? spawnSync
     this.runSpawn = options.spawn ?? spawn
   }
 
-  async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
-    const binary = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync })
-    if (binary.installed) {
-      this.cachedBinary = binary.command
-      return binary
-    }
-    const previous = this.cachedRuntime
-    const runtime = resolveZCodeDesktopRuntime()
-    if (previous && (previous.entry !== runtime?.entry || previous.appVersion !== runtime.appVersion)) this.dispose()
-    this.cachedRuntime = runtime
-    this.cachedBinary = null
-    if (runtime !== null) return { installed: true, version: runtime.appVersion, command: runtime.entry }
-    return binary
+  detect(): Promise<CodingNsCliDetection> {
+    return this.detectInstall()
   }
 
+  private async detectInstall(): Promise<CodingNsCliDetection> {
+    const directory = this.installDirectory()
+    const binary = directory === '' ? await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync }) : null
+    if (directory !== this.installDirectory()) return this.detectInstall()
+    const runtime = this.findRuntime(directory)
+    const previous = this.cachedRuntime
+    const command = binary?.installed ? binary.command : null
+    const directoryChanged = this.detectedDirectory !== undefined && this.detectedDirectory !== directory
+    const runtimeChanged = previous !== undefined
+      && (previous?.entry !== runtime?.entry || previous?.appVersion !== runtime?.appVersion)
+    if (directoryChanged || runtimeChanged || this.cachedBinary !== command) this.resetRuntime(true)
+    this.detectedDirectory = directory
+    this.cachedRuntime = runtime
+    this.cachedBinary = command
+    if (binary?.installed) return binary
+    if (runtime !== null) return { installed: true, version: runtime.appVersion, command: runtime.entry }
+    return binary ?? { installed: false, version: null, command: null, diagnostic: ZCODE_INSTALL_DIRECTORY_ERROR }
+  }
+
+  get hasPendingBackgroundTurns(): boolean {
+    return [...this.sessions.values()].some(session => session.background.hasPending)
+  }
 
   /** 登录态或原生套餐配置变化时，同时作废 Host 和驱动的目录缓存。 */
   catalogFingerprint(): string {
     const runtime = this.resolveRuntime()
     const hash = createHash('sha256')
+    hash.update(runtime?.entry ?? '')
     for (const file of [runtime?.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE,
       runtime?.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE ?? join(this.homeDirectory, '.zcode', 'v2', 'provider_config.json'),
       join(this.homeDirectory, '.zcode', 'v2', 'setting.json'), join(this.homeDirectory, '.zcode', 'v2', 'credentials.json')]) {
@@ -227,6 +248,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     if (!(await this.detect()).installed) return emptyCatalog()
     this.invalidateChangedCatalog()
     if (this.cachedCatalog !== null) return this.cachedCatalog
+    const revision = this.runtimeRevision
     let rpc: JsonRpcProcess | null = null
     let result: CodingNsCliModelCatalog | null = null
     try {
@@ -248,16 +270,19 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       for (const providerId of [undefined, ...candidates]) {
         if (providerId !== undefined) await this.syncAccountProviderConfig(rpc, undefined, providerId)
         const created = await rpc.request('session/create', { workspace: zcodeWorkspace(process.cwd()), persistence: 'deferred' })
+        if (revision !== this.runtimeRevision) return emptyCatalog()
         const catalog = catalogFromZcodeSnapshot(created)
         this.rememberDefaultEfforts(created)
         result = mergeZcodeCatalogs(result, catalog)
         const id = readSessionId(created)
         if (id) await rpc.request('session/close', { sessionId: id }).catch(() => undefined)
       }
+      if (revision !== this.runtimeRevision) return emptyCatalog()
       if (result !== null && result.groups.length > 0) this.cachedCatalog = result
       return this.cachedCatalog ?? ZCODE_CATALOG
     } catch {
-      return result !== null && result.groups.length > 0 ? result : this.cachedCatalog ?? ZCODE_CATALOG
+      return revision !== this.runtimeRevision ? emptyCatalog()
+        : result !== null && result.groups.length > 0 ? result : this.cachedCatalog ?? ZCODE_CATALOG
     } finally { rpc?.dispose() }
   }
 
@@ -290,12 +315,13 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     if (!input.providerSessionId) throw new Error('ZCODE_COMPACTION_SESSION_REQUIRED')
     const existing = this.sessions.get(input.sessionId)
     // 回合进行中不能压缩：协议会拒绝，提前给出可诊断的忙碌错误。
-    if (existing?.acceptingInteractions === true || existing?.compacting || compactionBackground(existing)?.hasActive) throw new Error('ZCODE_COMPACTION_BUSY')
+    if (existing?.acceptingInteractions === true || existing?.compacting
+      || compactionBackground(existing)?.hasActive || existing?.background?.hasPending) throw new Error('ZCODE_COMPACTION_BUSY')
     if (!(await this.detect()).installed) throw new Error('ZCode 未安装')
     // 压缩是维护操作，不是新回合：必须复用已有的常驻会话实例。走 getSession 会在
     // 「绑定已存在」时另起一个 app-server，而那个进程并不知道原生会话，压缩前的
     // resume 又可能因权限模式尚未下发而被拒，压缩就此中断。
-    const session = existing ?? await this.getSession({ ...input, messages: [], prompt: '' })
+    const session = this.sessions.get(input.sessionId) ?? await this.getSession({ ...input, messages: [], prompt: '' })
     const timeout = AbortSignal.timeout(this.compactionTimeoutMs)
     const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
     // 压缩在 ZCode 侧是一个真实回合：期间必须把它的通知挡在后台回合判定之外，
@@ -764,6 +790,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       cancelZcodeInteractions(session, state.emittedInteractions)
       session.background.release(id)
       session.backgroundPermissions.delete(id)
+      if (session.runtimeRevision !== this.runtimeRevision && !session.background.hasPending) session.rpc.dispose()
     }
   }
 
@@ -801,25 +828,37 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
   }
 
   dispose(): void {
+    this.resetRuntime()
+    this.backgroundListeners.clear()
+    this.recoveredReplies.clear()
+  }
+
+  private resetRuntime(preserveBackground = false): void {
+    this.runtimeRevision++
     for (const session of this.sessions.values()) {
+      if (preserveBackground && session.background.hasPending) continue
       session.background.cancel()
       cancelZcodeInteractions(session)
       session.rpc.dispose()
     }
-    this.sessions.clear()
-    for (const rpc of this.processes) rpc.dispose()
-    this.processes.clear()
+    if (!preserveBackground) {
+      this.sessions.clear()
+      for (const rpc of this.processes) rpc.dispose()
+      this.processes.clear()
+    }
     this.cachedRuntime = undefined
     this.cachedBinary = null
     this.cachedCatalog = null
     this.cachedCatalogFingerprint = undefined
     this.defaultEfforts.clear()
-    this.backgroundListeners.clear()
-    this.recoveredReplies.clear()
+  }
+
+  private findRuntime(directory: string): CodingNsDesktopAppRuntime | null {
+    return directory === '' && this.desktopRuntime !== undefined ? this.desktopRuntime : resolveZCodeDesktopRuntime(directory)
   }
 
   private resolveRuntime(): CodingNsDesktopAppRuntime | null {
-    if (this.cachedRuntime === undefined) this.cachedRuntime = resolveZCodeDesktopRuntime()
+    if (this.cachedRuntime === undefined) this.cachedRuntime = this.findRuntime(this.installDirectory())
     return this.cachedRuntime
   }
 
@@ -833,28 +872,32 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     if (runtime !== null) {
       const node = desktopCliRuntimeCommand()
       return new JsonRpcProcess({
-        command: quoteWindowsArg(node.command),
-        // JsonRpcProcess 在 Windows 上经 shell 启动；node 与入口安装路径（如
-        // D:\Program Files\…）都可能含空格，command 和入口参数都必须先加引号。
-        args: [quoteWindowsArg(runtime.entry), 'app-server'],
+        command: node.command,
+        args: [runtime.entry, 'app-server'],
+        shell: false,
         env: { ...node.env, ...runtime.env, ...(runtimeEnv ?? {}) },
         wireFormat: 'zcode',
         spawn: this.runSpawn,
       })
     }
-    const binary = this.cachedBinary ?? 'zcode'
-    return new JsonRpcProcess({ command: binary, args: ['app-server'], env: { ...(runtimeEnv ?? {}) }, wireFormat: 'zcode', spawn: this.runSpawn })
+    if (this.installDirectory() !== '') throw new Error(ZCODE_INSTALL_DIRECTORY_ERROR)
+    return new JsonRpcProcess({ command: 'zcode', args: ['app-server'], env: { ...(runtimeEnv ?? {}) }, wireFormat: 'zcode', spawn: this.runSpawn })
   }
 
   /** 复用同 cwd 的常驻 app 进程；cwd 变化或进程死亡时重建并重新挂载会话。 */
   private async getSession(input: CodingNsCliTurnInput): Promise<ZcodeSession> {
     const previous = this.sessions.get(input.sessionId)
-    if (previous !== undefined && previous.cwd === input.cwd && !previous.rpc.isClosed
+    if (previous !== undefined && previous.runtimeRevision !== this.runtimeRevision && previous.background.hasPending) {
+      throw new Error('Wait for the ZCode background turn to finish before resuming this session.')
+    }
+    if (previous !== undefined && previous.runtimeRevision === this.runtimeRevision && previous.cwd === input.cwd && !previous.rpc.isClosed
       && (input.providerSessionId === undefined || previous.acpSessionId === input.providerSessionId)) return previous
     if (previous !== undefined) { previous.background.cancel(); cancelZcodeInteractions(previous) }
     previous?.rpc.dispose()
     const rpc = this.startAppServer(input.runtimeEnv)
+    const runtime = this.resolveRuntime()
     const session: ZcodeSession = {
+      runtimeRevision: this.runtimeRevision,
       background: new ZcodeBackgroundTurns(turnId => {
         session.backgroundPermissions.set(turnId, session.permission ? { ...session.permission } : undefined)
         for (const listener of this.backgroundListeners) {
@@ -918,13 +961,14 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       const interaction = readZcodeInteraction(request)
       // 创建、恢复和回合结束后的历史交互不能挂起；没有活动消费者时安全拒绝。
       return interaction === null || !(session.acceptingInteractions || session.background.hasActive)
-        ? handleZcodeServerRequest(request, this.homeDirectory) : pendingZcodeInteraction(session, interaction).promise
+        ? handleZcodeServerRequest(request, this.homeDirectory, runtime) : pendingZcodeInteraction(session, interaction).promise
     })
     return session
   }
 
   private installServerRequestHandler(rpc: JsonRpcProcess): void {
-    rpc.setServerRequestHandler((request) => handleZcodeServerRequest(request, this.homeDirectory))
+    const runtime = this.resolveRuntime()
+    rpc.setServerRequestHandler((request) => handleZcodeServerRequest(request, this.homeDirectory, runtime))
   }
 
   private async syncAccountProviderConfig(rpc: JsonRpcProcess, signal?: AbortSignal, providerId?: string): Promise<Record<string, unknown> | null> {
@@ -1365,13 +1409,6 @@ function firstText(...values: readonly unknown[]): string | null {
   return null
 }
 
-/** Windows shell 拼接前的引号保护：安全字符集直接通过，其余成对引号包裹。 */
-function quoteWindowsArg(value: string): string {
-  if (process.platform !== 'win32') return value
-  if (/^[A-Za-z0-9_./\\:-]+$/u.test(value)) return value
-  return `"${value.replace(/"/gu, '""')}"`
-}
-
 function isRecord(value: unknown): value is Record<string, any> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 
 function catalogFromZcodeSnapshot(value: unknown): CodingNsCliModelCatalog {
@@ -1509,20 +1546,20 @@ function readZcodeAccountProviderSnapshot(runtime: CodingNsDesktopAppRuntime, ho
 }
 
 /** 读取 ZCode 登录态 JWT；Start Plan 使用它作为模型请求凭据。 */
-async function readZcodeJwtToken(homeDirectory = homedir()): Promise<string | null> {
+async function readZcodeJwtToken(homeDirectory: string, installRoot: string | null): Promise<string | null> {
   const path = join(homeDirectory, '.zcode', 'v2', 'credentials.json')
   try {
     const credentials = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
     const value = credentials.zcodejwttoken
     if (typeof value !== 'string') return null
-    return await decryptZcodeCredential(value, { credentialPath: path })
+    return await decryptZcodeCredential(value, { credentialPath: path, installRoot })
   } catch {
     return null
   }
 }
 
 /** 处理 ZCode Protocol 的客户端反向请求；模型请求必须提供账号 API Key。 */
-async function handleZcodeServerRequest(request: JsonRpcMessage, homeDirectory = homedir()): Promise<unknown> {
+async function handleZcodeServerRequest(request: JsonRpcMessage, homeDirectory: string, runtime: CodingNsDesktopAppRuntime | null): Promise<unknown> {
   if (request.method === 'session/requestRuntimePreferences') {
     // DSH 的问题组件等待用户回答，不允许 ZCode 五分钟后自行替用户回答。
     return { nativeSearchEnhancementsEnabled: false, memoryEnabled: false, askUserQuestionAutoResolutionEnabled: false }
@@ -1533,21 +1570,21 @@ async function handleZcodeServerRequest(request: JsonRpcMessage, homeDirectory =
     const params = isRecord(request.params) ? request.params : {}
     const providerId = typeof params.providerId === 'string' ? params.providerId.trim() : ''
     if (providerId.endsWith('-start-plan') || providerId.endsWith('-offpeak-idle-plan')) {
-      const token = await readZcodeJwtToken(homeDirectory)
+      const token = await readZcodeJwtToken(homeDirectory, runtime?.installRoot ?? null)
       if (token !== null) {
-        const runtime = resolveZcodeRuntimeHeaders(homeDirectory)
+        const headers = resolveZcodeRuntimeHeaders(homeDirectory, runtime?.appVersion)
         return {
           headersApplied: true,
           requestAuth: {
             apiKey: token,
-            ...(Object.keys(runtime).length > 0 ? { headers: runtime } : {}),
+            ...(Object.keys(headers).length > 0 ? { headers } : {}),
           },
         }
       }
       return { headersApplied: false, errorMessage: 'ZCode Start Plan 登录凭据不可用，请重新登录 ZCode' }
     }
     if (providerId !== '') {
-      const apiKey = await readZcodeProviderApiKey(providerId, homeDirectory)
+      const apiKey = await readZcodeProviderApiKey(providerId, homeDirectory, runtime?.installRoot ?? null)
       if (apiKey !== null) return { headersApplied: true, requestAuth: { apiKey } }
       // 个人/团队套餐改用 OAuth 连接后，ZCode 不再写 coding-plan 的 api-key。这类
       // 套餐的项目 Token 由 ZCode 用登录态做签名请求签发，DSH 无法复现；实测把
@@ -1566,7 +1603,7 @@ async function handleZcodeServerRequest(request: JsonRpcMessage, homeDirectory =
 }
 
 /** Start Plan 接口要求的客户端标识，值只用于请求头，不进入日志和持久化。 */
-function resolveZcodeRuntimeHeaders(homeDirectory = homedir()): Record<string, string> {
+function resolveZcodeRuntimeHeaders(homeDirectory: string, appVersion: string | null | undefined): Record<string, string> {
   const headers: Record<string, string> = {}
   try {
     const telemetryPath = join(homeDirectory, '.zcode', 'v2', 'telemetry-state.json')
@@ -1577,13 +1614,13 @@ function resolveZcodeRuntimeHeaders(homeDirectory = homedir()): Record<string, s
   } catch {
     // 没有设备标识时仍允许协议尝试，服务端会返回稳定的鉴权错误。
   }
-  const version = resolveZCodeDesktopRuntime()?.appVersion?.trim() ?? null
-  if (version !== null) headers['X-Client-Version'] = version
+  const version = appVersion?.trim()
+  if (version) headers['X-Client-Version'] = version
   return headers
 }
 
 /** 从 ZCode 共享凭据文件读取指定账号 Provider 的 API Key；原文只留在 Host。 */
-async function readZcodeProviderApiKey(providerId: string, homeDirectory = homedir()): Promise<string | null> {
+async function readZcodeProviderApiKey(providerId: string, homeDirectory: string, installRoot: string | null): Promise<string | null> {
   const path = join(homeDirectory, '.zcode', 'v2', 'credentials.json')
   try {
     const credentials = JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>
@@ -1591,7 +1628,7 @@ async function readZcodeProviderApiKey(providerId: string, homeDirectory = homed
     if (entry === null) return null
     const value = credentials[entry.key]
     if (typeof value !== 'string') return null
-    return await decryptZcodeCredential(value, { credentialPath: path })
+    return await decryptZcodeCredential(value, { credentialPath: path, installRoot })
   } catch {
     return null
   }
