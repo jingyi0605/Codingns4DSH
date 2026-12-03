@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test, { after, beforeEach } from 'node:test'
 import childProcess, { type SpawnSyncOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
-import { win32 } from 'node:path'
-import { windowsCommandEnvironment } from '../src/host/cli-adapters/windows-command-environment.js'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
+import { parseWindowsRegQueryOutput, windowsCommandEnvironment, windowsFallbackCommandDirectories } from '../src/host/cli-adapters/windows-command-environment.js'
 
 // 在独立测试进程内切换平台分支；所有系统命令都拦截，绝不操作 Desktop 或真实安装。
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -11,7 +13,7 @@ Object.defineProperty(process, 'platform', { value: 'win32' })
 after(() => { Object.defineProperty(process, 'platform', platformDescriptor) })
 // 使用项目统一的 .js 导入约定：完整测试读取产物，源码回归由 source-loader 在内存转换。
 // 不能直读 .ts，否则 Node 22 的类型擦除无法处理驱动中的构造函数参数属性。
-const { runAsyncCommand, resolveCommandPath, commandEnvironment, invalidateCommandEnvironment, prepareWindowsCommandEnvironment } = await import('../src/host/cli-adapters/process-utils.js')
+const { runAsyncCommand, resolveCommandPath, resolveWindowsCommandPath, commandEnvironment, invalidateCommandEnvironment, prepareWindowsCommandEnvironment, windowsShellInvocation } = await import('../src/host/cli-adapters/process-utils.js')
 const { detectBinary } = await import('../src/host/cli-adapters/binary-detection.js')
 const { StandardStreamDriver } = await import('../src/host/cli-adapters/standard-stream-driver.js')
 const { QoderCliDriver } = await import('../src/host/cli-adapters/qoder-driver.js')
@@ -298,4 +300,133 @@ test('瞬时探测失败后复用上次可用 CLI，实际启动仍带有修复�
     for await (const _chunk of driver.executeTurn({ sessionId: 'fixture', prompt: 'test', messages: [] })) { /* 消费启动结果。 */ }
   }, /fixture-stop/u)
   assert.ok(environment?.PATH?.includes('AppData\\Roaming\\npm'))
+})
+
+test('PowerShell 注册表快照失败时回退 reg.exe，并可从 USERPROFILE 展开 %LOCALAPPDATA%', async (t) => {
+  const isReg = (command: string) => /reg\.exe$/iu.test(command)
+  const regMachine = [
+    '',
+    'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+    '    Path    REG_EXPAND_SZ    C:\\Windows\\system32;C:\\Windows',
+    '',
+  ].join('\r\n')
+  const regUser = [
+    '',
+    'HKEY_CURRENT_USER\\Environment',
+    '    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\agy\\bin;%LOCALAPPDATA%\\codebuddy\\bin',
+    '',
+  ].join('\r\n')
+  assert.deepEqual(parseWindowsRegQueryOutput(regUser), {
+    Path: '%LOCALAPPDATA%\\agy\\bin;%LOCALAPPDATA%\\codebuddy\\bin',
+  })
+
+  const spawned: string[] = []
+  t.mock.method(childProcess.ChildProcess.prototype, 'spawn', function(this: any, options: any) {
+    spawned.push(options.file)
+    this.stdout = new PassThrough(); this.stderr = new PassThrough(); this.stdin = new PassThrough()
+    process.nextTick(() => {
+      if (isPowerShell(options.file)) {
+        this.stdout.end('')
+        this.stderr.end('PowerShell blocked')
+        this.emit('close', 1, null)
+        return
+      }
+      if (isReg(options.file)) {
+        const keyArg = String(options.args?.at(-1) ?? '')
+        this.stdout.end(keyArg.includes('HKCU') ? regUser : regMachine)
+        this.stderr.end('')
+        this.emit('close', 0, null)
+        return
+      }
+      this.stdout.end('')
+      this.stderr.end('')
+      this.emit('close', 1, null)
+    })
+    return 0
+  })
+
+  await prepareWindowsCommandEnvironment()
+  assert.ok(spawned.some(isPowerShell))
+  assert.ok(spawned.some(isReg))
+  const env = commandEnvironment('agy', { USERPROFILE: 'C:\\Users\\Administrator', Path: 'C:\\Windows\\System32' })
+  assert.ok(env.PATH?.includes('C:\\Users\\Administrator\\AppData\\Local\\agy\\bin'))
+  assert.ok(env.PATH?.includes('C:\\Users\\Administrator\\AppData\\Local\\codebuddy\\bin'))
+})
+
+test('resolveWindowsCommandPath 在 PATH 为空时可兜底命中 %LOCALAPPDATA%\\<cmd>\\bin\\<cmd>.exe，且 PATH 优先', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codingns-win-localappdata-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const localAppData = join(root, 'AppData', 'Local')
+  const agyDir = join(localAppData, 'agy', 'bin')
+  const codebuddyDir = join(localAppData, 'codebuddy', 'bin')
+  const customDir = join(root, 'custom-bin')
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(codebuddyDir, { recursive: true })
+  mkdirSync(customDir, { recursive: true })
+  const agyExe = join(agyDir, 'agy.exe')
+  const codebuddyExe = join(codebuddyDir, 'codebuddy.exe')
+  const customAgyExe = join(customDir, 'agy.exe')
+  writeFileSync(agyExe, '')
+  writeFileSync(codebuddyExe, '')
+  writeFileSync(customAgyExe, '')
+
+  const fallbackDirs = windowsFallbackCommandDirectories({ LOCALAPPDATA: 'C:\\Users\\Administrator\\AppData\\Local' }, 'agy')
+  assert.equal(fallbackDirs[0], 'C:\\Users\\Administrator\\AppData\\Local\\agy\\bin')
+
+  assert.equal(
+    await resolveWindowsCommandPath('agy', { PATH: '', LOCALAPPDATA: localAppData }, { joinPath: join }),
+    agyExe,
+  )
+  assert.equal(
+    await resolveWindowsCommandPath('codebuddy', { PATH: '', LOCALAPPDATA: localAppData }, { joinPath: join }),
+    codebuddyExe,
+  )
+  assert.equal(
+    await resolveWindowsCommandPath('agy', { PATH: customDir, LOCALAPPDATA: localAppData }, { joinPath: join }),
+    customAgyExe,
+  )
+})
+
+test('已解析的 agy.exe 与 codebuddy.exe 直接执行不走 cmd.exe，且空 ComSpec 自动回退 System32\\cmd.exe', async () => {
+  const fallbackShell = windowsShellInvocation('probe.cmd', ['--version'], 'win32', '')
+  assert.match(fallbackShell.command, /System32\\cmd\.exe$/iu)
+
+  const agyPath = 'C:\\Users\\Administrator\\AppData\\Local\\agy\\bin\\agy.exe'
+  const codebuddyPath = 'C:\\Users\\Administrator\\AppData\\Local\\codebuddy\\bin\\codebuddy.exe'
+  const agyShells: Array<boolean | string | undefined> = []
+  const agyDetection = await detectBinary({
+    binaries: ['agy'],
+    resolveWindowsCommand: true,
+    spawnSync: ((command: string, _args: string[], options: SpawnSyncOptions) => {
+      if (isPowerShell(command)) return snapshotResult()
+      if (isWhere(command)) return { status: 0, stdout: `${agyPath}\r\n`, stderr: '' }
+      if (command === agyPath) {
+        agyShells.push(options.shell)
+        return { status: 0, stdout: '1.5.9', stderr: '' }
+      }
+      return missing
+    }) as never,
+  })
+  assert.deepEqual(agyDetection, { installed: true, version: '1.5.9', command: agyPath })
+  assert.deepEqual(agyShells, [false])
+
+  const codebuddyShells: Array<boolean | string | undefined> = []
+  const codebuddyDriver = new CodeBuddyCliDriver({
+    platform: 'win32',
+    binaries: ['codebuddy'],
+    environment: { HOME: 'C:\\Fixture' },
+    spawnSync: ((command: string, args: string[], options: SpawnSyncOptions) => {
+      if (isPowerShell(command)) return snapshotResult()
+      if (isWhere(command)) return { status: 0, stdout: `${codebuddyPath}\r\n`, stderr: '' }
+      if (command === codebuddyPath) {
+        codebuddyShells.push(options.shell)
+        return args[0] === '--help' ? { status: 0, stdout: '--acp', stderr: '' } : { status: 0, stdout: '2.156.0', stderr: '' }
+      }
+      return { ...missing, status: 1 }
+    }) as never,
+  })
+  const codebuddyDetection = await codebuddyDriver.detect()
+  codebuddyDriver.dispose()
+  assert.deepEqual(codebuddyDetection, { installed: true, version: '2.156.0', command: codebuddyPath })
+  assert.deepEqual(codebuddyShells, [false, false])
 })

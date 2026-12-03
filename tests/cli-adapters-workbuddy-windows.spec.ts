@@ -169,3 +169,89 @@ test(`WorkBuddy Windows sidecar ${discovery} 发现并使用同安装运行时�
   assert.equal(created?.env.WORKBUDDY_CONFIG_DIR, created?.env.CODEBUDDY_CONFIG_DIR)
 })
 }
+
+test('WorkBuddy Windows 在 ProgramFiles\\WorkBuddy\\Workbuddy.exe（无 WorkBuddyAI.exe）下可自动探测', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-pf-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFiles = join(root, 'Program Files')
+  const app = join(programFiles, 'WorkBuddy')
+  const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(entry, '#!/usr/bin/env node\n')
+  writeFileSync(join(app, 'Workbuddy.exe'), '')
+  const calls: Array<{ command: string; args: string[]; shell: unknown; runAsNode: unknown }> = []
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    // 故意使用 Windows 实际键名 ProgramFiles（非全大写 PROGRAMFILES），验证大小写无关读取。
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string, args: string[], options: SpawnSyncOptions) => {
+      calls.push({ command, args, shell: options.shell, runAsNode: options.env?.ELECTRON_RUN_AS_NODE })
+      return detected()
+    }) as never,
+  })
+  t.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.156.0', command: entry })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0]?.command, win32.join(app, 'Workbuddy.exe'))
+  assert.equal(calls[0]?.args[0], entry)
+  assert.equal(calls[0]?.shell, false)
+  assert.equal(calls[0]?.runAsNode, '1')
+})
+
+test('WorkBuddy Windows 同时存在 codebuddy 与 codebuddy.cmd 时优先使用内置 Electron 脚本，避免外部 cmd 报缺依赖', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-order-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFiles = join(root, 'Program Files')
+  const app = join(programFiles, 'WorkBuddy')
+  const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const cmdEntry = `${entry}.cmd`
+  mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(entry, '#!/usr/bin/env node\n')
+  writeFileSync(cmdEntry, '@echo off\r\n')
+  writeFileSync(join(app, 'Workbuddy.exe'), '')
+  const invoked: string[] = []
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string) => {
+      invoked.push(command)
+      if (command.endsWith('.cmd')) {
+        return { status: 1, stdout: '', stderr: "Error: Cannot find module './dist/cli.js'" }
+      }
+      return detected()
+    }) as never,
+  })
+  t.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.156.0', command: entry })
+  assert.equal(invoked.some((cmd) => cmd.endsWith('.cmd')), false)
+  assert.equal(driver.getDiscoveryFailure(), undefined)
+})
+
+test('WorkBuddy Windows 兼容 ProgramFiles(x86) 与 WorkBuddyAI.exe 可执行名', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-x86-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFilesX86 = join(root, 'Program Files (x86)')
+  const app = join(programFilesX86, 'WorkBuddy AI')
+  const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(entry, '#!/usr/bin/env node\n')
+  writeFileSync(join(app, 'WorkBuddyAI.exe'), '')
+  let launchedRuntime = ''
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: {
+      ProgramFiles: join(root, 'absent-pf'),
+      'ProgramFiles(x86)': programFilesX86,
+      LOCALAPPDATA: join(root, 'absent-local'),
+      WORKBUDDY_CLI_PATH: '',
+      WORKBUDDY_ELECTRON_PATH: '',
+    },
+    spawnSync: ((command: string) => {
+      launchedRuntime = command
+      return detected()
+    }) as never,
+  })
+  t.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.156.0', command: entry })
+  assert.equal(launchedRuntime, win32.join(app, 'WorkBuddyAI.exe'))
+})

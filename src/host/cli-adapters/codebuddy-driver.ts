@@ -28,7 +28,8 @@ import { buildAcpPromptBlocks } from './attachment-utils.js'
 import { acpBridgeMcpServers } from '../cli-bridge/injections.js'
 import { reasoningText } from './reasoning-content.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
-import { commandEnvironment, resolveCommandPath, WINDOWS } from './process-utils.js'
+import { commandEnvironment, isWindowsNativeExecutable, prepareWindowsCommandEnvironment, resolveCommandPath, WINDOWS } from './process-utils.js'
+import { environmentValue } from './windows-command-environment.js'
 import { isProviderDefaultModel } from './model-catalog.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest, type AcpElicitationRequest } from './acp-elicitation.js'
 import { WORKBUDDY_CREDENTIAL_PRELOAD } from './workbuddy-credential-bootstrap.js'
@@ -691,19 +692,21 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       // Windows 安装包中的无后缀入口是 Node 脚本；缺失入口不能交给
       // cmd（或 Electron）后误报为启动失败。
       if (windowsWorkBuddy && !statSync(command).isFile()) return null
+      if (WINDOWS) await prepareWindowsCommandEnvironment(this.runSpawnSync)
       const runtime = windowsWorkBuddy
         ? workBuddyWindowsRuntime(command, this.workbuddyElectronPath, this.environment)
         : undefined
       const args = runtime === undefined ? [] : [command]
+      const executable = runtime ?? command
       const options: SpawnSyncOptions = {
-        encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS,
+        encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS && !isWindowsNativeExecutable(executable),
         env: { ...this.runtimeEnvironment(command), ...(runtime === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }) },
       }
-      const result = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--version'], options) as SpawnSyncReturns<string>
+      const result = await runAsyncCommand(this.runSpawnSync, executable, [...args, '--version'], options) as SpawnSyncReturns<string>
       const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
       const version = output.match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u)?.[0]
       if (result.status === 0 && version !== undefined) {
-        const help = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--help'], options) as SpawnSyncReturns<string>
+        const help = await runAsyncCommand(this.runSpawnSync, executable, [...args, '--help'], options) as SpawnSyncReturns<string>
         const helpOutput = `${help.stdout ?? ''}\n${help.stderr ?? ''}`
         if (!/--acp(?:[\s=]|$)/u.test(helpOutput)) {
           this.detectionFailure = help.status === 0 ? 'protocol' : probeFailure(help, true) ?? 'launch'
@@ -720,15 +723,17 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       }
       const failure = summarizeCliFailure(this.profile.displayName, output)
       if (failure !== undefined) this.detectionDiagnostic = failure
-      this.detectionFailure = probeFailure(result, isAbsolute(command)) ?? (runtime === undefined ? undefined : 'launch')
+      const absolute = isPlatformAbsolutePath(command, this.platform)
+      this.detectionFailure = probeFailure(result, absolute) ?? (runtime === undefined ? undefined : 'launch')
       // CodeBuddy 的 PATH shim 可能在 GUI 环境中不在当前 PATH，失败后只对非内置产品做一次登录 Shell 查找。
-      if (!this.profile.bundledInApp && !isAbsolute(command)) {
+      if (!this.profile.bundledInApp && !absolute) {
         const resolved = await resolveCommandPath(command, this.runSpawnSync)
         if (resolved !== null && resolved !== command) return this.detectCommand(resolved)
       }
     } catch (error) {
       // 继续尝试下一个官方候选；错误只保留脱敏诊断。
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.detectionFailure = 'launch'
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') this.detectionFailure = 'launch'
     }
     return null
   }
@@ -1195,6 +1200,27 @@ function workBuddyLaunchSpec(
   }
 }
 
+const WORKBUDDY_WINDOWS_EXECUTABLES = ['workbuddy.exe', 'workbuddy ai.exe', 'workbuddyai.exe'] as const
+
+function isPlatformAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith('\\\\') || isAbsolute(value) : isAbsolute(value)
+}
+
+/** 按安装目录中的实际文件名大小写无关匹配 WorkBuddy Electron 主程序（兼容 Workbuddy.exe / WorkBuddy.exe / WorkBuddyAI.exe）。 */
+function findWorkBuddyWindowsExecutable(root: string): string | undefined {
+  try {
+    const entries = readdirSync(root)
+    const byLower = new Map(entries.map((entry) => [entry.toLowerCase(), entry]))
+    for (const candidate of WORKBUDDY_WINDOWS_EXECUTABLES) {
+      const matched = byLower.get(candidate)
+      if (matched !== undefined) return win32.join(root, matched)
+    }
+  } catch {
+    // 目录不可读或测试仅注入虚拟路径时，回退默认文件名。
+  }
+  return undefined
+}
+
 /** 只将应用内置脚本交给同一安装的 Electron；exe/cmd 入口仍直接执行。 */
 function workBuddyWindowsRuntime(
   cliPath: string,
@@ -1202,10 +1228,11 @@ function workBuddyWindowsRuntime(
   environment: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   if (/\.(?:exe|com|cmd|bat)$/iu.test(cliPath)) return undefined
-  const explicit = electronOverride || environment.WORKBUDDY_ELECTRON_PATH?.trim()
+  const explicit = electronOverride || environmentValue(environment, 'WORKBUDDY_ELECTRON_PATH')?.trim()
   if (explicit) return explicit
-  const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy$/iu)?.[1]
-  return root === undefined ? undefined : win32.join(root, 'WorkBuddy.exe')
+  const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy(?:\.[cm]?js)?$/iu)?.[1]
+  if (root === undefined) return undefined
+  return findWorkBuddyWindowsExecutable(root) ?? win32.join(root, 'WorkBuddy.exe')
 }
 
 function workBuddySidecarEnvironment(
@@ -1275,18 +1302,27 @@ function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readon
     return roots.map((root) => join(root, 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'))
   }
   if (platform === 'win32') {
-    const local = environment.LOCALAPPDATA ?? join(homedir(), 'AppData/Local')
-    const programFiles = environment.PROGRAMFILES ?? 'C:\\Program Files'
-    const roots = [
+    const userProfile = environmentValue(environment, 'USERPROFILE')?.trim()
+    const local = environmentValue(environment, 'LOCALAPPDATA')?.trim()
+      || (userProfile ? join(userProfile, 'AppData', 'Local') : undefined)
+      || join(homedir(), 'AppData/Local')
+    const programFiles = environmentValue(environment, 'ProgramFiles')?.trim() || 'C:\\Program Files'
+    const programFilesX86 = environmentValue(environment, 'ProgramFiles(x86)')?.trim()
+    const roots = uniquePaths([
       join(local, 'Programs/WorkBuddy AI'),
       join(local, 'Programs/WorkBuddy'),
       join(programFiles, 'WorkBuddy AI'),
       join(programFiles, 'WorkBuddy'),
-    ]
+      ...(programFilesX86 ? [
+        join(programFilesX86, 'WorkBuddy AI'),
+        join(programFilesX86, 'WorkBuddy'),
+      ] : []),
+    ])
+    // 优先使用自带 Electron 运行的无后缀 JS 入口，避免先命中 codebuddy.cmd 调用外部 node 触发 Cannot find module。
     return roots.flatMap((root) => [
       join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
       join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
+      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
     ])
   }
   return []
@@ -1310,7 +1346,7 @@ function resolveAuthenticationHome(
   const adapterRegion = profile.adapterId === CODEBUDDY_PROFILE.adapterId ? detectCodeBuddyRegion(environment) : undefined
   if (adapterRegion === undefined) return profile.isolatedHome
   const baseHome = platform === 'win32'
-    ? environment.USERPROFILE?.trim() || environment.HOME?.trim() || homedir()
+    ? environmentValue(environment, 'USERPROFILE')?.trim() || environment.HOME?.trim() || homedir()
     : environment.HOME?.trim() || homedir()
   const authPath = platform === 'darwin'
     ? join(baseHome, 'Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info')
