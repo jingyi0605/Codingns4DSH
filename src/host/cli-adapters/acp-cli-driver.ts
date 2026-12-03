@@ -224,7 +224,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
   }
 
   async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
-    const result = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync, environment: this.environment, resolveWindowsCommand: this.resolveWindowsCommand })
+    const result = await detectBinary({ adapterId: this.descriptor.id, binaries: this.binaries, spawnSync: this.runSpawnSync, environment: this.environment, resolveWindowsCommand: this.resolveWindowsCommand })
     if (result.installed) this.cachedBinary = result.command
     return result
   }

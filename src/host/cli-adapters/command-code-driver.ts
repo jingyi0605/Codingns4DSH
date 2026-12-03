@@ -522,7 +522,7 @@ export class CommandCodeDriver implements CodingNsCliDriver {
   }
 
   async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
-    const result = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync, parseVersion: (output) => output.match(/\d+\.\d+\.\d+/u)?.[0] ?? null })
+    const result = await detectBinary({ adapterId: this.descriptor.id, binaries: this.binaries, spawnSync: this.runSpawnSync, parseVersion: (output) => output.match(/\d+\.\d+\.\d+/u)?.[0] ?? null })
     this.cachedBinary = result.command
     this.cachedEnvironment = result.command === null ? undefined : commandEnvironment(result.command)
     return result

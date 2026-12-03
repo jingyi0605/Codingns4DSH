@@ -20,6 +20,7 @@ import type {
 import { invalidateCommandEnvironment, withCommandSignal } from './process-utils.js'
 import { isRecord } from './rpc-driver-utils.js'
 import { failedDetection } from './binary-detection.js'
+import { uninstalledOverrideHint } from './install-location-override.js'
 import { CodingNsRpcError } from '../rpc-table.js'
 import { debugInfo } from '../../shared/debug.js'
 import type {
@@ -1389,12 +1390,14 @@ export class CodingNsCliAdapterRegistry {
       try {
         const detected = await withCommandSignal(this.lifetime.signal, () => this.originalDetections.get(adapterId)!.call(driver))
         const getDiagnostic = driver.getDiscoveryDiagnostic
-        const diagnostic = getDiagnostic === undefined ? undefined : getDiagnostic.call(driver)
+        const diagnostic = (getDiagnostic === undefined ? undefined : getDiagnostic.call(driver)) ?? detected.diagnostic
         detection = diagnostic === undefined ? detected : { ...detected, diagnostic }
         const failure = detected.detectionFailure ?? driver.getDiscoveryFailure?.()
         if (!detected.installed && failure !== undefined) {
           failed = true
           detection = detectionError(failure, previous?.value, diagnostic)
+        } else if (!detected.installed && diagnostic === undefined) {
+          detection = { ...detection, diagnostic: uninstalledOverrideHint(driver.descriptor.name, adapterId) }
         }
       } catch {
         failed = true

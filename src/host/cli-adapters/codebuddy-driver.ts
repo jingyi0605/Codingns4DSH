@@ -30,6 +30,7 @@ import { reasoningText } from './reasoning-content.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
 import { commandEnvironment, resolveCommandPath, WINDOWS } from './process-utils.js'
 import { environmentValue } from './windows-command-environment.js'
+import { missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries, uninstalledOverrideHint } from './install-location-override.js'
 import { isProviderDefaultModel } from './model-catalog.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest, type AcpElicitationRequest } from './acp-elicitation.js'
 import { WORKBUDDY_CREDENTIAL_PRELOAD } from './workbuddy-credential-bootstrap.js'
@@ -301,6 +302,13 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       return { installed: false, version: null, command: null }
     }
 
+    const override = readAdapterInstallLocationOverride(this.profile.adapterId, this.environment)
+    if (override !== null) {
+      const overridden = await this.detectInstallLocationOverride(override)
+      if (overridden !== null) return overridden
+      return { installed: false, version: null, command: null }
+    }
+
     let firstDiagnostic: string | undefined
     let firstFailure: CodingNsCliDetection['detectionFailure']
     for (const command of this.candidateCommands()) {
@@ -309,7 +317,9 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
       firstFailure ??= this.detectionFailure
     }
-    this.detectionDiagnostic = firstDiagnostic ?? (firstFailure === undefined ? `${this.profile.displayName} CLI 未安装` : failedDetection(firstFailure).diagnostic)
+    this.detectionDiagnostic = firstDiagnostic ?? (firstFailure === undefined
+      ? uninstalledOverrideHint(this.profile.displayName, this.profile.adapterId)
+      : failedDetection(firstFailure).diagnostic)
     this.detectionFailure = firstFailure
     return { installed: false, version: null, command: null }
   }
@@ -686,14 +696,72 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
     return this.binaries
   }
 
-  private async detectCommand(command: string): Promise<{ installed: true; version: string; command: string } | null> {
+  private async detectInstallLocationOverride(
+    override: { readonly envVar: string; readonly path: string },
+  ): Promise<{ installed: true; version: string; command: string } | null> {
+    if (this.profile.bundledInApp) {
+      let stats: ReturnType<typeof statSync>
+      try {
+        stats = statSync(override.path)
+      } catch {
+        this.detectionFailure = 'launch'
+        this.detectionDiagnostic = missingOverrideDiagnostic(override.envVar, false)
+        return null
+      }
+      let candidates: readonly string[]
+      let runtimeOverride: string | undefined
+      if (stats.isDirectory()) {
+        candidates = workBuddyBundledCommandsInRoot(override.path, this.platform)
+      } else if (stats.isFile() && this.platform === 'win32' && WORKBUDDY_WINDOWS_EXECUTABLES.includes(basename(override.path).toLowerCase() as typeof WORKBUDDY_WINDOWS_EXECUTABLES[number])) {
+        candidates = workBuddyBundledCommandsInRoot(dirname(override.path), this.platform)
+        runtimeOverride = override.path
+      } else if (stats.isFile()) {
+        candidates = [override.path]
+      } else {
+        this.detectionFailure = 'launch'
+        this.detectionDiagnostic = missingOverrideDiagnostic(override.envVar, false)
+        return null
+      }
+      let firstDiagnostic: string | undefined
+      let firstFailure: CodingNsCliDetection['detectionFailure']
+      for (const command of candidates) {
+        const result = await this.detectCommand(command, runtimeOverride)
+        if (result !== null) return result
+        if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
+        firstFailure ??= this.detectionFailure
+      }
+      this.detectionFailure = firstFailure ?? 'launch'
+      this.detectionDiagnostic = firstDiagnostic ?? missingOverrideDiagnostic(override.envVar, stats.isDirectory() || runtimeOverride !== undefined)
+      return null
+    }
+
+    const resolved = resolveOverrideBinaries(override, this.binaries, this.platform)
+    if (resolved.kind === 'missing') {
+      this.detectionFailure = 'launch'
+      this.detectionDiagnostic = resolved.diagnostic
+      return null
+    }
+    let firstDiagnostic: string | undefined
+    let firstFailure: CodingNsCliDetection['detectionFailure']
+    for (const command of resolved.binaries) {
+      const result = await this.detectCommand(command)
+      if (result !== null) return result
+      if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
+      firstFailure ??= this.detectionFailure
+    }
+    this.detectionFailure = firstFailure ?? 'launch'
+    this.detectionDiagnostic = firstDiagnostic ?? missingOverrideDiagnostic(override.envVar, false)
+    return null
+  }
+
+  private async detectCommand(command: string, electronOverride?: string): Promise<{ installed: true; version: string; command: string } | null> {
     try {
       const windowsWorkBuddy = this.platform === 'win32' && this.profile.bundledInApp
       // Windows 安装包中的无后缀入口是 Node 脚本；缺失入口不能交给
       // cmd（或 Electron）后误报为启动失败。
       if (windowsWorkBuddy && !statSync(command).isFile()) return null
       const runtime = windowsWorkBuddy
-        ? workBuddyWindowsRuntime(command, this.workbuddyElectronPath, this.environment)
+        ? workBuddyWindowsRuntime(command, electronOverride ?? this.workbuddyElectronPath, this.environment)
         : undefined
       const args = runtime === undefined ? [] : [command]
       const options: SpawnSyncOptions = {
@@ -1298,6 +1366,20 @@ function resolveConfigRoot(
   return candidate
 }
 
+function workBuddyBundledCommandsInRoot(root: string, platform: NodeJS.Platform): readonly string[] {
+  if (platform === 'darwin') {
+    return [join(root, 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy')]
+  }
+  if (platform === 'win32') {
+    return [
+      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
+      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
+      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
+    ]
+  }
+  return []
+}
+
 function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readonly<Record<string, string | undefined>>): readonly string[] {
   if (platform === 'darwin') {
     const roots = [
@@ -1306,7 +1388,7 @@ function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readon
       join(homedir(), 'Applications/WorkBuddy AI.app'),
       join(homedir(), 'Applications/WorkBuddy.app'),
     ]
-    return roots.map((root) => join(root, 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'))
+    return roots.flatMap((root) => workBuddyBundledCommandsInRoot(root, platform))
   }
   if (platform === 'win32') {
     const userProfile = environmentValue(environment, 'USERPROFILE')?.trim()
@@ -1325,11 +1407,7 @@ function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readon
         join(programFilesX86, 'WorkBuddy'),
       ] : []),
     ])
-    return roots.flatMap((root) => [
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
-    ])
+    return roots.flatMap((root) => workBuddyBundledCommandsInRoot(root, platform))
   }
   return []
 }

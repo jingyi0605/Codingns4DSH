@@ -1,7 +1,16 @@
 import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { WINDOWS } from './process-utils.js'
+import { environmentValue } from './windows-command-environment.js'
+import { readAdapterInstallLocationOverride } from './install-location-override.js'
+
+export interface ResolveZCodeDesktopRuntimeOptions {
+  readonly installPath?: string
+  readonly environment?: Readonly<Record<string, string | undefined>>
+  readonly platform?: NodeJS.Platform
+  readonly home?: string
+}
 
 /**
  * 桌面端 Agent 应用自带的 CLI 运行时。
@@ -70,35 +79,71 @@ export function readZcodePackagedVersion(resources: string): string | null {
   } catch { return null } finally { if (file !== undefined) closeSync(file) }
 }
 
-function candidateRoots(appDirName: string): string[] {
+function candidateRoots(
+  appDirName: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string[] {
   const roots = new Set<string>()
-  const env = process.env
-  for (const base of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs') : undefined]) {
+  const isWindows = platform === 'win32'
+  const programFiles = environmentValue(environment, 'ProgramFiles')
+  const programFilesX86 = environmentValue(environment, 'ProgramFiles(x86)')
+  const localAppData = environmentValue(environment, 'LOCALAPPDATA')
+  for (const base of [programFiles, programFilesX86, localAppData ? join(localAppData, 'Programs') : undefined]) {
     if (base !== undefined && base !== '') {
       roots.add(join(base, appDirName))
       roots.add(join(base, 'Zcode'))
       roots.add(join(base, 'ZCode'))
     }
   }
-  if (WINDOWS) {
-    // 桌面应用常被装到非系统盘（例如 D:\Program Files\Zcode），逐个盘符探测成本很低。
+  if (isWindows) {
+    // 桌面应用常被装到非系统盘（例如 D:\Program Files\ZCode 或 D:\ZCode），逐个盘符探测成本很低。
     for (let code = 65; code <= 90; code += 1) {
       const drive = String.fromCharCode(code)
       if (!existsSync(drive + ':\\')) continue
-      roots.add(join(drive + ':\\', 'Program Files', appDirName))
-      roots.add(join(drive + ':\\', 'Program Files (x86)', appDirName))
-      roots.add(join(drive + ':\\', appDirName))
+      for (const name of ['ZCode', 'Zcode', appDirName]) {
+        roots.add(join(drive + ':\\', 'Program Files', name))
+        roots.add(join(drive + ':\\', 'Program Files (x86)', name))
+        roots.add(join(drive + ':\\', name))
+      }
       roots.add(join(drive + ':\\', 'APP', 'ZCode'))
+      roots.add(join(drive + ':\\', 'APP', 'Zcode'))
     }
   }
-  if (!WINDOWS) {
+  if (!isWindows) {
     // macOS 应用通常位于系统 Applications 或用户 Applications 目录，且
     // 应用包名称在不同发行版中可能写成 ZCode/Zcode。
-    for (const base of ['/Applications', join(homedir(), 'Applications')]) {
+    for (const base of ['/Applications', join(home, 'Applications')]) {
       for (const name of [appDirName, 'ZCode.app', 'Zcode.app']) roots.add(join(base, name))
     }
   }
   return [...roots]
+}
+
+function resolveZCodeEntryFromOverride(overridePath: string): { readonly installRoot: string; readonly entry: string } | null {
+  let stats: ReturnType<typeof statSync>
+  try {
+    stats = statSync(overridePath)
+  } catch {
+    return null
+  }
+  if (stats.isFile()) {
+    if (/[\\/]resources[\\/]glm[\\/]zcode\.cjs$/iu.test(overridePath)) {
+      return { installRoot: join(overridePath, '..', '..', '..'), entry: overridePath }
+    }
+    if (/\.(?:cjs|mjs|js)$/iu.test(overridePath)) {
+      return { installRoot: dirname(overridePath), entry: overridePath }
+    }
+    const root = dirname(overridePath)
+    const entry = firstExisting([join(root, ...ZCODE_ENTRY_SEGMENTS), join(root, 'Contents', ...ZCODE_ENTRY_SEGMENTS)])
+    return entry === null ? null : { installRoot: root, entry }
+  }
+  if (stats.isDirectory()) {
+    const entry = firstExisting([join(overridePath, ...ZCODE_ENTRY_SEGMENTS), join(overridePath, 'Contents', ...ZCODE_ENTRY_SEGMENTS)])
+    return entry === null ? null : { installRoot: overridePath, entry }
+  }
+  return null
 }
 
 function firstExisting(paths: readonly string[]): string | null {
@@ -148,14 +193,26 @@ function safeMtime(path: string): number {
  * provider 配置必须同时提供两份路径（CLI 才跳过内置发现逻辑）：
  * 桌面应用刷新出的活动配置与用户的个人配置规则。任一缺失时退回应用自带配置。
  */
-export function resolveZCodeDesktopRuntime(): CodingNsDesktopAppRuntime | null {
-  const root = firstExisting(candidateRoots('Zcode.app'))
-  if (root === null) return null
-  const directEntry = join(root, ...ZCODE_ENTRY_SEGMENTS)
-  const bundleEntry = join(root, 'Contents', ...ZCODE_ENTRY_SEGMENTS)
-  const entry = firstExisting([directEntry, bundleEntry])
-  if (entry === null) return null
-  const home = homedir()
+export function resolveZCodeDesktopRuntime(options: ResolveZCodeDesktopRuntimeOptions = {}): CodingNsDesktopAppRuntime | null {
+  const environment = options.environment ?? process.env
+  const platform = options.platform ?? (WINDOWS ? 'win32' : process.platform)
+  const home = options.home ?? homedir()
+  const explicitOverride = options.installPath?.trim() || readAdapterInstallLocationOverride('zcode', environment)?.path
+  let root: string | null
+  let entry: string | null
+  if (explicitOverride !== undefined && explicitOverride !== '') {
+    const resolved = resolveZCodeEntryFromOverride(explicitOverride)
+    if (resolved === null) return null
+    root = resolved.installRoot
+    entry = resolved.entry
+  } else {
+    root = firstExisting(candidateRoots('Zcode.app', environment, platform, home))
+    if (root === null) return null
+    const directEntry = join(root, ...ZCODE_ENTRY_SEGMENTS)
+    const bundleEntry = join(root, 'Contents', ...ZCODE_ENTRY_SEGMENTS)
+    entry = firstExisting([directEntry, bundleEntry])
+    if (entry === null) return null
+  }
   const runtime = resolveProviderRuntime(home)
   const personal = join(home, '.zcode', 'v2', 'provider_config.json')
   const resourceRoot = entry.endsWith(join(...ZCODE_ENTRY_SEGMENTS))

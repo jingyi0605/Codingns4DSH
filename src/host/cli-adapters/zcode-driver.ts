@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -19,6 +19,7 @@ import { JsonRpcProcess, JsonRpcRequestError, type JsonRpcMessage } from './json
 import { detectBinary, emptyCatalog } from './rpc-driver-utils.js'
 import { ZCODE_CATALOG } from './model-catalog.js'
 import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
+import { adapterInstallPathEnvVar, missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries, uninstalledOverrideHint } from './install-location-override.js'
 import { promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
 import { readZcodeInteraction, zcodePermissionMode, type ZcodeInteraction } from './zcode-interactions.js'
 import { ZcodeTurnTelemetry } from './zcode-telemetry.js'
@@ -35,6 +36,9 @@ export interface ZcodeCliDriverOptions {
   readonly homeDirectory?: string
   readonly desktopRuntime?: CodingNsDesktopAppRuntime | null
   readonly binaries?: readonly string[]
+  readonly environment?: Readonly<Record<string, string | undefined>>
+  readonly installPath?: string
+  readonly platform?: NodeJS.Platform
   readonly spawnSync?: typeof spawnSync
   readonly spawn?: typeof spawn
 }
@@ -155,6 +159,9 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
    */
   readonly supportsStreamStepSplitting = true
   private readonly binaries: readonly string[]
+  private readonly environment: Readonly<Record<string, string | undefined>> | undefined
+  private readonly installPath: string | undefined
+  private readonly platform: NodeJS.Platform | undefined
   private readonly runSpawnSync: typeof spawnSync
   private readonly runSpawn: typeof spawn
   private cachedRuntime: CodingNsDesktopAppRuntime | null | undefined
@@ -175,22 +182,77 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     this.homeDirectory = options.homeDirectory ?? homedir()
     this.cachedRuntime = options.desktopRuntime
     this.binaries = options.binaries ?? ['zcode', 'zcode.cmd']
+    this.environment = options.environment
+    this.installPath = options.installPath?.trim() || undefined
+    this.platform = options.platform
     this.runSpawnSync = options.spawnSync ?? spawnSync
     this.runSpawn = options.spawn ?? spawn
   }
 
-  async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
+  async detect(): Promise<import('../../shared/contracts/cli-adapter.js').CodingNsCliDetection> {
+    const env = this.environment ?? process.env
+    const override = this.installPath !== undefined
+      ? { envVar: adapterInstallPathEnvVar(this.descriptor.id), path: this.installPath }
+      : readAdapterInstallLocationOverride(this.descriptor.id, env)
+    if (override !== null) {
+      const previous = this.cachedRuntime
+      const runtime = resolveZCodeDesktopRuntime({
+        installPath: override.path,
+        environment: env,
+        ...(this.platform === undefined ? {} : { platform: this.platform }),
+        home: this.homeDirectory,
+      })
+      if (runtime !== null) {
+        if (previous && (previous.entry !== runtime.entry || previous.appVersion !== runtime.appVersion)) this.dispose()
+        this.cachedRuntime = runtime
+        this.cachedBinary = null
+        return { installed: true, version: runtime.appVersion, command: runtime.entry }
+      }
+      const resolvedBinaries = resolveOverrideBinaries(override, this.binaries, this.platform ?? process.platform)
+      if (resolvedBinaries.kind === 'candidates') {
+        const binary = await detectBinary({ binaries: resolvedBinaries.binaries, spawnSync: this.runSpawnSync })
+        if (binary.installed) {
+          this.cachedBinary = binary.command
+          this.cachedRuntime = null
+          return binary
+        }
+        this.cachedBinary = null
+        this.cachedRuntime = null
+        return binary.detectionFailure !== undefined
+          ? binary
+          : { installed: false, version: null, command: null, detectionFailure: 'launch', diagnostic: missingOverrideDiagnostic(override.envVar, false) }
+      }
+      this.cachedBinary = null
+      this.cachedRuntime = null
+      let isDirectory = false
+      try { isDirectory = statSync(override.path).isDirectory() } catch { isDirectory = false }
+      return {
+        installed: false,
+        version: null,
+        command: null,
+        detectionFailure: 'launch',
+        diagnostic: missingOverrideDiagnostic(override.envVar, isDirectory),
+      }
+    }
+
     const binary = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync })
     if (binary.installed) {
       this.cachedBinary = binary.command
       return binary
     }
     const previous = this.cachedRuntime
-    const runtime = resolveZCodeDesktopRuntime()
+    const runtime = resolveZCodeDesktopRuntime({
+      environment: env,
+      ...(this.platform === undefined ? {} : { platform: this.platform }),
+      home: this.homeDirectory,
+    })
     if (previous && (previous.entry !== runtime?.entry || previous.appVersion !== runtime.appVersion)) this.dispose()
     this.cachedRuntime = runtime
     this.cachedBinary = null
     if (runtime !== null) return { installed: true, version: runtime.appVersion, command: runtime.entry }
+    if (binary.detectionFailure === undefined) {
+      return { ...binary, diagnostic: uninstalledOverrideHint(this.descriptor.name, this.descriptor.id) }
+    }
     return binary
   }
 
