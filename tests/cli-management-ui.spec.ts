@@ -4,6 +4,7 @@ import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { isValidElement, type ReactElement } from 'react'
 import { CliManagementDialog, ManagementStatus, cliManagementAction, type CliManagementDialogProps } from '../src/client/cli-management-dialog.js'
 import { CliManagementTerminal } from '../src/client/cli-management-terminal.js'
+import { ZcodeInstallDirectorySetting } from '../src/client/features/cli-adapters.js'
 import { createCliSettingsRpc } from '../src/client/cli-settings-rpc.js'
 import { callCliRpc } from '../src/client/cli-catalog.js'
 import { resolveCodingNsTranslator } from '../src/client/locale.js'
@@ -42,6 +43,35 @@ test('local management requests carry explicit Host scope; remote requests never
   assert.deepEqual(calls, [{ catalogHostId: 'local' }])
   await assert.rejects(callCliRpc(createCliSettingsRpc(rpc, 'peer-a'), 'management/start', { adapterId: 'codex' }), /只支持查看和刷新/u)
   assert.equal(calls.length, 1)
+})
+
+test('ZCode installation setting submits the Host folder and can return to automatic detection', async context => {
+  const directory = 'D:\\Dev Tools\\ZCode'
+  const saved: string[] = []
+  const rpc: CodingNsRpcClient = { call: async (_channel, endpoint, payload) => {
+    if (endpoint.endsWith('/get')) return { ok: true, value: '' }
+    const value = (payload as { directory: string }).directory
+    saved.push(value)
+    return { ok: true, value: { directory: value, catalog: [] } }
+  } }
+  let refreshes = 0
+  const view = createHookRenderer(ZcodeInstallDirectorySetting, {
+    rpc: createCliSettingsRpc(rpc, null), t, onSaved() { refreshes++ },
+  })
+  context.after(() => view.dispose())
+  view.render()
+  await setImmediate()
+  const field = elements(view.render()).find(element => element.type === 'input')!
+  field.props.onChange({ currentTarget: { value: directory } })
+  view.render().props.onSubmit({ preventDefault() {} })
+  await setImmediate()
+  const output = view.render()
+  assert.equal(elements(output).find(element => element.type === 'input')?.props.value, directory)
+  button(output, t('cli.zcodeInstallDirectory.automatic'))!.props.onClick()
+  await setImmediate()
+  assert.equal(elements(view.render()).find(element => element.type === 'input')?.props.value, '')
+  assert.deepEqual(saved, [directory, ''])
+  assert.equal(refreshes, 2)
 })
 
 test('dialog previews before starting and reports verified completion with automatic catalog refresh', async context => {
