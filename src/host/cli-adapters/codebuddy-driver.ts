@@ -676,8 +676,8 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
     if (this.commandPath !== undefined) return this.commandPath
     const value = this.profile.commandEnvOverride === ''
       ? undefined
-      : this.environment[this.profile.commandEnvOverride]
-        ?? (this.profile.adapterId === CODEBUDDY_PROFILE.adapterId ? this.environment.CODEBUDDY_CN_CLI_PATH : undefined)
+      : environmentValue(this.environment, this.profile.commandEnvOverride)
+        ?? (this.profile.adapterId === CODEBUDDY_PROFILE.adapterId ? environmentValue(this.environment, 'CODEBUDDY_CN_CLI_PATH') : undefined)
     return value?.trim() || undefined
   }
 
@@ -712,7 +712,10 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
           this.detectionFailure = help.status === 0 ? 'protocol' : probeFailure(help, true) ?? 'launch'
           this.detectionDiagnostic = help.status === 0
             ? `${this.profile.displayName} CLI 不支持 ACP 协议`
-            : summarizeCliFailure(this.profile.displayName, helpOutput)
+            : summarizeCliFailure(this.profile.displayName, helpOutput, this.profile.bundledInApp)
+          if (this.profile.bundledInApp && help.status !== 0 && this.detectionDiagnostic !== undefined) {
+            console.warn(`[codingns] ${this.profile.displayName} 探测降级（--help 退出码 ${help.status ?? 'null'}）：${this.detectionDiagnostic}`)
+          }
           return null
         }
         this.cachedCommand = command
@@ -721,10 +724,16 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
         this.detectionFailure = undefined
         return { installed: true, version, command }
       }
-      const failure = summarizeCliFailure(this.profile.displayName, output)
-      if (failure !== undefined) this.detectionDiagnostic = failure
       const absolute = isPlatformAbsolutePath(command, this.platform)
-      this.detectionFailure = probeFailure(result, absolute) ?? (runtime === undefined ? undefined : 'launch')
+      const detectionFailure = probeFailure(result, absolute) ?? (runtime === undefined ? undefined : 'launch')
+      this.detectionFailure = detectionFailure
+      const failure = this.profile.bundledInApp
+        ? (detectionFailure === undefined ? undefined : summarizeCliFailure(this.profile.displayName, output, true))
+        : summarizeCliFailure(this.profile.displayName, output, false)
+      if (failure !== undefined) this.detectionDiagnostic = failure
+      if (this.profile.bundledInApp && detectionFailure !== undefined && this.detectionDiagnostic !== undefined) {
+        console.warn(`[codingns] ${this.profile.displayName} 探测降级（--version 退出码 ${result.status ?? 'null'}）：${this.detectionDiagnostic}`)
+      }
       // CodeBuddy 的 PATH shim 可能在 GUI 环境中不在当前 PATH，失败后只对非内置产品做一次登录 Shell 查找。
       if (!this.profile.bundledInApp && !absolute) {
         const resolved = await resolveCommandPath(command, this.runSpawnSync)
@@ -1230,7 +1239,7 @@ function workBuddyWindowsRuntime(
   if (/\.(?:exe|com|cmd|bat)$/iu.test(cliPath)) return undefined
   const explicit = electronOverride || environmentValue(environment, 'WORKBUDDY_ELECTRON_PATH')?.trim()
   if (explicit) return explicit
-  const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy(?:\.[cm]?js)?$/iu)?.[1]
+  const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy$/iu)?.[1]
   if (root === undefined) return undefined
   return findWorkBuddyWindowsExecutable(root) ?? win32.join(root, 'WorkBuddy.exe')
 }
@@ -1318,11 +1327,10 @@ function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readon
         join(programFilesX86, 'WorkBuddy'),
       ] : []),
     ])
-    // 优先使用自带 Electron 运行的无后缀 JS 入口，避免先命中 codebuddy.cmd 调用外部 node 触发 Cannot find module。
     return roots.flatMap((root) => [
       join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
       join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
+      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
     ])
   }
   return []
@@ -1417,7 +1425,13 @@ function readCodeBuddyAuthDomain(home: string, environment: Readonly<Record<stri
   }
 }
 
-function summarizeCliFailure(displayName: string, output: string): string | undefined {
+function summarizeCliFailure(displayName: string, output: string, bundledInApp = false): string | undefined {
+  if (bundledInApp) {
+    if (/Cannot find module/u.test(output)) {
+      return `检测到 ${displayName}，但内置 CLI 不可执行（缺少模块，可能为桌面端 CLI 打包不完整）。请重新安装 ${displayName}，或显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 后重新检测。`
+    }
+    return `检测到 ${displayName}，但内置 CLI 不可执行。请重新安装 ${displayName}，或显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 后重新检测。`
+  }
   if (/Cannot find module ['"]esbuild['"]/u.test(output)) {
     return `${displayName} CLI 启动失败：缺少依赖 esbuild，请重新安装 CLI`
   }

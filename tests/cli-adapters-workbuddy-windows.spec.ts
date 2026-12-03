@@ -198,33 +198,71 @@ test('WorkBuddy Windows 在 ProgramFiles\\WorkBuddy\\Workbuddy.exe（无 WorkBud
   assert.equal(calls[0]?.runAsNode, '1')
 })
 
-test('WorkBuddy Windows 同时存在 codebuddy 与 codebuddy.cmd 时优先使用内置 Electron 脚本，避免外部 cmd 报缺依赖', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'wb-order-test-'))
+test('WorkBuddy Windows 内置 CLI 打包不完整（--version 成功但 --help 缺模块退出 1）时判不可用并给出降级提示，不猜测也不冒充', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-broken-pack-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const programFiles = join(root, 'Program Files')
   const app = join(programFiles, 'WorkBuddy')
   const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
-  const cmdEntry = `${entry}.cmd`
+  const liteBundle = join(app, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
   mkdirSync(dirname(entry), { recursive: true })
+  mkdirSync(dirname(liteBundle), { recursive: true })
   writeFileSync(entry, '#!/usr/bin/env node\n')
-  writeFileSync(cmdEntry, '@echo off\r\n')
+  writeFileSync(liteBundle, '// lite bundle present but must not be guessed automatically\n')
   writeFileSync(join(app, 'Workbuddy.exe'), '')
-  const invoked: string[] = []
+  const warnings: string[] = []
+  t.mock.method(console, 'warn', (message?: unknown) => { warnings.push(String(message ?? '')) })
+  const invoked: string[][] = []
   const driver = new WorkBuddyCliDriver({
     platform: 'win32',
     environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
-    spawnSync: ((command: string) => {
-      invoked.push(command)
-      if (command.endsWith('.cmd')) {
-        return { status: 1, stdout: '', stderr: "Error: Cannot find module './dist/cli.js'" }
-      }
+    spawnSync: ((command: string, args: string[]) => {
+      invoked.push([command, ...args])
+      if (args.includes('--version')) return { status: 0, stdout: '2.176.0\n', stderr: '' }
+      return { status: 1, stdout: '', stderr: "Error: Cannot find module '../dist/codebuddy'" }
+    }) as never,
+  })
+  t.after(() => driver.dispose())
+  const result = await driver.detect()
+  assert.deepEqual(result, { installed: false, version: null, command: null })
+  assert.equal(driver.getDiscoveryFailure(), 'launch')
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /检测到 WorkBuddy，但内置 CLI 不可执行/u)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /WORKBUDDY_CLI_PATH/u)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /WORKBUDDY_ELECTRON_PATH/u)
+  assert.ok(warnings.some((line) => line.includes('WorkBuddy') && line.includes('--help 退出码 1') && line.includes('WORKBUDDY_CLI_PATH')))
+  // 不得自动猜测 dist/codebuddy-lite-wb.mjs，也不得回退到 PATH 上的独立 codebuddy。
+  assert.equal(invoked.some((call) => call.some((part) => part.includes('codebuddy-lite-wb.mjs'))), false)
+  assert.equal(invoked.some((call) => call[0] === 'codebuddy' || /where\.exe$/iu.test(call[0] ?? '')), false)
+})
+
+test('WorkBuddy Windows 显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 时按显式路径探测', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-explicit-override-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const app = join(root, 'Program Files', 'WorkBuddy')
+  const liteBundle = join(app, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+  const electronExe = join(app, 'Workbuddy.exe')
+  mkdirSync(dirname(liteBundle), { recursive: true })
+  writeFileSync(liteBundle, '// explicit diagnostic entry\n')
+  writeFileSync(electronExe, '')
+  const calls: Array<{ command: string; args: string[]; shell: unknown; runAsNode: unknown }> = []
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: {
+      workbuddy_cli_path: liteBundle,
+      workbuddy_electron_path: electronExe,
+    },
+    spawnSync: ((command: string, args: string[], options: SpawnSyncOptions) => {
+      calls.push({ command, args, shell: options.shell, runAsNode: options.env?.ELECTRON_RUN_AS_NODE })
       return detected()
     }) as never,
   })
   t.after(() => driver.dispose())
-  assert.deepEqual(await driver.detect(), { installed: true, version: '2.156.0', command: entry })
-  assert.equal(invoked.some((cmd) => cmd.endsWith('.cmd')), false)
-  assert.equal(driver.getDiscoveryFailure(), undefined)
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.156.0', command: liteBundle })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0]?.command, electronExe)
+  assert.equal(calls[0]?.args[0], liteBundle)
+  assert.equal(calls[0]?.shell, false)
+  assert.equal(calls[0]?.runAsNode, '1')
 })
 
 test('WorkBuddy Windows 兼容 ProgramFiles(x86) 与 WorkBuddyAI.exe 可执行名', async (t) => {
