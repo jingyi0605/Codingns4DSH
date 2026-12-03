@@ -4,14 +4,7 @@ import { constants } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { dirname, join, resolve, win32 } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import {
-  environmentValue,
-  parseWindowsEnvironmentSnapshot,
-  parseWindowsRegQueryOutput,
-  windowsCommandEnvironment,
-  windowsFallbackCommandDirectories,
-  type WindowsEnvironmentSnapshot,
-} from './windows-command-environment.js'
+import { environmentValue, parseWindowsEnvironmentSnapshot, windowsCommandEnvironment, type WindowsEnvironmentSnapshot } from './windows-command-environment.js'
 
 /**
  * CodingNS 启动的 CLI 都把 stdout/stderr 接到管道；stdin 是否接管取决于
@@ -29,9 +22,6 @@ interface KillableChild {
 export const WINDOWS = process.platform === 'win32'
 export function isWindowsBatchCommand(command: string): boolean {
   return WINDOWS && /\.(?:cmd|bat)$/iu.test(command)
-}
-export function isWindowsNativeExecutable(command: string): boolean {
-  return WINDOWS && isAbsoluteCommand(command) && /\.(?:exe|com)$/iu.test(command)
 }
 let loginShellPath: string | undefined
 let loginShellLookup: Promise<void> | undefined
@@ -113,31 +103,12 @@ export function invalidateCommandEnvironment(): void {
   windowsEnvironment = undefined
 }
 
-const WINDOWS_MACHINE_ENV_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
-const WINDOWS_USER_ENV_KEY = 'HKCU\\Environment'
-const DEFAULT_WINDOWS_PATHEXT = ['.exe', '.com', '.cmd', '.bat'] as const
-const SUPPORTED_WINDOWS_EXTENSIONS = new Set<string>(DEFAULT_WINDOWS_PATHEXT)
-
-/** PowerShell 不可用或超时时，用轻量系统工具 reg.exe 读取未展开的机器与用户环境变量。 */
-export async function readWindowsEnvironmentViaReg(run: typeof spawnSync = spawnSync): Promise<WindowsEnvironmentSnapshot | undefined> {
-  const root = windowsSystemRoot()
-  const reg = win32.join(root, 'System32', 'reg.exe')
-  const [machineResult, userResult] = await Promise.all([
-    runAsyncCommand(run, reg, ['query', WINDOWS_MACHINE_ENV_KEY], { timeout: 3_000 }).catch(() => null),
-    runAsyncCommand(run, reg, ['query', WINDOWS_USER_ENV_KEY], { timeout: 3_000 }).catch(() => null),
-  ])
-  const machine = machineResult?.status === 0 ? parseWindowsRegQueryOutput(machineResult.stdout) : {}
-  const user = userResult?.status === 0 ? parseWindowsRegQueryOutput(userResult.stdout) : {}
-  if (Object.keys(machine).length === 0 && Object.keys(user).length === 0) return undefined
-  return { machine, user }
-}
-
 /** 所有 Windows CLI 共用一次只读快照；手动检测使缓存失效，不写注册表或 process.env。 */
 export async function prepareWindowsCommandEnvironment(run: typeof spawnSync = spawnSync): Promise<void> {
   if (!WINDOWS) return
   const revision = commandEnvironmentRevision
   windowsEnvironmentLookup ??= (async () => {
-    const root = windowsSystemRoot()
+    const root = environmentValue(process.env, 'SystemRoot') ?? 'C:\\Windows'
     const powershell = win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     // 读取原始 REG_EXPAND_SZ，不能让 PowerShell 先用继承来的旧环境展开 %变量%。
     const script = [
@@ -147,17 +118,9 @@ export async function prepareWindowsCommandEnvironment(run: typeof spawnSync = s
     ].join('; ')
     try {
       // 使用绝对系统路径和固定脚本，即使当前 PATH 不完整也能读取；不加载用户 Profile。
-      // PowerShell 冷启动可能超过 3 秒，放宽至 8 秒并在失败/超时时回退 reg.exe。
-      const result = await runAsyncCommand(run, powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { timeout: 8_000 })
-      let snapshot = result.status === 0 ? parseWindowsEnvironmentSnapshot(result.stdout) : undefined
-      if (snapshot === undefined && run === spawnSync) snapshot = await readWindowsEnvironmentViaReg(run)
-      if (revision === commandEnvironmentRevision && snapshot !== undefined) windowsEnvironment = snapshot
-    } catch {
-      if (run === spawnSync) {
-        const snapshot = await readWindowsEnvironmentViaReg(run).catch(() => undefined)
-        if (revision === commandEnvironmentRevision && snapshot !== undefined) windowsEnvironment = snapshot
-      }
-    }
+      const result = await runAsyncCommand(run, powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { timeout: 3_000 })
+      if (revision === commandEnvironmentRevision && result.status === 0) windowsEnvironment = parseWindowsEnvironmentSnapshot(result.stdout)
+    } catch { /* 系统禁止 PowerShell 时继续使用启动方环境。 */ }
   })()
   await windowsEnvironmentLookup
   if (revision !== commandEnvironmentRevision) await prepareWindowsCommandEnvironment(run)
@@ -173,29 +136,11 @@ export function windowsShellInvocation(
   command: string,
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
-  comSpec = resolveWindowsComSpec(),
+  comSpec = process.env.ComSpec ?? 'cmd.exe',
 ): { readonly command: string; readonly args: readonly string[] } {
   if (platform !== 'win32') return { command, args }
   const commandLine = [command, ...args].map(quoteCmdArgument).join(' ')
-  return { command: comSpec.trim() || resolveWindowsComSpec(), args: ['/d', '/s', '/c', `"${commandLine}"`] }
-}
-
-function windowsSystemRoot(environment: Readonly<Record<string, string | undefined>> = process.env): string {
-  return environmentValue(environment, 'SystemRoot')?.trim()
-    || environmentValue(environment, 'WINDIR')?.trim()
-    || 'C:\\Windows'
-}
-
-function resolveWindowsComSpec(environment: Readonly<Record<string, string | undefined>> = process.env): string {
-  const configured = environmentValue(environment, 'ComSpec')?.trim()
-  if (configured) return configured
-  return win32.join(windowsSystemRoot(environment), 'System32', 'cmd.exe')
-}
-
-function ensureWindowsPathExt(environment: Record<string, string | undefined>): Record<string, string | undefined> {
-  const existing = environmentValue(environment, 'PATHEXT')?.trim()
-  if (existing) return environment
-  return { ...environment, PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+  return { command: comSpec, args: ['/d', '/s', '/c', `"${commandLine}"`] }
 }
 
 /** cmd.exe 的普通 argv 引号；配置值自身保留 TOML 引号，不在注入层提前包裹。 */
@@ -227,74 +172,24 @@ export async function resolveCommandPath(command: string, run: typeof spawnSync 
       if (revision !== commandEnvironmentRevision) return resolveCommandPath(command, run)
       return resolvePosixCommandPath(command, loginShellPath ?? '')
     }
-    const whereEnvironment = WINDOWS ? ensureWindowsPathExt(commandEnvironment(command)) : undefined
     const result = WINDOWS
-      ? await runAsyncCommand(run, win32.join(windowsSystemRoot(), 'System32', 'where.exe'), [command], { timeout: 3_000, env: whereEnvironment })
+      ? await runAsyncCommand(run, win32.join(environmentValue(process.env, 'SystemRoot') ?? 'C:\\Windows', 'System32', 'where.exe'), [command], { timeout: 3_000, env: commandEnvironment(command) })
       : await runAsyncCommand(run, process.env.SHELL || '/bin/sh', ['-ilc', 'command -v "$1"; printf "\\n__CODINGNS_PATH__%s\\n" "$PATH"', 'codingns4dsh-command-lookup', command], { timeout: 3_000 })
-    if (result.status === 0) {
-      const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
-      const pathMarker = output.match(/(?:^|\n)__CODINGNS_PATH__(.*?)(?:\n|$)/u)?.[1]?.trim()
-      if (pathMarker) loginShellPath = pathMarker
-      const lines = output
-        .split(/\r?\n/u)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-      // where 按 PATH 优先级输出；优先可启动的 exe/cmd/bat，跳过 npm 的无后缀 POSIX shim。
-      if (WINDOWS) {
-        const matched = lines.find((line) => isAbsoluteCommand(line) && /\.(?:exe|com|cmd|bat)$/iu.test(line))
-        if (matched !== undefined) return matched
-      } else {
-        for (const line of lines.reverse()) {
-          if (isAbsoluteCommand(line)) return line
-        }
-      }
-    }
-    if (WINDOWS && run === spawnSync) {
-      return await resolveWindowsCommandPath(command, whereEnvironment ?? commandEnvironment(command))
+    if (result.status !== 0) return null
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
+    const pathMarker = output.match(/(?:^|\n)__CODINGNS_PATH__(.*?)(?:\n|$)/u)?.[1]?.trim()
+    if (pathMarker) loginShellPath = pathMarker
+    const lines = output
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    // where 按 PATH 优先级输出；优先可启动的 exe/cmd/bat，跳过 npm 的无后缀 POSIX shim。
+    if (WINDOWS) return lines.find((line) => isAbsoluteCommand(line) && /\.(?:exe|com|cmd|bat)$/iu.test(line)) ?? null
+    for (const line of lines.reverse()) {
+      if (isAbsoluteCommand(line)) return line
     }
   } catch {
-    if (WINDOWS && run === spawnSync) {
-      return await resolveWindowsCommandPath(command, ensureWindowsPathExt(commandEnvironment(command))).catch(() => null)
-    }
     // 登录 Shell 不可用时仍按未安装处理。
-  }
-  return null
-}
-
-/** 按 PATH 与常见 Windows 用户安装目录直接查找可执行入口（不启动 cmd/where 子进程）。 */
-export async function resolveWindowsCommandPath(
-  command: string,
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-  options: { readonly includeFallbackDirectories?: boolean; readonly joinPath?: (directory: string, name: string) => string } = {},
-): Promise<string | null> {
-  const trimmed = command.trim()
-  if (trimmed === '') return null
-  const joinPath = options.joinPath ?? win32.join
-  const hasExplicitExtension = /\.(?:exe|com|cmd|bat)$/iu.test(trimmed)
-  const pathext = (environmentValue(environment, 'PATHEXT') ?? '')
-    .split(';')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => SUPPORTED_WINDOWS_EXTENSIONS.has(entry))
-  const extensions = hasExplicitExtension ? [''] : [...new Set([...pathext, ...DEFAULT_WINDOWS_PATHEXT])]
-  const pathEntries = (environmentValue(environment, 'PATH') ?? '')
-    .split(';')
-    .map((entry) => entry.trim().replace(/^"(.*)"$/u, '$1'))
-    .filter((entry) => entry.length > 0 && entry !== '.')
-  const directories = options.includeFallbackDirectories === false
-    ? pathEntries
-    : [...pathEntries, ...windowsFallbackCommandDirectories(environment, trimmed, joinPath)]
-  const seen = new Set<string>()
-  for (const directory of directories) {
-    const key = win32.normalize(directory).replace(/[\\/]+$/u, '').toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    for (const extension of extensions) {
-      const candidate = joinPath(directory, `${trimmed}${extension}`)
-      try {
-        await access(candidate, constants.F_OK)
-        if ((await stat(candidate)).isFile()) return candidate
-      } catch { /* 继续检查下一个候选路径。 */ }
-    }
   }
   return null
 }

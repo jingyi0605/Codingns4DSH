@@ -28,7 +28,7 @@ import { buildAcpPromptBlocks } from './attachment-utils.js'
 import { acpBridgeMcpServers } from '../cli-bridge/injections.js'
 import { reasoningText } from './reasoning-content.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
-import { commandEnvironment, isWindowsNativeExecutable, prepareWindowsCommandEnvironment, resolveCommandPath, WINDOWS } from './process-utils.js'
+import { commandEnvironment, resolveCommandPath, WINDOWS } from './process-utils.js'
 import { environmentValue } from './windows-command-environment.js'
 import { isProviderDefaultModel } from './model-catalog.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest, type AcpElicitationRequest } from './acp-elicitation.js'
@@ -692,21 +692,19 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       // Windows 安装包中的无后缀入口是 Node 脚本；缺失入口不能交给
       // cmd（或 Electron）后误报为启动失败。
       if (windowsWorkBuddy && !statSync(command).isFile()) return null
-      if (WINDOWS) await prepareWindowsCommandEnvironment(this.runSpawnSync)
       const runtime = windowsWorkBuddy
         ? workBuddyWindowsRuntime(command, this.workbuddyElectronPath, this.environment)
         : undefined
       const args = runtime === undefined ? [] : [command]
-      const executable = runtime ?? command
       const options: SpawnSyncOptions = {
-        encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS && !isWindowsNativeExecutable(executable),
+        encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS,
         env: { ...this.runtimeEnvironment(command), ...(runtime === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }) },
       }
-      const result = await runAsyncCommand(this.runSpawnSync, executable, [...args, '--version'], options) as SpawnSyncReturns<string>
+      const result = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--version'], options) as SpawnSyncReturns<string>
       const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
       const version = output.match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u)?.[0]
       if (result.status === 0 && version !== undefined) {
-        const help = await runAsyncCommand(this.runSpawnSync, executable, [...args, '--help'], options) as SpawnSyncReturns<string>
+        const help = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--help'], options) as SpawnSyncReturns<string>
         const helpOutput = `${help.stdout ?? ''}\n${help.stderr ?? ''}`
         if (!/--acp(?:[\s=]|$)/u.test(helpOutput)) {
           this.detectionFailure = help.status === 0 ? 'protocol' : probeFailure(help, true) ?? 'launch'
