@@ -115,7 +115,7 @@ function fixture(options: { oauth?: boolean; family?: string; discoveredDesktop?
     }) as never,
   } as any)
   // Supply the desktop discovery result without looking at the Windows/macOS test host.
-  if (options.discoveredDesktop) Object.assign(driver, { cachedRuntime: desktopRuntime })
+  if (options.discoveredDesktop) Object.assign(driver, { findRuntime: () => desktopRuntime })
   return { driver, home, root, calls, auth, builtin, ids }
 }
 
