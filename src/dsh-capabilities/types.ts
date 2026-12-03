@@ -14,6 +14,7 @@ export type DshCapabilityId =
   | 'workspace.approval'
   | 'session.external-model-selection'
   | 'session.external-compaction'
+  | 'session.external-compaction-pressure'
   | 'session.prompt-assembly'
   | 'session.working-directory'
   | 'connection.rpc'

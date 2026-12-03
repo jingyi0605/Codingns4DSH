@@ -76,6 +76,7 @@ import { translationFailure } from '../features/session-translation-runtime.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/session-model-selection-adapter.js'
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
+import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/host/external-compaction-pressure-adapter.js'
 import { hostBrowserText, resolveHostPushLocale } from '../browser-text.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
@@ -123,6 +124,7 @@ export function createCliAdaptersFeature(options: {
         { capability: 'agent-team.external-lead', required: false, fallback: 'degrade' },
         { capability: 'session.external-model-selection', required: false, fallback: 'degrade' },
         { capability: 'session.external-compaction', required: false, fallback: 'degrade' },
+        { capability: 'session.external-compaction-pressure', required: false, fallback: 'degrade' },
         { capability: 'session.external-performance', required: false, fallback: 'degrade' },
       ],
     },
@@ -356,8 +358,14 @@ export function createCliAdaptersFeature(options: {
       )
       context.resources.add(installBackgroundTurnDelivery(registry, nativeSessions))
       if (context.services.dshContext !== undefined && context.services.dshVersion !== undefined) {
-        const compaction = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
-          .getProfile(context.services.dshContext).capabilities.get('session.external-compaction')?.value as SessionCompactionAdapter | undefined
+        const capabilities = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
+          .getProfile(context.services.dshContext).capabilities
+        const pressure = capabilities.get('session.external-compaction-pressure')?.value as ExternalCompactionPressureAdapter | undefined
+        if (pressure !== undefined) context.resources.add(pressure.install(provider => {
+          const adapterId = fromCliProviderId(provider)
+          return adapterId !== undefined && registry.isEnabled(adapterId)
+        }))
+        const compaction = capabilities.get('session.external-compaction')?.value as SessionCompactionAdapter | undefined
         if (compaction !== undefined) context.resources.add(compaction.install({
           supports(sessionId) {
             const session = nativeSessions?.get(sessionId)
