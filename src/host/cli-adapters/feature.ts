@@ -17,6 +17,8 @@ import { GrokBuildDriver } from './grok-driver.js'
 import { OpenCodeDriver } from './opencode-driver.js'
 import { MiniMaxCodeDriver } from './mcode-driver.js'
 import { ZcodeAppServerDriver } from './zcode-driver.js'
+import { resolveZCodeDesktopRuntime, validateZcodeInstallDirectory, ZCODE_INSTALL_DIRECTORY_ERROR } from './desktop-app-runtime.js'
+import type { ZcodeInstallDirectoryResult } from '../../shared/contracts/cli-management.js'
 import { CodeBuddyCliDriver, WorkBuddyCliDriver } from './codebuddy-driver.js'
 import { CursorCliDriver } from './cursor-driver.js'
 import { KiroCliDriver } from './kiro-driver.js'
@@ -130,6 +132,8 @@ export function createCliAdaptersFeature(options: {
     },
     async start(context) {
       const lifetime = new AbortController()
+      let zcodeInstallDirectory = context.services.settings?.get().zcodeInstallDirectory?.trim() ?? ''
+      const zcode = new ZcodeAppServerDriver({ installDirectory: () => zcodeInstallDirectory })
       const magpieSessionRouting = createMagpieSessionRouting()
       context.resources.add(() => magpieSessionRouting.dispose())
       const antigravitySubscription = new AntigravitySubscriptionService()
@@ -138,7 +142,10 @@ export function createCliAdaptersFeature(options: {
       const buildSubscriptions = (settings: CodingNsSettings | undefined): ProviderSubscriptionService => {
         const timeoutMs = normalizeSubscriptionUsageSettings(settings?.subscriptionUsage).timeoutSecs * 1000
         antigravitySubscription.setTimeoutMs(timeoutMs)
-        return new ProviderSubscriptionService({ commandCode: new CommandCodeSubscriptionService({ timeoutMs }), timeoutMs, antigravityService: antigravitySubscription })
+        return new ProviderSubscriptionService({
+          commandCode: new CommandCodeSubscriptionService({ timeoutMs }), timeoutMs, antigravityService: antigravitySubscription,
+          zcode: { resolveRuntime: () => resolveZCodeDesktopRuntime(zcodeInstallDirectory) },
+        })
       }
       let subscriptions: Pick<ProviderSubscriptionService, 'read' | 'reset'> = options.subscriptions ?? buildSubscriptions(context.services.settings?.get())
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
@@ -224,7 +231,7 @@ export function createCliAdaptersFeature(options: {
         new OpenCodeDriver(),
         new GrokBuildDriver(),
         new MiniMaxCodeDriver(),
-        new ZcodeAppServerDriver(),
+        zcode,
         new CodeBuddyCliDriver(),
         new WorkBuddyCliDriver(),
         new CursorCliDriver(),
@@ -436,12 +443,34 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(() => interactionTranslation.dispose())
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
       context.resources.add(() => zcodeSubagents.dispose())
+      const setZcodeInstallDirectory = async (payload: unknown, signal?: AbortSignal): Promise<ZcodeInstallDirectoryResult> => {
+        const settings = context.services.settings
+        if (settings === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Host settings are unavailable.')
+        const value = asRecord(payload)?.directory
+        if (typeof value !== 'string') throw new CodingNsRpcError('CODINGNS_CLI_INVALID_INSTALL_DIRECTORY', ZCODE_INSTALL_DIRECTORY_ERROR)
+        const input = value.trim()
+        const release = registry.beginMaintenance('zcode')
+        try {
+          const directory = input === '' ? '' : validateZcodeInstallDirectory(input)
+          if (directory === null) throw new CodingNsRpcError('CODINGNS_CLI_INVALID_INSTALL_DIRECTORY', ZCODE_INSTALL_DIRECTORY_ERROR)
+          if (zcode.hasPendingBackgroundTurns) throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'Wait for ZCode to finish its background turns before changing its installation.')
+          signal?.throwIfAborted()
+          await settings.update({ zcodeInstallDirectory: directory })
+          zcodeInstallDirectory = directory
+          const catalog = await registry.refreshCatalog('zcode', { afterPending: true })
+          return { directory, catalog: updates.catalog(teamCatalog(catalog)) }
+        } finally {
+          release()
+        }
+      }
       context.resources.add(context.services.rpc.register('cli', async (action, payload, rpcContext) => {
         const rpcSignal = asRecord(rpcContext)?.signal
         const signal = isAbortSignal(rpcSignal) ? rpcSignal : undefined
         switch (action) {
           case 'subagent/state': return zcodeSubagents.read(payload)
           case 'subagent/agent': return zcodeSubagents.readAgent(payload)
+          case 'management/zcode-directory/get': return zcodeInstallDirectory
+          case 'management/zcode-directory/set': return setZcodeInstallDirectory(payload, signal)
           case 'management/plan':
           case 'management/start':
           case 'management/status':

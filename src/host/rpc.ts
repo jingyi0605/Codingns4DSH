@@ -67,6 +67,10 @@ export function createCodingNsRpcHandler(
       && !isCodingNsOwnerPeer(options.connection, peer)) {
       return failure('CODINGNS_RPC_FORBIDDEN', 'Magpie 安装探测只允许 Host 所有者调用')
     }
+    if (endpoint.startsWith('cli/management/zcode-directory/')
+      && (options.connection === undefined || !isCodingNsOwnerPeer(options.connection, peer))) {
+      return failure('CODINGNS_RPC_FORBIDDEN', 'Only the Host owner can manage the ZCode installation folder.')
+    }
     try {
       let target = table.resolve(endpoint)
       // The transport can accept requests before the initial feature reconciliation registers RPCs.
@@ -308,6 +312,7 @@ const CODINGNS_RPC_ENDPOINTS = [
   'cli/translation/pending', 'cli/translation/resolve', 'cli/translation/retry-output',
   'cli/session/antigravity-context',
   'cli/management/plan', 'cli/management/start', 'cli/management/status', 'cli/management/cancel',
+  'cli/management/zcode-directory/get', 'cli/management/zcode-directory/set',
   'magpie/context', 'magpie/usage/dashboard', 'magpie/usage/dashboard/stream', 'magpie/usage/requests', 'magpie/usage/account/update', 'magpie/usage/reset',
   'magpie/management/snapshot', 'magpie/management/provider/update', 'magpie/management/group/update', 'magpie/management/account/update', 'magpie/management/detection',
   'sessionDeletion/prepare', 'sessionDeletion/commit', 'sessionDeletion/status', 'sessionDeletion/cancel', 'sessionDeletion/list',
@@ -363,7 +368,7 @@ function readCodingNsSettings(provider: DshHostSettingsProvider): { value: Codin
   const value = providerValue ?? descriptor.value as CodingNsSettings
   // cliSessions 是 Host-only 索引，包含 providerSessionId/rawStoreRef，不能通过设置 RPC
   // 暴露给浏览器。外部会话列表必须走 cli/session/list，由 Host 按需返回摘要。
-  const { cliSessions: _cliSessions, ...clientValue } = value
+  const { cliSessions: _cliSessions, zcodeInstallDirectory: _zcodeInstallDirectory, ...clientValue } = value
   return { value: clientValue, revision: descriptor.revision }
 }
 

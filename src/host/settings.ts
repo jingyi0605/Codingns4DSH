@@ -32,6 +32,7 @@ export const CodingNsSettingsSchema = z.object({
   controlBaseUrls: z.array(z.string()).default(DEFAULT_CODINGNS_SETTINGS.controlBaseUrls),
   modules: z.dict(z.boolean()).default(DEFAULT_CODINGNS_SETTINGS.modules),
   agentAdapters: z.dict(z.boolean()).default(DEFAULT_CODINGNS_SETTINGS.agentAdapters ?? {}),
+  zcodeInstallDirectory: z.string().default(''),
   agentAdapterPreferences: z.dict(z.object({
     modelId: z.union([z.string(), z.const(undefined)]),
     effortId: z.union([z.string(), z.const(undefined)]),
