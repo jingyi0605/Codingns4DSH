@@ -75,7 +75,7 @@ export abstract class StandardStreamDriver implements CodingNsCliDriver {
   }
 
   async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
-    const result = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync, versionArgs: this.versionArgs, resolveWindowsCommand: this.resolveWindowsCommand, timeout: 5_000, parseVersion: (output) => this.parseVersion(output) })
+    const result = await detectBinary({ adapterId: this.descriptor.id, binaries: this.binaries, spawnSync: this.runSpawnSync, versionArgs: this.versionArgs, resolveWindowsCommand: this.resolveWindowsCommand, timeout: 5_000, parseVersion: (output) => this.parseVersion(output) })
     this.cachedBinary = result.command
     this.cachedEnvironment = result.command === null ? undefined : commandEnvironment(result.command)
     return result

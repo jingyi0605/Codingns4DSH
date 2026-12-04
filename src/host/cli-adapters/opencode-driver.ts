@@ -721,7 +721,7 @@ export class OpenCodeDriver implements CodingNsCliDriver {
 
   private async findBinary(): Promise<{ command: string; version: string | null } | null> {
     if (this.cachedBinary !== null) return this.cachedBinary
-    this.binaryDetection = await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync, allowUnknownVersion: true,
+    this.binaryDetection = await detectBinary({ adapterId: this.descriptor.id, binaries: this.binaries, spawnSync: this.runSpawnSync, allowUnknownVersion: true,
       parseVersion: (output) => output.match(/\d+\.\d+\.\d+/u)?.[0] ?? null })
     this.cachedBinary = this.binaryDetection.installed && this.binaryDetection.command !== null
       ? { command: this.binaryDetection.command, version: this.binaryDetection.version } : null
