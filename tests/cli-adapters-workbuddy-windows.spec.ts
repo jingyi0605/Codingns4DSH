@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { EventEmitter } from 'node:events'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, win32 } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import type { SpawnSyncOptions } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import type { SpawnOptions, SpawnSyncOptions, spawn } from 'node:child_process'
 import { WorkBuddyCliDriver } from '../data/build/dist/host/cli-adapters/codebuddy-driver.js'
 
 function fixture(t: { after(fn: () => void): void }) {
@@ -198,17 +200,14 @@ test('WorkBuddy Windows 在 ProgramFiles\\WorkBuddy\\Workbuddy.exe（无 WorkBud
   assert.equal(calls[0]?.runAsNode, '1')
 })
 
-test('WorkBuddy Windows 内置 CLI 打包不完整（--version 成功但 --help 缺模块退出 1）时判不可用并给出降级提示，不猜测也不冒充', async (t) => {
+test('WorkBuddy Windows 启动器缺少 ../dist/codebuddy 且无可用 lite bundle 时判不可用并给出准确诊断', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'wb-broken-pack-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const programFiles = join(root, 'Program Files')
   const app = join(programFiles, 'WorkBuddy')
   const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
-  const liteBundle = join(app, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
   mkdirSync(dirname(entry), { recursive: true })
-  mkdirSync(dirname(liteBundle), { recursive: true })
   writeFileSync(entry, '#!/usr/bin/env node\n')
-  writeFileSync(liteBundle, '// lite bundle present but must not be guessed automatically\n')
   writeFileSync(join(app, 'Workbuddy.exe'), '')
   const warnings: string[] = []
   t.mock.method(console, 'warn', (message?: unknown) => { warnings.push(String(message ?? '')) })
@@ -226,13 +225,243 @@ test('WorkBuddy Windows 内置 CLI 打包不完整（--version 成功但 --help 
   const result = await driver.detect()
   assert.deepEqual(result, { installed: false, version: null, command: null })
   assert.equal(driver.getDiscoveryFailure(), 'launch')
-  assert.match(driver.getDiscoveryDiagnostic() ?? '', /检测到 WorkBuddy，但内置 CLI 不可执行/u)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /\.\.\/dist\/codebuddy/u)
   assert.match(driver.getDiscoveryDiagnostic() ?? '', /WORKBUDDY_CLI_PATH/u)
   assert.match(driver.getDiscoveryDiagnostic() ?? '', /WORKBUDDY_ELECTRON_PATH/u)
-  assert.ok(warnings.some((line) => line.includes('WorkBuddy') && line.includes('--help 退出码 1') && line.includes('WORKBUDDY_CLI_PATH')))
-  // 不得自动猜测 dist/codebuddy-lite-wb.mjs，也不得回退到 PATH 上的独立 codebuddy。
-  assert.equal(invoked.some((call) => call.some((part) => part.includes('codebuddy-lite-wb.mjs'))), false)
+  assert.ok(warnings.some((line) => line.includes('WorkBuddy') && line.includes('--help 退出码 1') && line.includes('../dist/codebuddy')))
+  // 不得回退到 PATH 上的独立 codebuddy。
   assert.equal(invoked.some((call) => call[0] === 'codebuddy' || /where\.exe$/iu.test(call[0] ?? '')), false)
+})
+
+test('WorkBuddy Windows 启动器缺少 ../dist/codebuddy 时自动接受内置 lite bundle 并输出准确诊断与日志', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-lite-fallback-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFiles = join(root, 'Program Files')
+  const app = join(programFiles, 'WorkBuddy')
+  const entry = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const liteBundle = join(app, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+  mkdirSync(dirname(entry), { recursive: true })
+  mkdirSync(dirname(liteBundle), { recursive: true })
+  writeFileSync(entry, '#!/usr/bin/env node\n')
+  writeFileSync(liteBundle, '// lite bundle\n')
+  writeFileSync(join(app, 'Workbuddy.exe'), '')
+  const warnings: string[] = []
+  t.mock.method(console, 'warn', (message?: unknown) => { warnings.push(String(message ?? '')) })
+  const invoked: string[][] = []
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string, args: string[]) => {
+      invoked.push([command, ...args])
+      if (args[0] === entry && args.includes('--help')) {
+        return { status: 1, stdout: '', stderr: "Error: Cannot find module '../dist/codebuddy'" }
+      }
+      if (args[0] === entry && args.includes('--version')) {
+        return { status: 0, stdout: '2.181.0\n', stderr: '' }
+      }
+      if (args[0] === liteBundle) {
+        return { status: 0, stdout: '2.181.0\n--acp  Start ACP', stderr: '' }
+      }
+      return { status: 1, stdout: '', stderr: '' }
+    }) as never,
+  })
+  t.after(() => driver.dispose())
+  const result = await driver.detect()
+  assert.deepEqual(result, { installed: true, version: '2.181.0', command: liteBundle })
+  assert.equal(driver.getDiscoveryFailure(), undefined)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /\.\.\/dist\/codebuddy/u)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /codebuddy-lite-wb\.mjs/u)
+  assert.ok(warnings.some((line) => line.includes('../dist/codebuddy') && line.includes('codebuddy-lite-wb.mjs')))
+  assert.equal(invoked.some((call) => call[0] === 'codebuddy' || /where\.exe$/iu.test(call[0] ?? '')), false)
+})
+
+test('WorkBuddy Windows 5.12.3 versions 布局自动匹配 WorkBuddy-app.exe、接受 lite bundle 并以 ESM 方式直连启动', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-versions-5123-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFiles = join(root, 'Program Files')
+  const app = join(programFiles, 'WorkBuddy')
+  const versionDir = join(app, 'versions', '5.12.3')
+  const launcher = join(versionDir, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const liteBundle = join(versionDir, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+  const versionExe = join(versionDir, 'WorkBuddy-app.exe')
+  mkdirSync(dirname(launcher), { recursive: true })
+  mkdirSync(dirname(liteBundle), { recursive: true })
+  writeFileSync(launcher, '#!/usr/bin/env node\n')
+  writeFileSync(liteBundle, '// lite bundle 5.12.3\n')
+  writeFileSync(versionExe, '')
+  writeFileSync(join(app, 'WorkBuddy.exe'), '')
+  const warnings: string[] = []
+  t.mock.method(console, 'warn', (message?: unknown) => { warnings.push(String(message ?? '')) })
+  const probes: Array<{ command: string; args: string[] }> = []
+  const launches: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = []
+  const fakeSpawn = ((command: string, args: readonly string[], options: SpawnOptions) => {
+    launches.push({ command, args, options })
+    const child = new EventEmitter()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const stdin = {
+      write(data: string) {
+        const request = JSON.parse(data) as { id?: number | string; method?: string }
+        if (request.id === undefined) return true
+        if (request.method === 'session/prompt') {
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } } } })}\n`)
+        }
+        const result = request.method === 'session/new'
+          ? { sessionId: 'wb-5123-sess' }
+          : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {}
+        stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, result })}\n`)
+        return true
+      },
+    }
+    return Object.assign(child, {
+      stdout, stderr, stdin,
+      kill() { stdout.end(); stderr.end(); queueMicrotask(() => child.emit('close', 0)); return true },
+    })
+  }) as typeof spawn
+  const driver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    configRoot: join(root, 'config'),
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string, args: string[]) => {
+      probes.push({ command, args })
+      if (args[0] === launcher && args.includes('--version')) return { status: 0, stdout: '2.181.0\n', stderr: '' }
+      if (args[0] === launcher && args.includes('--help')) return { status: 1, stdout: '', stderr: "Error: Cannot find module '../dist/codebuddy'" }
+      if (args[0] === liteBundle) return { status: 0, stdout: '2.181.0\n--acp  Start ACP', stderr: '' }
+      return { status: 1, stdout: '', stderr: '' }
+    }) as never,
+    spawn: fakeSpawn,
+  })
+  t.after(() => driver.dispose())
+
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.181.0', command: liteBundle })
+  assert.equal(driver.getDiscoveryFailure(), undefined)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /\.\.\/dist\/codebuddy/u)
+  assert.match(driver.getDiscoveryDiagnostic() ?? '', /codebuddy-lite-wb\.mjs/u)
+  assert.ok(warnings.some((line) => line.includes('codebuddy-lite-wb.mjs')))
+  assert.deepEqual(probes.map((p) => [p.command, p.args[0], p.args[1]]), [
+    [win32.join(versionDir, 'WorkBuddy-app.exe'), launcher, '--version'],
+    [win32.join(versionDir, 'WorkBuddy-app.exe'), launcher, '--help'],
+    [win32.join(versionDir, 'WorkBuddy-app.exe'), liteBundle, '--version'],
+    [win32.join(versionDir, 'WorkBuddy-app.exe'), liteBundle, '--help'],
+  ])
+
+  for await (const event of driver.executeTurn({ sessionId: 'wb-5123', messages: [], prompt: 'hi' })) void event
+  assert.equal(launches.length, 1)
+  assert.equal(launches[0]?.command, win32.join(versionDir, 'WorkBuddy-app.exe'))
+  assert.equal(launches[0]?.args[0], '--eval')
+  assert.match(launches[0]?.args[1] ?? '', /pathToFileURL\(process\.argv\[1\]\)\.href/u)
+  assert.equal(launches[0]?.args[2], liteBundle)
+  assert.equal(launches[0]?.options.env?.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1')
+  assert.ok(launches[0]?.args.includes('--serve'))
+})
+
+test('WorkBuddy Windows versions 多版本按语义版本号降序枚举，跳过不可用高版本并取可用者，全部不可用时回退旧布局', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-multi-versions-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programFiles = join(root, 'Program Files')
+  const app = join(programFiles, 'WorkBuddy')
+
+  // 构造三个版本目录（5.12.10 损坏、5.12.3 可用、5.9.3 可用）以及一个旧布局
+  const v51210 = join(app, 'versions', '5.12.10')
+  const v5123 = join(app, 'versions', '5.12.3')
+  const v593 = join(app, 'versions', '5.9.3')
+  const v51210Cli = join(v51210, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const v5123Cli = join(v5123, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const v593Cli = join(v593, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  const legacyCli = join(app, 'resources/app.asar.unpacked/cli/bin/codebuddy')
+  for (const [dir, cli, exe] of [
+    [v51210, v51210Cli, 'WorkBuddy-app.exe'],
+    [v5123, v5123Cli, 'WorkBuddy-app.exe'],
+    [v593, v593Cli, 'WorkBuddy-app.exe'],
+    [app, legacyCli, 'WorkBuddy.exe'],
+  ] as const) {
+    mkdirSync(dirname(cli), { recursive: true })
+    writeFileSync(cli, '#!/usr/bin/env node\n')
+    writeFileSync(join(dir, exe), '')
+  }
+
+  // 场景 1：5.12.10 失败，自动跳过并命中 5.12.3（且不会误把 5.9.3 排在 5.12.3 前面）
+  const probedEntries: string[] = []
+  const driver1 = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((_command: string, args: string[]) => {
+      probedEntries.push(args[0] ?? '')
+      if (args[0] === v51210Cli) return { status: 1, stdout: '', stderr: 'broken' }
+      if (args[0] === v5123Cli) return { status: 0, stdout: '2.181.0\n--acp', stderr: '' }
+      if (args[0] === v593Cli) return { status: 0, stdout: '2.165.0\n--acp', stderr: '' }
+      return { status: 0, stdout: '2.150.0\n--acp', stderr: '' }
+    }) as never,
+  })
+  t.after(() => driver1.dispose())
+  assert.deepEqual(await driver1.detect(), { installed: true, version: '2.181.0', command: v5123Cli })
+  assert.equal(probedEntries[0], v51210Cli)
+  assert.equal(probedEntries[1], v5123Cli)
+
+  // 场景 2：所有 versions 目录都不可用时，回退到旧布局
+  const driver2 = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: { ProgramFiles: programFiles, LOCALAPPDATA: join(root, 'absent-local'), WORKBUDDY_CLI_PATH: '', WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string, args: string[]) => {
+      if (args[0] === legacyCli) {
+        assert.equal(command, win32.join(app, 'WorkBuddy.exe'))
+        return { status: 0, stdout: '2.150.0\n--acp', stderr: '' }
+      }
+      return { status: 1, stdout: '', stderr: 'broken' }
+    }) as never,
+  })
+  t.after(() => driver2.dispose())
+  assert.deepEqual(await driver2.detect(), { installed: true, version: '2.150.0', command: legacyCli })
+})
+
+test('WorkBuddy Windows 手动覆盖：仅配 WORKBUDDY_CLI_PATH 自动推导同版本 WorkBuddy-app.exe，CODINGNS_AGENT_WORKBUDDY_PATH 支持 versions 目录', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-override-versions-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const customApp = join(root, 'DriveD', 'WorkBuddy')
+  const versionDir = join(customApp, 'versions', '5.12.3')
+  const liteBundle = join(versionDir, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+  const versionExe = join(versionDir, 'WorkBuddy-app.exe')
+  const outerExe = join(customApp, 'WorkBuddy.exe')
+  mkdirSync(dirname(liteBundle), { recursive: true })
+  writeFileSync(liteBundle, '// lite bundle\n')
+  writeFileSync(versionExe, '')
+  writeFileSync(outerExe, '')
+
+  // 1) 仅配置 WORKBUDDY_CLI_PATH 指向 versions\5.12.3\...\codebuddy-lite-wb.mjs，未配 WORKBUDDY_ELECTRON_PATH 时自动推导 WorkBuddy-app.exe
+  let detectedRuntime = ''
+  const cliOnlyDriver = new WorkBuddyCliDriver({
+    platform: 'win32',
+    environment: { WORKBUDDY_CLI_PATH: liteBundle, WORKBUDDY_ELECTRON_PATH: '' },
+    spawnSync: ((command: string) => {
+      detectedRuntime = command
+      return detected()
+    }) as never,
+  })
+  t.after(() => cliOnlyDriver.dispose())
+  assert.deepEqual(await cliOnlyDriver.detect(), { installed: true, version: '2.156.0', command: liteBundle })
+  assert.equal(detectedRuntime, win32.join(versionDir, 'WorkBuddy-app.exe'))
+
+  // 2) CODINGNS_AGENT_WORKBUDDY_PATH 指向外层目录、具体版本目录或外层 WorkBuddy.exe，均能识别 versions\5.12.3 并使用 WorkBuddy-app.exe
+  for (const overridePath of [customApp, versionDir, outerExe]) {
+    let runtimeUsed = ''
+    const overrideDriver = new WorkBuddyCliDriver({
+      platform: 'win32',
+      environment: {
+        ProgramFiles: join(root, 'absent-pf'),
+        LOCALAPPDATA: join(root, 'absent-local'),
+        CODINGNS_AGENT_WORKBUDDY_PATH: overridePath,
+        WORKBUDDY_CLI_PATH: '',
+        WORKBUDDY_ELECTRON_PATH: '',
+      },
+      spawnSync: ((command: string) => {
+        runtimeUsed = command
+        return detected()
+      }) as never,
+    })
+    t.after(() => overrideDriver.dispose())
+    assert.deepEqual(await overrideDriver.detect(), { installed: true, version: '2.156.0', command: liteBundle })
+    assert.equal(runtimeUsed, win32.join(versionDir, 'WorkBuddy-app.exe'))
+  }
 })
 
 test('WorkBuddy Windows 显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 时按显式路径探测', async (t) => {

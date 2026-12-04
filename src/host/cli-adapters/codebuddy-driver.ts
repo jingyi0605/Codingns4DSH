@@ -309,18 +309,13 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       return { installed: false, version: null, command: null }
     }
 
-    let firstDiagnostic: string | undefined
-    let firstFailure: CodingNsCliDetection['detectionFailure']
-    for (const command of this.candidateCommands()) {
-      const result = await this.detectCommand(command)
-      if (result !== null) return result
-      if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
-      firstFailure ??= this.detectionFailure
+    const candidateResult = await this.detectCandidateCommands(this.candidateCommands())
+    if (candidateResult !== null) return candidateResult
+    if (this.detectionDiagnostic === undefined) {
+      this.detectionDiagnostic = this.detectionFailure === undefined
+        ? uninstalledOverrideHint(this.profile.displayName, this.profile.adapterId)
+        : failedDetection(this.detectionFailure).diagnostic
     }
-    this.detectionDiagnostic = firstDiagnostic ?? (firstFailure === undefined
-      ? uninstalledOverrideHint(this.profile.displayName, this.profile.adapterId)
-      : failedDetection(firstFailure).diagnostic)
-    this.detectionFailure = firstFailure
     return { installed: false, version: null, command: null }
   }
 
@@ -709,12 +704,29 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
         return null
       }
       let candidates: readonly string[]
-      let runtimeOverride: string | undefined
+      let runtimeOverrideForCommand: ((command: string) => string | undefined) | undefined
+      let isDirectoryOrExe = false
       if (stats.isDirectory()) {
+        isDirectoryOrExe = true
         candidates = workBuddyBundledCommandsInRoot(override.path, this.platform)
+        if (this.platform === 'darwin') {
+          const existing = candidates.filter(existsSync)
+          if (existing.length > 0) candidates = existing
+        }
       } else if (stats.isFile() && this.platform === 'win32' && WORKBUDDY_WINDOWS_EXECUTABLES.includes(basename(override.path).toLowerCase() as typeof WORKBUDDY_WINDOWS_EXECUTABLES[number])) {
-        candidates = workBuddyBundledCommandsInRoot(dirname(override.path), this.platform)
-        runtimeOverride = override.path
+        isDirectoryOrExe = true
+        const overrideRoot = dirname(override.path)
+        candidates = workBuddyBundledCommandsInRoot(overrideRoot, this.platform)
+        // 仅对与该 exe 同级目录的入口绑定该 exe；versions\<版本> 子目录优先使用同版本 WorkBuddy-app.exe，缺失时再回退 override.path。
+        runtimeOverrideForCommand = (command) => {
+          const explicit = this.workbuddyElectronPath || environmentValue(this.environment, 'WORKBUDDY_ELECTRON_PATH')?.trim()
+          if (explicit) return undefined
+          const bundledRoot = workBuddyBundledAppRoot(command)
+          if (bundledRoot !== undefined && bundledRoot.toLowerCase() !== overrideRoot.toLowerCase()) {
+            return findWorkBuddyWindowsExecutable(bundledRoot) ?? override.path
+          }
+          return override.path
+        }
       } else if (stats.isFile()) {
         candidates = [override.path]
       } else {
@@ -722,16 +734,10 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
         this.detectionDiagnostic = missingOverrideDiagnostic(override.envVar, false)
         return null
       }
-      let firstDiagnostic: string | undefined
-      let firstFailure: CodingNsCliDetection['detectionFailure']
-      for (const command of candidates) {
-        const result = await this.detectCommand(command, runtimeOverride)
-        if (result !== null) return result
-        if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
-        firstFailure ??= this.detectionFailure
-      }
-      this.detectionFailure = firstFailure ?? 'launch'
-      this.detectionDiagnostic = firstDiagnostic ?? missingOverrideDiagnostic(override.envVar, stats.isDirectory() || runtimeOverride !== undefined)
+      const detected = await this.detectCandidateCommands(candidates, runtimeOverrideForCommand)
+      if (detected !== null) return detected
+      this.detectionFailure ??= 'launch'
+      this.detectionDiagnostic ??= missingOverrideDiagnostic(override.envVar, isDirectoryOrExe)
       return null
     }
 
@@ -741,16 +747,43 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       this.detectionDiagnostic = resolved.diagnostic
       return null
     }
+    const detected = await this.detectCandidateCommands(resolved.binaries)
+    if (detected !== null) return detected
+    this.detectionFailure ??= 'launch'
+    this.detectionDiagnostic ??= missingOverrideDiagnostic(override.envVar, false)
+    return null
+  }
+
+  private async detectCandidateCommands(
+    candidates: readonly string[],
+    runtimeOverrideForCommand?: (command: string) => string | undefined,
+  ): Promise<{ installed: true; version: string; command: string } | null> {
     let firstDiagnostic: string | undefined
     let firstFailure: CodingNsCliDetection['detectionFailure']
-    for (const command of resolved.binaries) {
-      const result = await this.detectCommand(command)
-      if (result !== null) return result
-      if (firstDiagnostic === undefined && this.detectionDiagnostic !== undefined) firstDiagnostic = this.detectionDiagnostic
-      firstFailure ??= this.detectionFailure
+    let missingDistLauncherDiagnostic: string | undefined
+    for (const command of candidates) {
+      this.detectionDiagnostic = undefined
+      this.detectionFailure = undefined
+      const result = await this.detectCommand(command, runtimeOverrideForCommand?.(command))
+      if (result !== null) {
+        if (this.profile.bundledInApp && missingDistLauncherDiagnostic !== undefined && WORKBUDDY_LITE_BUNDLE_PATTERN.test(result.command)) {
+          const fallbackDiagnostic = `${this.profile.displayName} 内置启动器缺少 ../dist/codebuddy，已自动改用内置 lite bundle（codebuddy-lite-wb.mjs）。`
+          this.detectionDiagnostic = fallbackDiagnostic
+          this.detectionFailure = undefined
+          console.warn(`[codingns] ${fallbackDiagnostic}`)
+        }
+        return result
+      }
+      const diagnostic = this.getDiscoveryDiagnostic()
+      const failure = this.getDiscoveryFailure()
+      if (this.profile.bundledInApp && diagnostic !== undefined && diagnostic.includes('../dist/codebuddy')) {
+        missingDistLauncherDiagnostic ??= diagnostic
+      }
+      if (firstDiagnostic === undefined && diagnostic !== undefined) firstDiagnostic = diagnostic
+      firstFailure ??= failure
     }
-    this.detectionFailure = firstFailure ?? 'launch'
-    this.detectionDiagnostic = firstDiagnostic ?? missingOverrideDiagnostic(override.envVar, false)
+    this.detectionDiagnostic = missingDistLauncherDiagnostic ?? firstDiagnostic
+    this.detectionFailure = firstFailure
     return null
   }
 
@@ -1220,14 +1253,18 @@ function workBuddyDirectLaunchSpec(
   const isFile = (path: string): boolean => { try { return statSync(path).isFile() } catch { return false } }
   // 5.9.3 的 full/headless 与桌面使用的 lite 可能携带不同认证协议。
   // 优先选择桌面随包提供的 WorkBuddy 专用入口，缺少时才沿用完整 ACP。
-  const useLite = isFile(join(dist, 'codebuddy-lite-wb.mjs'))
+  const isEsmEntry = /\.mjs$/iu.test(cliCommand)
+  const useLite = WORKBUDDY_LITE_BUNDLE_PATTERN.test(cliCommand) || isFile(join(dist, 'codebuddy-lite-wb.mjs'))
   const snapshot = join(configRoot, 'cache/acc-product-config-v3.json')
   const productConfig = ['ACC_PRODUCT_CONFIG_PATH', 'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_V2', 'ACC_PRODUCT_CONFIG']
     .some((name) => environment[name] !== undefined)
+  const loaderScript = isEsmEntry
+    ? `${WORKBUDDY_CREDENTIAL_PRELOAD}\nimport(require('node:url').pathToFileURL(process.argv[1]).href).catch((error) => { console.error(error); process.exit(1); });`
+    : `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`
   return {
     command: electron,
     args: [
-      '--eval', `${WORKBUDDY_CREDENTIAL_PRELOAD}\nrequire(process.argv[1]);`, cliCommand,
+      '--eval', loaderScript, cliCommand,
       '--acp', '--setting-sources', 'user', '--strict-mcp-config',
       ...(useLite ? ['--serve', '--host', '127.0.0.1', '--port', '0', '--auth', 'password'] : []),
     ],
@@ -1273,13 +1310,27 @@ function workBuddyLaunchSpec(
   }
 }
 
-const WORKBUDDY_WINDOWS_EXECUTABLES = ['workbuddy.exe', 'workbuddy ai.exe', 'workbuddyai.exe'] as const
+const WORKBUDDY_WINDOWS_EXECUTABLES = [
+  'workbuddy-app.exe',
+  'workbuddy.exe',
+  'workbuddy ai-app.exe',
+  'workbuddy ai.exe',
+  'workbuddyai-app.exe',
+  'workbuddyai.exe',
+] as const
+
+const WORKBUDDY_BUNDLED_CLI_PATTERN = /^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/](?:bin[\\/]codebuddy(?:\.(?:exe|cmd))?|dist[\\/]codebuddy-lite-wb\.mjs)$/iu
+const WORKBUDDY_LITE_BUNDLE_PATTERN = /[\\/]dist[\\/]codebuddy-lite-wb\.mjs$/iu
+
+function workBuddyBundledAppRoot(cliPath: string): string | undefined {
+  return cliPath.match(WORKBUDDY_BUNDLED_CLI_PATTERN)?.[1]
+}
 
 function isPlatformAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
   return platform === 'win32' ? /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith('\\\\') || isAbsolute(value) : isAbsolute(value)
 }
 
-/** 按安装目录中的实际文件名大小写无关匹配 WorkBuddy Electron 主程序（兼容 Workbuddy.exe / WorkBuddy.exe / WorkBuddyAI.exe）。 */
+/** 按安装目录中的实际文件名大小写无关匹配 WorkBuddy Electron 主程序（兼容 WorkBuddy-app.exe / Workbuddy.exe / WorkBuddy.exe / WorkBuddyAI.exe）。 */
 function findWorkBuddyWindowsExecutable(root: string): string | undefined {
   try {
     const entries = readdirSync(root)
@@ -1292,6 +1343,45 @@ function findWorkBuddyWindowsExecutable(root: string): string | undefined {
     // 目录不可读或测试仅注入虚拟路径时，回退默认文件名。
   }
   return undefined
+}
+
+/** 解析版本号目录并按语义版本降序排列（例如 5.12.10 > 5.12.3 > 5.9.3）。 */
+function compareWorkBuddyVersionDirs(left: string, right: string): number {
+  const parse = (name: string): { readonly parts: readonly number[]; readonly prerelease: string } | null => {
+    const match = name.match(/^v?(\d+(?:\.\d+)*)(?:[-+](.+))?$/iu)
+    if (match === null) return null
+    return { parts: match[1]!.split('.').map((part) => Number.parseInt(part, 10)), prerelease: match[2] ?? '' }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (a !== null && b !== null) {
+    const maxLen = Math.max(a.parts.length, b.parts.length)
+    for (let index = 0; index < maxLen; index += 1) {
+      const diff = (b.parts[index] ?? 0) - (a.parts[index] ?? 0)
+      if (diff !== 0) return diff
+    }
+    if (a.prerelease === '' && b.prerelease !== '') return -1
+    if (a.prerelease !== '' && b.prerelease === '') return 1
+    if (a.prerelease !== b.prerelease) return b.prerelease.localeCompare(a.prerelease)
+    return right.localeCompare(left)
+  }
+  if (a !== null) return -1
+  if (b !== null) return 1
+  return right.localeCompare(left)
+}
+
+/** 枚举 WorkBuddy 安装目录下的 versions\<版本> 子目录（按版本号由高到低）。 */
+function workBuddyVersionRoots(root: string): readonly string[] {
+  const versionsDir = join(root, 'versions')
+  try {
+    return readdirSync(versionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .sort(compareWorkBuddyVersionDirs)
+      .map((versionDir) => join(versionsDir, versionDir))
+  } catch {
+    return []
+  }
 }
 
 /** 只将应用内置脚本交给同一安装的 Electron；exe/cmd 入口仍直接执行。 */
@@ -1309,9 +1399,16 @@ function workBuddyRuntime(
     return root === undefined ? undefined : join(root, 'Contents/MacOS/Electron')
   }
   if (platform !== 'win32') return undefined
-  const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy$/iu)?.[1]
+  const root = workBuddyBundledAppRoot(cliPath)
   if (root === undefined) return undefined
-  return findWorkBuddyWindowsExecutable(root) ?? win32.join(root, 'WorkBuddy.exe')
+  const directExe = findWorkBuddyWindowsExecutable(root)
+  if (directExe !== undefined) return directExe
+  const versionedParent = root.match(/^(.*)[\\/]versions[\\/][^\\/]+$/iu)?.[1]
+  if (versionedParent !== undefined) {
+    const parentExe = findWorkBuddyWindowsExecutable(versionedParent)
+    if (parentExe !== undefined) return parentExe
+  }
+  return win32.join(root, 'WorkBuddy.exe')
 }
 
 function workBuddySidecarEnvironment(
@@ -1326,7 +1423,7 @@ function workBuddySidecarEnvironment(
     ? launchCommand.match(/^(.*\.app)\/Contents\/MacOS\/Electron$/u)?.[1]
     : undefined
   const appPath = base.WORKBUDDY_APP_PATH || (platform === 'win32'
-    ? win32.join(cliCommand.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]/iu)?.[1] ?? win32.dirname(launchCommand), 'resources/app.asar')
+    ? win32.join(workBuddyBundledAppRoot(cliCommand) ?? win32.dirname(launchCommand), 'resources/app.asar')
     : appRoot === undefined ? '/Applications/WorkBuddy.app/Contents/Resources/app.asar' : join(appRoot, 'Contents/Resources/app.asar'))
   const resourcesPath = base.WORKBUDDY_RESOURCES_PATH || (platform === 'win32' ? win32.dirname(appPath) : dirname(appPath))
   const env = {
@@ -1371,15 +1468,20 @@ function resolveConfigRoot(
 }
 
 function workBuddyBundledCommandsInRoot(root: string, platform: NodeJS.Platform): readonly string[] {
+  const installRoots = [...workBuddyVersionRoots(root), root]
   if (platform === 'darwin') {
-    return [join(root, 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy')]
+    return installRoots.flatMap((installRoot) => [
+      join(installRoot, 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'),
+      join(installRoot, 'Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs'),
+    ])
   }
   if (platform === 'win32') {
-    return [
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
-      join(root, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
-    ]
+    return installRoots.flatMap((installRoot) => [
+      join(installRoot, 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'),
+      join(installRoot, 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'),
+      join(installRoot, 'resources/app.asar.unpacked/cli/bin/codebuddy'),
+      join(installRoot, 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs'),
+    ])
   }
   return []
 }
