@@ -798,9 +798,18 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
         ? workBuddyRuntime(command, electronOverride ?? this.workbuddyElectronPath, this.platform, environment)
         : undefined
       const args = runtime === undefined ? [] : [command]
+      const explicitLite = environmentValue(environment, 'CODEBUDDY_FORCE_LITE_WB_BUNDLE')?.trim()
+      const useLiteProbe = bundledInApp && !explicitLite && workBuddyHasLiteBundle(command)
+      const probeEnv = runtime === undefined
+        ? (useLiteProbe ? { ...environment, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' } : environment)
+        : {
+            ...environment,
+            ELECTRON_RUN_AS_NODE: '1',
+            ...(useLiteProbe ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' } : {}),
+          }
       const options: SpawnSyncOptions = {
         encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS,
-        env: runtime === undefined ? environment : { ...environment, ELECTRON_RUN_AS_NODE: '1' },
+        env: probeEnv,
       }
       const result = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--version'], options) as SpawnSyncReturns<string>
       const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
@@ -1249,12 +1258,11 @@ function workBuddyDirectLaunchSpec(
   const electron = workBuddyRuntime(cliCommand, electronOverride, platform, environment)
   if (electron === undefined) return { command: cliCommand, args: ['--acp'], env: environment }
 
-  const dist = join(dirname(dirname(cliCommand)), 'dist')
   const isFile = (path: string): boolean => { try { return statSync(path).isFile() } catch { return false } }
   // 5.9.3 的 full/headless 与桌面使用的 lite 可能携带不同认证协议。
   // 优先选择桌面随包提供的 WorkBuddy 专用入口，缺少时才沿用完整 ACP。
   const isEsmEntry = /\.mjs$/iu.test(cliCommand)
-  const useLite = WORKBUDDY_LITE_BUNDLE_PATTERN.test(cliCommand) || isFile(join(dist, 'codebuddy-lite-wb.mjs'))
+  const useLite = workBuddyHasLiteBundle(cliCommand)
   const snapshot = join(configRoot, 'cache/acc-product-config-v3.json')
   const productConfig = ['ACC_PRODUCT_CONFIG_PATH', 'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_V2', 'ACC_PRODUCT_CONFIG']
     .some((name) => environment[name] !== undefined)
@@ -1321,6 +1329,12 @@ const WORKBUDDY_WINDOWS_EXECUTABLES = [
 
 const WORKBUDDY_BUNDLED_CLI_PATTERN = /^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/](?:bin[\\/]codebuddy(?:\.(?:exe|cmd))?|dist[\\/]codebuddy-lite-wb\.mjs)$/iu
 const WORKBUDDY_LITE_BUNDLE_PATTERN = /[\\/]dist[\\/]codebuddy-lite-wb\.mjs$/iu
+
+function workBuddyHasLiteBundle(cliCommand: string): boolean {
+  if (WORKBUDDY_LITE_BUNDLE_PATTERN.test(cliCommand)) return true
+  const dist = join(dirname(dirname(cliCommand)), 'dist')
+  try { return statSync(join(dist, 'codebuddy-lite-wb.mjs')).isFile() } catch { return false }
+}
 
 function workBuddyBundledAppRoot(cliPath: string): string | undefined {
   return cliPath.match(WORKBUDDY_BUNDLED_CLI_PATTERN)?.[1]
@@ -1443,6 +1457,7 @@ function workBuddySidecarEnvironment(
     ACC_PRODUCT_CONFIG_PATH: base.ACC_PRODUCT_CONFIG_PATH || join(configRoot, 'cache/acc-product-config-v3.json'),
     CODEBUDDY_DISABLE_IDE: '1',
     CODEBUDDY_FORCE_HEADLESS_BUNDLE: '1',
+    ...(workBuddyHasLiteBundle(cliCommand) ? { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' } : {}),
     CODEBUDDY_GATEWAY_AUTH: base.CODEBUDDY_GATEWAY_AUTH || 'password',
     CODEBUDDY_GATEWAY_PASSWORD: base.CODEBUDDY_GATEWAY_PASSWORD || randomUUID(),
     CODEBUDDY_HOST: base.CODEBUDDY_HOST || 'workbuddy-desktop',
