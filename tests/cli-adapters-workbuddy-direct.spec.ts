@@ -109,6 +109,46 @@ test('WorkBuddy macOS detection and sessions use Electron from the same app bund
   assert.equal(acp.launches[0]?.options.env?.ELECTRON_RUN_AS_NODE, '1')
 })
 
+test('WorkBuddy macOS detection injects CODEBUDDY_FORCE_LITE_WB_BUNDLE when only lite bundle is shipped', { skip: process.platform === 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codingns-wb-macos-lite-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const contents = join(root, 'WorkBuddy.app', 'Contents')
+  const entry = join(contents, 'Resources/app.asar.unpacked/cli/bin/codebuddy')
+  const liteBundle = join(contents, 'Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+  const electron = join(contents, 'MacOS/Electron')
+  mkdirSync(dirname(entry), { recursive: true })
+  mkdirSync(dirname(liteBundle), { recursive: true })
+  mkdirSync(dirname(electron), { recursive: true })
+  symlinkSync(process.execPath, electron)
+  writeFileSync(liteBundle, '// lite bundle present\n')
+  writeFileSync(entry, `
+    if (process.env.ELECTRON_RUN_AS_NODE !== '1') process.exit(1)
+    if (process.argv[2] === '--version') { console.log('2.161.0'); process.exit(0) }
+    if (process.argv[2] === '--help') {
+      if (process.env.CODEBUDDY_FORCE_LITE_WB_BUNDLE === '1') {
+        console.log('--acp  Start in ACP mode')
+        process.exit(0)
+      }
+      console.error("Error: Cannot find module '../dist/codebuddy'")
+      process.exit(1)
+    }
+    process.exit(1)
+  `)
+  const driver = new WorkBuddyCliDriver({
+    platform: 'darwin',
+    environment: {
+      CODINGNS_AGENT_WORKBUDDY_PATH: join(root, 'WorkBuddy.app'),
+      WORKBUDDY_CLI_PATH: '',
+      WORKBUDDY_ELECTRON_PATH: '',
+      CODEBUDDY_FORCE_LITE_WB_BUNDLE: '',
+    },
+  })
+  t.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.161.0', command: entry })
+  assert.equal(driver.getDiscoveryFailure(), undefined)
+  assert.equal(driver.getDiscoveryDiagnostic(), undefined)
+})
+
 for (const { probe, dependency, diagnostic } of [
   { probe: '--help', dependency: '@vendor/missing', diagnostic: 'WorkBuddy CLI --help 探测失败：缺少依赖 @vendor/missing' },
   { probe: '--version', dependency: '/private/runtime/missing.cjs', diagnostic: 'WorkBuddy CLI --version 探测失败：缺少 Node.js 依赖' },
