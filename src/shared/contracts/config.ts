@@ -43,6 +43,7 @@ export interface CodingNsSettings {
   modules: Record<string, boolean>
   /** 外部 Agent 启用意图：适配器 id -> 是否启用；缺省时所有已注册 Agent 启用。 */
   agentAdapters?: Record<string, boolean>
+  zcodeInstallDirectory?: string
   /** Host 侧外部 Agent 会话索引；不含凭据和原始消息。 */
   cliSessions?: CodingNsCliSessionRecord[]
   /** 适配器级最近选择；新建会话时作为默认模型和思考强度。 */

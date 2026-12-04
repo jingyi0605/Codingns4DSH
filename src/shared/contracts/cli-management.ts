@@ -2,6 +2,11 @@ import type { CodingNsCliAdapterDescriptor } from './cli-adapter.js'
 
 export type CliManagementAction = 'install' | 'update'
 
+export interface ZcodeInstallDirectoryResult {
+  readonly directory: string
+  readonly catalog: readonly CodingNsCliAdapterDescriptor[]
+}
+
 export interface CliManagementMethod {
   readonly id: string
   readonly label: string

@@ -1,12 +1,18 @@
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, normalize, relative, resolve } from 'node:path'
+import { zstdDecompressSync } from 'node:zlib'
+import { readService } from '../dsh-capabilities/host/session-deletion-adapter.js'
 import type { SessionChangedFiles } from '../shared/contracts/file-management.js'
 import type { CodingNsHostServices } from './features/types.js'
 
+const ZSTD_FRAME_MAGIC = 0xFD2FB528
+const ZSTD_SKIPPABLE_MAGIC_MASK = 0xFFFFFFF0
+const ZSTD_SKIPPABLE_MAGIC_PREFIX = 0x184D2A50
+
 const PATH_KEYS = new Set([
-  'path', 'paths', 'filePath', 'file_path', 'target_file', 'srcPath', 'src_path',
-  'dstPath', 'dst_path', 'oldPath', 'old_path', 'newPath', 'new_path',
-  'sourcePath', 'source_path', 'targetPath', 'target_path',
+  'path', 'paths', 'filepath', 'file_path', 'target_file', 'targetfile',
+  'srcpath', 'src_path', 'dstpath', 'dst_path', 'oldpath', 'old_path', 'newpath', 'new_path',
+  'sourcepath', 'source_path', 'targetpath', 'target_path',
   'source', 'destination', 'from', 'to',
 ])
 
@@ -49,25 +55,36 @@ async function collectSessionPaths(
   sessionId: string,
   workspaceRoot: string | null,
 ): Promise<Set<string>> {
+  const root = workspaceRoot === null ? null : resolve(workspaceRoot)
   let session = services.nativeSessions?.get(sessionId)
+  const livePaths = extractToolPaths(snapshotEvents(session), root)
+  if (livePaths.size > 0) return livePaths
+
+  // DSH 重启后尚未激活的会话不在内存 SessionStore 中；优先通过原生只读查询读取完整日志。
+  const queriedEvents = await readPassiveSessionEvents(services.dshContext, sessionId)
+  if (queriedEvents !== undefined) {
+    const queriedPaths = extractToolPaths(queriedEvents, root)
+    if (queriedPaths.size > 0) return queriedPaths
+  }
+
   if (session === undefined && services.nativeSessions?.listRemote !== undefined) {
     try {
       const candidates = await services.nativeSessions.listRemote()
       session = candidates.find((candidate) => sessionIdentity(candidate) === sessionId)
     } catch {
-      // 原生列表接口不可用时继续走 JSONL 降级。
+      // 原生列表接口不可用时继续走持久化文件降级。
     }
+    const remotePaths = extractToolPaths(snapshotEvents(session), root)
+    if (remotePaths.size > 0) return remotePaths
   }
-  const root = workspaceRoot === null ? null : resolve(workspaceRoot)
-  const nativeEvents = snapshotEvents(session)
-  const nativePaths = extractToolPaths(nativeEvents, root)
-  if (nativePaths.size > 0) return nativePaths
 
-  const jsonlPath = findJsonlReference(session)
+  const jsonlPath = findJsonlReference(session) ?? await findPersistedLogPath(services.dshContext, sessionId)
   if (jsonlPath === undefined) return new Set()
   try {
-    const content = await readFile(jsonlPath, 'utf8')
+    const bytes = await readFile(jsonlPath)
+    const content = /\.zstd$/iu.test(jsonlPath) ? decodeZstdLog(bytes) : bytes.toString('utf8')
     const events = content.split(/\r?\n/u).flatMap((line) => {
+      if (line.trim() === '') return []
       try {
         const parsed: unknown = JSON.parse(line)
         return [parsed]
@@ -77,9 +94,129 @@ async function collectSessionPaths(
     })
     return extractToolPaths(events, root)
   } catch {
-    // JSONL 是降级数据源；文件不存在或不可读时保持可解释的空结果。
+    // JSONL/Zstd 是降级数据源；文件不存在、损坏或不可读时保持可解释的空结果。
     return new Set()
   }
+}
+
+/** 经 DSH 原生 sessionQuery 被动读取未激活会话事件，不触发会话激活或写租约。 */
+async function readPassiveSessionEvents(dshContext: unknown, sessionId: string): Promise<readonly unknown[] | undefined> {
+  const sessionQuery = readService(dshContext, 'sessionQuery')
+  if (!isRecord(sessionQuery)) return undefined
+  if (typeof sessionQuery.observeSession === 'function') {
+    try {
+      const observation: unknown = await (sessionQuery.observeSession as (
+        id: string,
+        options?: { readonly projectionMode?: 'none' | 'all' },
+      ) => Promise<unknown>)(sessionId, { projectionMode: 'none' })
+      try {
+        if (isRecord(observation) && Array.isArray(observation.events)) return observation.events
+      } finally {
+        disposeObservation(observation)
+      }
+    } catch {
+      // 查询失败时继续尝试其他被动读取路径。
+    }
+  }
+  if (typeof sessionQuery.readSession === 'function') {
+    try {
+      const loaded: unknown = await (sessionQuery.readSession as (id: string) => Promise<unknown>)(sessionId)
+      if (isRecord(loaded) && Array.isArray(loaded.events)) return loaded.events
+    } catch {
+      // 读取失败时回退到持久化文件定位。
+    }
+  }
+  return undefined
+}
+
+function disposeObservation(observation: unknown): void {
+  if (!isRecord(observation)) return
+  try {
+    const symbolDispose = Reflect.get(observation, Symbol.dispose)
+    if (typeof symbolDispose === 'function') {
+      (symbolDispose as () => void).call(observation)
+      return
+    }
+    if (typeof observation.dispose === 'function') (observation.dispose as () => void)()
+  } catch {
+    // 租约释放异常不覆盖已读取结果。
+  }
+}
+
+async function findPersistedLogPath(dshContext: unknown, sessionId: string): Promise<string | undefined> {
+  const persistence = readService(dshContext, 'sessionPersistence')
+  if (!isRecord(persistence) || typeof persistence.stat !== 'function') return undefined
+  try {
+    const snapshot: unknown = await (persistence.stat as (id: string) => Promise<unknown>)(sessionId)
+    if (!isRecord(snapshot)) return undefined
+    const location = isRecord(snapshot.location) ? snapshot.location : undefined
+    if (typeof location?.path === 'string' && /\.jsonl(?:\.zstd)?$/iu.test(location.path.trim())) {
+      return location.path.trim()
+    }
+    return findJsonlReference(snapshot)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 按 RFC 8878 边界解包 DSH 多帧拼接的 `.jsonl.zstd` 会话日志。
+ * 若末尾存在未写完的截断帧，保留前面所有完整帧而不整份失败。
+ */
+function decodeZstdLog(bytes: Buffer): string {
+  const chunks: Buffer[] = []
+  let offset = 0
+  while (offset + 4 <= bytes.length) {
+    const magic = bytes.readUInt32LE(offset)
+    if (((magic & ZSTD_SKIPPABLE_MAGIC_MASK) >>> 0) === ZSTD_SKIPPABLE_MAGIC_PREFIX) {
+      if (offset + 8 > bytes.length) break
+      const frameSize = bytes.readUInt32LE(offset + 4)
+      const end = offset + 8 + frameSize
+      if (end > bytes.length) break
+      offset = end
+      continue
+    }
+    if (magic !== ZSTD_FRAME_MAGIC) break
+    const end = scanZstdFrameEnd(bytes, offset)
+    if (end === null) break
+    chunks.push(zstdDecompressSync(bytes.subarray(offset, end)))
+    offset = end
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+function scanZstdFrameEnd(bytes: Buffer, start: number): number | null {
+  let offset = start + 4
+  if (offset >= bytes.length) return null
+  const descriptor = bytes[offset++]!
+  if ((descriptor & 0x18) !== 0) return null
+  const fcsFlag = descriptor >>> 6
+  const singleSegment = (descriptor & 0x20) !== 0
+  const contentChecksum = (descriptor & 0x04) !== 0
+  const dictIdFlag = descriptor & 0x03
+  const windowBytes = singleSegment ? 0 : 1
+  const dictIdBytes = dictIdFlag === 3 ? 4 : dictIdFlag
+  const fcsBytes = fcsFlag === 0 ? (singleSegment ? 1 : 0) : (1 << fcsFlag)
+  offset += windowBytes + dictIdBytes + fcsBytes
+  if (offset > bytes.length) return null
+  for (;;) {
+    if (offset + 3 > bytes.length) return null
+    const header = bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16)
+    offset += 3
+    const lastBlock = (header & 1) !== 0
+    const blockType = (header >>> 1) & 3
+    if (blockType === 3) return null
+    const blockSize = header >>> 3
+    const payloadSize = blockType === 1 ? 1 : blockSize
+    offset += payloadSize
+    if (offset > bytes.length) return null
+    if (lastBlock) break
+  }
+  if (contentChecksum) {
+    offset += 4
+    if (offset > bytes.length) return null
+  }
+  return offset
 }
 
 function snapshotEvents(value: unknown): readonly unknown[] {
@@ -293,7 +430,7 @@ function collectInputPaths(value: unknown, workspaceRoot: string | null, paths: 
     }
     if (isRecord(value)) {
       for (const [key, nested] of Object.entries(value)) {
-        if (PATH_KEYS.has(key)) collectPathValues(nested, workspaceRoot, paths)
+        if (PATH_KEYS.has(key.toLowerCase())) collectPathValues(nested, workspaceRoot, paths)
         else collectInputPaths(nested, workspaceRoot, paths)
       }
     }

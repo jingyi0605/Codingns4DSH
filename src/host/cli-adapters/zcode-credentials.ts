@@ -8,14 +8,16 @@ import { resolveZCodeDesktopRuntime } from './desktop-app-runtime.js'
 const hash = (value: string | Buffer): Buffer => createHash('sha256').update(value).digest()
 interface CredentialReadOptions {
   readonly credentialPath?: string
+  readonly installRoot?: string | null
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Read-only native key-store seam. No create, set, migration or export operation. */
   readonly readOsKey?: (path: string) => Promise<string | null>
 }
 
-async function readOsKey(credentialPath: string): Promise<string | null> {
-  const root = resolveZCodeDesktopRuntime()?.installRoot
-  if (!root || process.platform !== 'win32' || process.arch !== 'x64') return null
+async function readOsKey(credentialPath: string, installRoot: string | null | undefined): Promise<string | null> {
+  if (process.platform !== 'win32' || process.arch !== 'x64') return null
+  const root = installRoot === undefined ? resolveZCodeDesktopRuntime()?.installRoot : installRoot
+  if (!root) return null
   // Use ZCode's own shipped N-API provider and exact service/account derivation.
   // This is a read only lookup: an absent key must never be replaced or generated.
   const binary = join(root, 'resources', 'app.asar.unpacked', 'node_modules', '@napi-rs', 'keyring-win32-x64-msvc', 'keyring.win32-x64-msvc.node')
@@ -45,7 +47,7 @@ export async function decryptZcodeCredential(value: string, options: CredentialR
       if (!match) return null
       let key: Buffer
       if (match[1] === 'os') {
-        const secret = await (options.readOsKey ?? readOsKey)(path)
+        const secret = await (options.readOsKey ? options.readOsKey(path) : readOsKey(path, options.installRoot))
         if (!secret || !/^[A-Za-z0-9_-]{43}$/u.test(secret)) return null
         key = Buffer.from(secret, 'base64url')
       } else {

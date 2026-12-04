@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -79,6 +79,53 @@ function acpHarness(holdPrompt = false, interaction?: 'permission' | 'question')
 
 function detected() {
   return { status: 0, stdout: '2.165.0\n--acp  Start ACP', stderr: '' } as never
+}
+
+test('WorkBuddy macOS detection and sessions use Electron from the same app bundle', { skip: process.platform === 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codingns-wb-macos-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const contents = join(root, 'WorkBuddy AI.app', 'Contents')
+  const entry = join(contents, 'Resources/app.asar.unpacked/cli/bin/codebuddy')
+  const electron = join(contents, 'MacOS/Electron')
+  mkdirSync(dirname(entry), { recursive: true })
+  mkdirSync(dirname(electron), { recursive: true })
+  symlinkSync(process.execPath, electron)
+  writeFileSync(entry, `
+    if (process.env.ELECTRON_RUN_AS_NODE !== '1') process.exit(1)
+    if (process.argv[2] === '--version') console.log('2.165.0')
+    else if (process.argv[2] === '--help') console.log('--acp  Start ACP')
+    else process.exit(1)
+  `)
+  const acp = acpHarness()
+  const driver = new WorkBuddyCliDriver({
+    platform: 'darwin', commandPath: entry, configRoot: join(root, 'config'),
+    environment: { WORKBUDDY_ELECTRON_PATH: '' }, spawn: acp.run,
+  })
+  t.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '2.165.0', command: entry })
+  for await (const event of driver.executeTurn({ sessionId: 'macos', messages: [], prompt: 'test' })) void event
+  assert.equal(acp.launches[0]?.command, electron)
+  assert.equal(acp.launches[0]?.args[2], entry)
+  assert.equal(acp.launches[0]?.options.env?.ELECTRON_RUN_AS_NODE, '1')
+})
+
+for (const { probe, dependency, diagnostic } of [
+  { probe: '--help', dependency: '@vendor/missing', diagnostic: 'WorkBuddy CLI --help 探测失败：缺少依赖 @vendor/missing' },
+  { probe: '--version', dependency: '/private/runtime/missing.cjs', diagnostic: 'WorkBuddy CLI --version 探测失败：缺少 Node.js 依赖' },
+]) {
+  test(`WorkBuddy reports a failed ${probe} probe with a sanitized diagnostic`, async (t) => {
+    const driver = new WorkBuddyCliDriver({
+      platform: 'darwin', commandPath: '/fixture/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy',
+      environment: { WORKBUDDY_ELECTRON_PATH: '' },
+      spawnSync: ((_command: string, args: readonly string[]) => args.includes(probe)
+        ? { status: 1, stdout: '--acp  Start ACP', stderr: `Error: Cannot find module '${dependency}'\nRequire stack:\n- /private/runtime/cli` }
+        : detected()) as never,
+    })
+    t.after(() => driver.dispose())
+    assert.deepEqual(await driver.detect(), { installed: false, version: null, command: null })
+    assert.equal(driver.getDiscoveryFailure(), 'launch')
+    assert.equal(driver.getDiscoveryDiagnostic(), diagnostic)
+  })
 }
 
 test('WorkBuddy 默认直接启动同安装 Electron，无桌面 sidecar 也能完成首轮及恢复', async (t) => {

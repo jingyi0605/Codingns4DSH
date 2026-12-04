@@ -6,8 +6,8 @@ import type {
   CodingNsCliModel,
   CodingNsCliModelCatalog,
 } from '../../shared/contracts/cli-adapter.js'
-import type { FeaturePanelProps, CodingNsClientFeatureModule } from './types.js'
-import type { CliManagementOperation } from '../../shared/contracts/cli-management.js'
+import type { FeaturePanelProps, CodingNsClientFeatureModule, CodingNsRpcClient } from './types.js'
+import type { CliManagementOperation, ZcodeInstallDirectoryResult } from '../../shared/contracts/cli-management.js'
 import type { PeerHostClientRecord } from '../../shared/contracts/peer-host.js'
 import { createVirtualSessionId } from '../../shared/contracts/peer-host.js'
 import { normalizeSubagentBridgeSettings, SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS } from '../../shared/contracts/config.js'
@@ -374,6 +374,16 @@ export function CliAdaptersContent({ services, enabled, snapshot, notify }: Feat
   }, [disabled, selected, requestContext, catalogAvailable, modelCatalogRevision])
 
   const buttonStyle = { ...dshSettingsButtonStyle, cursor: disabled ? 'not-allowed' : 'pointer' }
+  const zcodeDirectorySaved = (value: readonly CodingNsCliAdapterDescriptor[]): void => {
+    invalidateModelCatalogCache(services.rpc, 'zcode')
+    invalidateModelCatalogCache(catalogRpc, 'zcode')
+    notifyAdapterCatalogChanged(services.rpc)
+    if (currentRequest.current !== requestContext) return
+    setCatalog(value)
+    setSelected(current => current?.id === 'zcode' ? value.find(entry => entry.id === 'zcode') ?? current : current)
+    setCatalogError('')
+    notifyAdapterCatalogChanged(catalogRpc)
+  }
   const refreshManagedCatalog = async (operation?: CliManagementOperation): Promise<void> => {
     if (currentRequest.current !== requestContext || peerHostId !== null) return
     const succeeded = operation?.state === 'succeeded'
@@ -515,6 +525,9 @@ export function CliAdaptersContent({ services, enabled, snapshot, notify }: Feat
       onClose: () => setSelected(null),
       buttonStyle,
       t,
+      ...(peerHostId === null && !disabled && selected.id === 'zcode' ? {
+        installDirectorySetting: createElement(ZcodeInstallDirectorySetting, { rpc: catalogRpc, t, onSaved: zcodeDirectorySaved }),
+      } : {}),
     }),
     !disabled && peerHostId === null && managementAdapter !== null && createElement(CliManagementDialog, {
       key: `management:${managementAdapter.id}`, adapter: managementAdapter, rpc: catalogRpc, hostLabel, t, visible: managementVisible,
@@ -577,9 +590,10 @@ interface AdapterDetailsDialogProps {
   readonly onClose: () => void
   readonly buttonStyle: CSSProperties
   readonly t: ReturnType<typeof useCodingNsTranslator>
+  readonly installDirectorySetting?: ReactElement
 }
 
-function AdapterDetailsDialog({ adapter, hostLabel, models, modelsError, loading, onClose, buttonStyle, t }: AdapterDetailsDialogProps): ReactElement {
+function AdapterDetailsDialog({ adapter, hostLabel, models, modelsError, loading, onClose, buttonStyle, t, installDirectorySetting }: AdapterDetailsDialogProps): ReactElement {
   return createElement(CliSettingsDialog, { titleId: 'codingns-cli-adapter-title', onClose },
     createElement('div', {
       style: { padding: 20 },
@@ -588,6 +602,7 @@ function AdapterDetailsDialog({ adapter, hostLabel, models, modelsError, loading
         createElement('h3', { id: 'codingns-cli-adapter-title', style: { margin: 0, fontSize: uiFontSize(18) } }, adapter.name),
       createElement('button', { type: 'button', onClick: onClose, style: buttonStyle, 'aria-label': t('cli.closeDetails') }, t('cli.closeDetails')),
       ),
+      installDirectorySetting,
       createElement('dl', { style: { display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '8px 16px', margin: '20px 0' } },
         createElement('dt', undefined, t('cli.agentHost')), createElement('dd', { style: { margin: 0, overflowWrap: 'anywhere' } }, hostLabel),
         createElement('dt', undefined, t('cli.installStatus')), createElement('dd', { style: { margin: 0 } }, adapterStatus(adapter, t)),
@@ -618,6 +633,67 @@ function AdapterDetailsDialog({ adapter, hostLabel, models, modelsError, loading
         createElement('button', { type: 'button', onClick: onClose, style: buttonStyle }, t('cli.done')),
       ),
     ),
+  )
+}
+
+export function ZcodeInstallDirectorySetting({ rpc, t, onSaved }: {
+  readonly rpc: CodingNsRpcClient
+  readonly t: ReturnType<typeof useCodingNsTranslator>
+  readonly onSaved: (catalog: readonly CodingNsCliAdapterDescriptor[]) => void
+}): ReactElement {
+  const [saved, setSaved] = useState<string | null>(null)
+  const [directory, setDirectory] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const busy = useRef(false)
+  useEffect(() => {
+    const abort = new AbortController()
+    setSaved(null)
+    setError('')
+    void callCliRpc<string>(rpc, 'management/zcode-directory/get', {}, AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]))
+      .then(value => { if (!abort.signal.aborted) { setSaved(value); setDirectory(value) } })
+      .catch(error => { if (!abort.signal.aborted) setError(errorMessage(error)) })
+    return () => abort.abort()
+  }, [rpc])
+
+  const save = async (value: string): Promise<void> => {
+    if (saved === null || busy.current) return
+    busy.current = true
+    setSaving(true)
+    setError('')
+    try {
+      const result = await callCliRpc<ZcodeInstallDirectoryResult>(rpc, 'management/zcode-directory/set', { directory: value }, AbortSignal.timeout(120_000))
+      setSaved(result.directory)
+      setDirectory(result.directory)
+      onSaved(result.catalog)
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      busy.current = false
+      setSaving(false)
+    }
+  }
+
+  return createElement('form', {
+    style: { display: 'grid', gap: 8, marginTop: 16 },
+    onSubmit: (event: { preventDefault(): void }) => { event.preventDefault(); void save(directory) },
+    'aria-busy': saving,
+  },
+    createElement('label', { htmlFor: 'codingns-zcode-install-directory' }, t('cli.zcodeInstallDirectory.label')),
+    createElement('input', {
+      id: 'codingns-zcode-install-directory', type: 'text', value: directory, disabled: saved === null || saving,
+      placeholder: 'D:\\Dev Tools\\ZCode', spellCheck: false, style: { ...dshSettingsFieldStyle, width: '100%' },
+      'aria-describedby': 'codingns-zcode-install-directory-help',
+      onChange: (event: { currentTarget: { value: string } }) => setDirectory(event.currentTarget.value),
+    }),
+    createElement('div', { id: 'codingns-zcode-install-directory-help', style: dshSettingsHelpStyle }, t('cli.zcodeInstallDirectory.help')),
+    createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+      createElement('button', { type: 'submit', disabled: saved === null || saving || directory.trim() === saved, style: dshSettingsButtonStyle },
+        t(saving ? 'cli.zcodeInstallDirectory.saving' : 'cli.zcodeInstallDirectory.save')),
+      saved !== null && saved !== '' && createElement('button', { type: 'button', disabled: saving, style: dshSettingsButtonStyle, onClick: () => { void save('') } },
+        t('cli.zcodeInstallDirectory.automatic')),
+    ),
+    error && createElement('div', { role: 'alert', style: { color: dshThemeColor.error } }, error),
   )
 }
 

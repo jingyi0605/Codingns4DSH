@@ -17,6 +17,8 @@ import { GrokBuildDriver } from './grok-driver.js'
 import { OpenCodeDriver } from './opencode-driver.js'
 import { MiniMaxCodeDriver } from './mcode-driver.js'
 import { ZcodeAppServerDriver } from './zcode-driver.js'
+import { resolveZCodeDesktopRuntime, validateZcodeInstallDirectory, ZCODE_INSTALL_DIRECTORY_ERROR } from './desktop-app-runtime.js'
+import type { ZcodeInstallDirectoryResult } from '../../shared/contracts/cli-management.js'
 import { CodeBuddyCliDriver, WorkBuddyCliDriver } from './codebuddy-driver.js'
 import { CursorCliDriver } from './cursor-driver.js'
 import { KiroCliDriver } from './kiro-driver.js'
@@ -76,6 +78,7 @@ import { translationFailure } from '../features/session-translation-runtime.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/session-model-selection-adapter.js'
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
+import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/host/external-compaction-pressure-adapter.js'
 import { hostBrowserText, resolveHostPushLocale } from '../browser-text.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
@@ -123,11 +126,14 @@ export function createCliAdaptersFeature(options: {
         { capability: 'agent-team.external-lead', required: false, fallback: 'degrade' },
         { capability: 'session.external-model-selection', required: false, fallback: 'degrade' },
         { capability: 'session.external-compaction', required: false, fallback: 'degrade' },
+        { capability: 'session.external-compaction-pressure', required: false, fallback: 'degrade' },
         { capability: 'session.external-performance', required: false, fallback: 'degrade' },
       ],
     },
     async start(context) {
       const lifetime = new AbortController()
+      let zcodeInstallDirectory = context.services.settings?.get().zcodeInstallDirectory?.trim() ?? ''
+      const zcode = new ZcodeAppServerDriver({ installDirectory: () => zcodeInstallDirectory })
       const magpieSessionRouting = createMagpieSessionRouting()
       context.resources.add(() => magpieSessionRouting.dispose())
       const antigravitySubscription = new AntigravitySubscriptionService()
@@ -136,7 +142,10 @@ export function createCliAdaptersFeature(options: {
       const buildSubscriptions = (settings: CodingNsSettings | undefined): ProviderSubscriptionService => {
         const timeoutMs = normalizeSubscriptionUsageSettings(settings?.subscriptionUsage).timeoutSecs * 1000
         antigravitySubscription.setTimeoutMs(timeoutMs)
-        return new ProviderSubscriptionService({ commandCode: new CommandCodeSubscriptionService({ timeoutMs }), timeoutMs, antigravityService: antigravitySubscription })
+        return new ProviderSubscriptionService({
+          commandCode: new CommandCodeSubscriptionService({ timeoutMs }), timeoutMs, antigravityService: antigravitySubscription,
+          zcode: { resolveRuntime: () => resolveZCodeDesktopRuntime(zcodeInstallDirectory) },
+        })
       }
       let subscriptions: Pick<ProviderSubscriptionService, 'read' | 'reset'> = options.subscriptions ?? buildSubscriptions(context.services.settings?.get())
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
@@ -222,7 +231,7 @@ export function createCliAdaptersFeature(options: {
         new OpenCodeDriver(),
         new GrokBuildDriver(),
         new MiniMaxCodeDriver(),
-        new ZcodeAppServerDriver(),
+        zcode,
         new CodeBuddyCliDriver(),
         new WorkBuddyCliDriver(),
         new CursorCliDriver(),
@@ -356,8 +365,14 @@ export function createCliAdaptersFeature(options: {
       )
       context.resources.add(installBackgroundTurnDelivery(registry, nativeSessions))
       if (context.services.dshContext !== undefined && context.services.dshVersion !== undefined) {
-        const compaction = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
-          .getProfile(context.services.dshContext).capabilities.get('session.external-compaction')?.value as SessionCompactionAdapter | undefined
+        const capabilities = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
+          .getProfile(context.services.dshContext).capabilities
+        const pressure = capabilities.get('session.external-compaction-pressure')?.value as ExternalCompactionPressureAdapter | undefined
+        if (pressure !== undefined) context.resources.add(pressure.install(provider => {
+          const adapterId = fromCliProviderId(provider)
+          return adapterId !== undefined && registry.isEnabled(adapterId)
+        }))
+        const compaction = capabilities.get('session.external-compaction')?.value as SessionCompactionAdapter | undefined
         if (compaction !== undefined) context.resources.add(compaction.install({
           supports(sessionId) {
             const session = nativeSessions?.get(sessionId)
@@ -428,12 +443,34 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(() => interactionTranslation.dispose())
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
       context.resources.add(() => zcodeSubagents.dispose())
+      const setZcodeInstallDirectory = async (payload: unknown, signal?: AbortSignal): Promise<ZcodeInstallDirectoryResult> => {
+        const settings = context.services.settings
+        if (settings === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Host settings are unavailable.')
+        const value = asRecord(payload)?.directory
+        if (typeof value !== 'string') throw new CodingNsRpcError('CODINGNS_CLI_INVALID_INSTALL_DIRECTORY', ZCODE_INSTALL_DIRECTORY_ERROR)
+        const input = value.trim()
+        const release = registry.beginMaintenance('zcode')
+        try {
+          const directory = input === '' ? '' : validateZcodeInstallDirectory(input)
+          if (directory === null) throw new CodingNsRpcError('CODINGNS_CLI_INVALID_INSTALL_DIRECTORY', ZCODE_INSTALL_DIRECTORY_ERROR)
+          if (zcode.hasPendingBackgroundTurns) throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'Wait for ZCode to finish its background turns before changing its installation.')
+          signal?.throwIfAborted()
+          await settings.update({ zcodeInstallDirectory: directory })
+          zcodeInstallDirectory = directory
+          const catalog = await registry.refreshCatalog('zcode', { afterPending: true })
+          return { directory, catalog: updates.catalog(teamCatalog(catalog)) }
+        } finally {
+          release()
+        }
+      }
       context.resources.add(context.services.rpc.register('cli', async (action, payload, rpcContext) => {
         const rpcSignal = asRecord(rpcContext)?.signal
         const signal = isAbortSignal(rpcSignal) ? rpcSignal : undefined
         switch (action) {
           case 'subagent/state': return zcodeSubagents.read(payload)
           case 'subagent/agent': return zcodeSubagents.readAgent(payload)
+          case 'management/zcode-directory/get': return zcodeInstallDirectory
+          case 'management/zcode-directory/set': return setZcodeInstallDirectory(payload, signal)
           case 'management/plan':
           case 'management/start':
           case 'management/status':

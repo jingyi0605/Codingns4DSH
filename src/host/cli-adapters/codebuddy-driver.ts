@@ -1,7 +1,7 @@
 import { runAsyncCommand } from './process-utils.js'
 import { failedDetection, probeFailure } from './binary-detection.js'
 import type { CodingNsCliDetection } from '../../shared/contracts/cli-adapter.js'
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { spawn, spawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
@@ -756,17 +756,18 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
 
   private async detectCommand(command: string, electronOverride?: string): Promise<{ installed: true; version: string; command: string } | null> {
     try {
-      const windowsWorkBuddy = this.platform === 'win32' && this.profile.bundledInApp
+      const { bundledInApp, displayName } = this.profile
       // Windows 安装包中的无后缀入口是 Node 脚本；缺失入口不能交给
       // cmd（或 Electron）后误报为启动失败。
-      if (windowsWorkBuddy && !statSync(command).isFile()) return null
-      const runtime = windowsWorkBuddy
-        ? workBuddyWindowsRuntime(command, electronOverride ?? this.workbuddyElectronPath, this.environment)
+      if (this.platform === 'win32' && bundledInApp && !statSync(command).isFile()) return null
+      const environment = this.runtimeEnvironment(command)
+      const runtime = bundledInApp
+        ? workBuddyRuntime(command, electronOverride ?? this.workbuddyElectronPath, this.platform, environment)
         : undefined
       const args = runtime === undefined ? [] : [command]
       const options: SpawnSyncOptions = {
         encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: runtime === undefined && WINDOWS,
-        env: { ...this.runtimeEnvironment(command), ...(runtime === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }) },
+        env: runtime === undefined ? environment : { ...environment, ELECTRON_RUN_AS_NODE: '1' },
       }
       const result = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--version'], options) as SpawnSyncReturns<string>
       const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
@@ -774,13 +775,13 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       if (result.status === 0 && version !== undefined) {
         const help = await runAsyncCommand(this.runSpawnSync, runtime ?? command, [...args, '--help'], options) as SpawnSyncReturns<string>
         const helpOutput = `${help.stdout ?? ''}\n${help.stderr ?? ''}`
-        if (!/--acp(?:[\s=]|$)/u.test(helpOutput)) {
+        if (help.status !== 0 || !/--acp(?:[\s=]|$)/u.test(helpOutput)) {
           this.detectionFailure = help.status === 0 ? 'protocol' : probeFailure(help, true) ?? 'launch'
           this.detectionDiagnostic = help.status === 0
-            ? `${this.profile.displayName} CLI 不支持 ACP 协议`
-            : summarizeCliFailure(this.profile.displayName, helpOutput, this.profile.bundledInApp)
-          if (this.profile.bundledInApp && help.status !== 0 && this.detectionDiagnostic !== undefined) {
-            console.warn(`[codingns] ${this.profile.displayName} 探测降级（--help 退出码 ${help.status ?? 'null'}）：${this.detectionDiagnostic}`)
+            ? `${displayName} CLI 不支持 ACP 协议`
+            : summarizeCliFailure(displayName, helpOutput, bundledInApp ? '--help' : undefined)
+          if (bundledInApp && help.status !== 0 && this.detectionDiagnostic !== undefined) {
+            console.warn(`[codingns] ${displayName} 探测降级（--help 退出码 ${help.status ?? 'null'}）：${this.detectionDiagnostic}`)
           }
           return null
         }
@@ -793,9 +794,9 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       const absolute = isPlatformAbsolutePath(command, this.platform)
       const detectionFailure = probeFailure(result, absolute) ?? (runtime === undefined ? undefined : 'launch')
       this.detectionFailure = detectionFailure
-      const failure = this.profile.bundledInApp
-        ? (detectionFailure === undefined ? undefined : summarizeCliFailure(this.profile.displayName, output, true))
-        : summarizeCliFailure(this.profile.displayName, output, false)
+      const failure = bundledInApp
+        ? (detectionFailure === undefined ? undefined : summarizeCliFailure(displayName, output, '--version'))
+        : summarizeCliFailure(displayName, output)
       if (failure !== undefined) this.detectionDiagnostic = failure
       if (this.profile.bundledInApp && detectionFailure !== undefined && this.detectionDiagnostic !== undefined) {
         console.warn(`[codingns] ${this.profile.displayName} 探测降级（--version 退出码 ${result.status ?? 'null'}）：${this.detectionDiagnostic}`)
@@ -1212,10 +1213,7 @@ function workBuddyDirectLaunchSpec(
   platform: NodeJS.Platform,
   environment: Readonly<Record<string, string | undefined>>,
 ): Pick<JsonRpcProcessOptions, 'command' | 'args' | 'env' | 'shell'> {
-  const appRoot = platform === 'darwin' ? cliCommand.match(/^(.*\.app)\/Contents\/Resources\//u)?.[1] : undefined
-  const electron = platform === 'win32'
-    ? workBuddyWindowsRuntime(cliCommand, electronOverride, environment)
-    : electronOverride || environment.WORKBUDDY_ELECTRON_PATH?.trim() || (appRoot === undefined ? undefined : join(appRoot, 'Contents/MacOS/Electron'))
+  const electron = workBuddyRuntime(cliCommand, electronOverride, platform, environment)
   if (electron === undefined) return { command: cliCommand, args: ['--acp'], env: environment }
 
   const dist = join(dirname(dirname(cliCommand)), 'dist')
@@ -1268,7 +1266,7 @@ function workBuddyLaunchSpec(
       args: [cliPath, '--serve', '--setting-sources', 'user', '--strict-mcp-config'],
     }
   }
-  const electron = workBuddyWindowsRuntime(cliPath, electronOverride, environment)
+  const electron = workBuddyRuntime(cliPath, electronOverride, platform, environment)
   return {
     command: electron ?? cliPath,
     args: [...(electron === undefined ? [] : [cliPath]), '--serve', '--setting-sources', 'user', '--strict-mcp-config'],
@@ -1297,14 +1295,20 @@ function findWorkBuddyWindowsExecutable(root: string): string | undefined {
 }
 
 /** 只将应用内置脚本交给同一安装的 Electron；exe/cmd 入口仍直接执行。 */
-function workBuddyWindowsRuntime(
+function workBuddyRuntime(
   cliPath: string,
   electronOverride: string | undefined,
+  platform: NodeJS.Platform,
   environment: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
-  if (/\.(?:exe|com|cmd|bat)$/iu.test(cliPath)) return undefined
+  if (platform === 'win32' && /\.(?:exe|com|cmd|bat)$/iu.test(cliPath)) return undefined
   const explicit = electronOverride || environmentValue(environment, 'WORKBUDDY_ELECTRON_PATH')?.trim()
   if (explicit) return explicit
+  if (platform === 'darwin') {
+    const root = cliPath.match(/^(.*\.app)\/Contents\/Resources\//u)?.[1]
+    return root === undefined ? undefined : join(root, 'Contents/MacOS/Electron')
+  }
+  if (platform !== 'win32') return undefined
   const root = cliPath.match(/^(.*)[\\/]resources[\\/]app\.asar\.unpacked[\\/]cli[\\/]bin[\\/]codebuddy$/iu)?.[1]
   if (root === undefined) return undefined
   return findWorkBuddyWindowsExecutable(root) ?? win32.join(root, 'WorkBuddy.exe')
@@ -1388,7 +1392,7 @@ function bundledWorkBuddyCommands(platform: NodeJS.Platform, environment: Readon
       join(homedir(), 'Applications/WorkBuddy AI.app'),
       join(homedir(), 'Applications/WorkBuddy.app'),
     ]
-    return roots.flatMap((root) => workBuddyBundledCommandsInRoot(root, platform))
+    return roots.flatMap((root) => workBuddyBundledCommandsInRoot(root, platform)).filter(existsSync)
   }
   if (platform === 'win32') {
     const userProfile = environmentValue(environment, 'USERPROFILE')?.trim()
@@ -1501,12 +1505,20 @@ function readCodeBuddyAuthDomain(home: string, environment: Readonly<Record<stri
   }
 }
 
-function summarizeCliFailure(displayName: string, output: string, bundledInApp = false): string | undefined {
-  if (bundledInApp) {
-    if (/Cannot find module/u.test(output)) {
-      return `检测到 ${displayName}，但内置 CLI 不可执行（缺少模块，可能为桌面端 CLI 打包不完整）。请重新安装 ${displayName}，或显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 后重新检测。`
+function summarizeCliFailure(displayName: string, output: string, probe?: '--version' | '--help'): string | undefined {
+  if (output.trim().length === 0) return undefined
+  if (probe !== undefined) {
+    const failure = `${displayName} CLI ${probe} 探测失败`
+    if (/Cannot find (?:module|package) ['"](\.\.[\\/]dist[\\/]codebuddy(?:\.[a-z]+)?)['"]/iu.test(output)) {
+      return `检测到 ${displayName}，但内置 CLI 不可执行（启动器缺少 ../dist/codebuddy，可能为桌面端 CLI 打包不完整）。请重新安装 ${displayName}，或显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 后重新检测。`
     }
-    return `检测到 ${displayName}，但内置 CLI 不可执行。请重新安装 ${displayName}，或显式配置 WORKBUDDY_CLI_PATH 与 WORKBUDDY_ELECTRON_PATH 后重新检测。`
+    if (/Cannot find (?:module|package)\b/u.test(output)) {
+      const dependency = output.match(/Cannot find (?:module|package) ['"]((?:@[\w-][\w.-]*\/)?[\w-][\w.-]*)['"]/u)?.[1]
+      return dependency !== undefined && dependency.length <= 100
+        ? `${failure}：缺少依赖 ${dependency}`
+        : `${failure}：缺少 Node.js 依赖`
+    }
+    return `${failure}，请检查 WorkBuddy 应用的内置 CLI`
   }
   if (/Cannot find module ['"]esbuild['"]/u.test(output)) {
     return `${displayName} CLI 启动失败：缺少依赖 esbuild，请重新安装 CLI`
@@ -1514,7 +1526,6 @@ function summarizeCliFailure(displayName: string, output: string, bundledInApp =
   if (/Cannot find module/u.test(output)) {
     return `${displayName} CLI 启动失败：缺少 Node.js 依赖，请重新安装 CLI`
   }
-  if (output.trim().length === 0) return undefined
   return `${displayName} CLI 启动失败，请检查命令输出`
 }
 

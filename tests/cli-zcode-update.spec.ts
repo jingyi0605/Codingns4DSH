@@ -4,11 +4,12 @@ import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { managementMethods, automaticUpdateMethod, type ManagementCommand } from '../src/host/cli-adapters/management-methods.js'
 import { CliManagementService } from '../src/host/cli-adapters/management.js'
 import { runZcodeUpdate, zcodeUpdateRoot } from '../src/host/cli-adapters/zcode-update.js'
-import { readZcodePackagedVersion } from '../src/host/cli-adapters/desktop-app-runtime.js'
+import { readZcodePackagedVersion, resolveZCodeDesktopRuntime } from '../src/host/cli-adapters/desktop-app-runtime.js'
 import { ZcodeAppServerDriver } from '../src/host/cli-adapters/zcode-driver.js'
 import type { CodingNsCliAdapterDescriptor } from '../src/shared/contracts/cli-adapter.js'
 
@@ -145,6 +146,56 @@ test('installed ZCode version comes from package metadata without launching the 
   assert.equal(readZcodePackagedVersion(resources), '3.15.4', 'current official ASAR indexes exceed 4 MiB')
   await writeFile(join(resources, 'app.asar'), Buffer.from('invalid archive'))
   assert.equal(readZcodePackagedVersion(resources), null)
+})
+
+test('ZCode uses a configured folder with spaces ahead of PATH and restores auto-detection when cleared', async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'codingns-zcode-install-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const installRoot = join(directory, 'Dev Tools', 'ZCode')
+  const resources = join(installRoot, 'resources')
+  const entry = join(resources, 'glm', 'zcode.cjs')
+  const incompleteRoot = join(directory, 'Incomplete')
+  await mkdir(join(incompleteRoot, 'resources', 'glm', 'zcode.cjs'), { recursive: true })
+  await mkdir(join(resources, 'glm'), { recursive: true })
+  await writeFile(entry, '')
+  await writePackage(resources, '3.15.4')
+
+  assert.equal(resolveZCodeDesktopRuntime('', [incompleteRoot, installRoot])?.entry, entry)
+  assert.equal(resolveZCodeDesktopRuntime(incompleteRoot, [installRoot]), null)
+  assert.equal(resolveZCodeDesktopRuntime('relative/path', [installRoot]), null)
+
+  let selected = installRoot
+  let pathProbes = 0
+  const launches: unknown[] = []
+  const driver = new ZcodeAppServerDriver({
+    desktopRuntime: null,
+    installDirectory: () => selected,
+    binaries: ['zcode-on-path'],
+    spawnSync: (() => { pathProbes++; return { status: 0, stdout: 'zcode 3.13.0', stderr: '' } }) as never,
+    spawn: ((command: string, args: string[], options: { shell: boolean }) => {
+      launches.push({ command, args, shell: options.shell })
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      return { stdout, stderr, stdin: { write(line: string) {
+        const { id } = JSON.parse(line)
+        stdout.write(JSON.stringify({ id, result: { sessions: [{ sessionId: 'sess_custom' }] } }) + '\n')
+      } }, kill() { stdout.end(); stderr.end(); return true } }
+    }) as never,
+  })
+  context.after(() => driver.dispose())
+  assert.deepEqual(await driver.detect(), { installed: true, version: '3.15.4', command: entry })
+  assert.equal((await driver.probeSession({ sessionId: 'dsh-session', providerSessionId: 'sess_custom' })).state, 'available')
+  assert.deepEqual(launches, [{ command: process.execPath, args: [entry, 'app-server'], shell: false }])
+  selected = incompleteRoot
+  const invalid = await driver.detect()
+  assert.equal(invalid.installed, false)
+  assert.match(invalid.diagnostic ?? '', /installation folder/u)
+  assert.equal((await driver.probeSession({ sessionId: 'dsh-session', providerSessionId: 'sess_custom' })).state, 'unknown')
+  assert.equal(launches.length, 1)
+  assert.equal(pathProbes, 0)
+  selected = ''
+  assert.deepEqual(await driver.detect(), { installed: true, version: '3.13.0', command: 'zcode-on-path' })
+  assert.equal(pathProbes, 1)
 })
 
 test('macOS management resolves a readable bundled script without executable permission', { skip: process.platform === 'win32' }, async context => {

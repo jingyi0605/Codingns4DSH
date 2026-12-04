@@ -291,11 +291,12 @@ export class CodingNsCliAdapterRegistry {
   }
 
   /** 仅设置页显式重新检测；并发请求合并，已有模型在重新检测后按需刷新。 */
-  async refreshCatalog(adapterId?: CodingNsCliAdapterId): Promise<CodingNsCliAdapterDescriptor[]> {
+  async refreshCatalog(adapterId?: CodingNsCliAdapterId, options: { readonly afterPending?: boolean } = {}): Promise<CodingNsCliAdapterDescriptor[]> {
     if (this.disposed) throw new Error('Agent 注册表已关闭')
     const drivers = adapterId === undefined ? [...this.drivers.values()] : [this.requireDriver(adapterId)]
     invalidateCommandEnvironment()
     await Promise.all(drivers.map(async (driver) => {
+      if (options.afterPending) await this.detectionRefreshes.get(driver.descriptor.id)
       await this.refreshDetection(driver)
       this.invalidateModelCache(driver.descriptor.id)
     }))
@@ -309,7 +310,7 @@ export class CodingNsCliAdapterRegistry {
     if (this.maintenanceAdapters.has(adapterId)
       || [...this.executingSessions.values()].includes(adapterId)
       || [...this.segmentedTurns.values()].some((turn) => turn.adapterId === adapterId)) {
-      throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'Wait for this Agent to finish its active tasks before installing or updating it.')
+      throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'Wait for this Agent to finish its active tasks before changing its installation.')
     }
     this.maintenanceAdapters.add(adapterId)
     return () => { this.maintenanceAdapters.delete(adapterId) }
@@ -736,6 +737,9 @@ export class CodingNsCliAdapterRegistry {
     }
     await this.awaitAutoCompaction(input.sessionId, input.signal)
     if (input.signal?.aborted || this.disposed) { yield { type: 'finish', reason: 'cancel' }; return }
+    if (this.maintenanceAdapters.has(input.adapterId)) {
+      throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'Wait for this Agent’s installation change to finish.')
+    }
     if (this.executingSessions.has(input.sessionId)) {
       throw new CodingNsRpcError('CODINGNS_CLI_INVALID_SESSION', '外部会话已有一轮执行正在进行')
     }

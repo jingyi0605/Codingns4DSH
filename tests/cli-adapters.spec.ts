@@ -13,6 +13,9 @@ import { CodingNsDshMessageProjector } from '../data/build/dist/host/cli-adapter
 import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
 import { CodingNsCliSessionStore } from '../data/build/dist/host/cli-adapters/session-store.js'
 import { CodingNsRpcTable } from '../data/build/dist/host/rpc-table.js'
+import { createCodingNsRpcHandler } from '../data/build/dist/host/rpc.js'
+import { ZcodeAppServerDriver } from '../data/build/dist/host/cli-adapters/zcode-driver.js'
+import { DEFAULT_CODINGNS_SETTINGS, type CodingNsSettings } from '../src/shared/contracts/config.js'
 import { FeatureRegistry } from '../data/build/dist/features/registry.js'
 import { CommandCodeSubscriptionService } from '../data/build/dist/host/cli-adapters/command-code-subscription.js'
 import { ClaudeCodeSubscriptionService, DeepseekSubscriptionService, OpenCodeSubscriptionService, ProviderSubscriptionService, Sub2ApiUsageService } from '../data/build/dist/host/cli-adapters/provider-subscription.js'
@@ -1924,6 +1927,67 @@ test('CLI 功能模块登记 cli RPC，停用后注销命名空间', async () =>
   assert.deepEqual(await table.resolve('cli/catalog')?.handler('catalog', {}), [])
   await features.disable('cliAdapters')
   assert.deepEqual(table.namespaces(), [])
+})
+
+test('only the Host owner can save, refresh and clear the ZCode installation folder', async context => {
+  const root = mkdtempSync(join(tmpdir(), 'codingns-zcode-settings-'))
+  context.after(() => rmSync(root, { recursive: true, force: true }))
+  const installRoot = join(root, 'Dev Tools', 'ZCode')
+  const entry = join(installRoot, 'resources', 'glm', 'zcode.cjs')
+  mkdirSync(join(installRoot, 'resources', 'glm'), { recursive: true })
+  writeFileSync(entry, '')
+
+  let value: CodingNsSettings = { ...DEFAULT_CODINGNS_SETTINGS }
+  const settings = {
+    get: () => value,
+    watch: () => () => {},
+    async update(patch: Partial<CodingNsSettings>) { value = { ...value, ...patch } },
+    async replace(next: CodingNsSettings) { value = next },
+  }
+  const table = new CodingNsRpcTable()
+  const registry = new CodingNsCliAdapterRegistry([new ZcodeAppServerDriver({
+    installDirectory: () => value.zcodeInstallDirectory ?? '',
+    desktopRuntime: null,
+    binaries: [],
+  })])
+  const features = new FeatureRegistry({ rpc: table, settings })
+  features.register(createCliAdaptersFeature({
+    registry,
+    magpieCommandStore: { async read() { return null }, async write() {} },
+    magpieDetection: { async detect() { return { state: 'missing' } } } as never,
+  }))
+  await features.start('cliAdapters')
+  context.after(() => features.disable('cliAdapters'))
+
+  const handler = createCodingNsRpcHandler(table, { connection: { browserPeer: {} } })
+  const owner = { principal: { kind: 'owner' } }
+  const peer = { principal: { kind: 'owner' }, scope: { kind: 'session' } }
+  const call = (action: 'get' | 'set', payload: unknown, caller: unknown = owner) =>
+    handler(`cli/management/zcode-directory/${action}`, payload, new AbortController().signal, caller)
+  const forbidden = await call('set', { directory: installRoot }, peer)
+  assert.equal(forbidden.ok ? undefined : forbidden.error.code, 'CODINGNS_RPC_FORBIDDEN')
+  assert.equal((await call('get', {}, peer)).ok, false)
+  assert.deepEqual(await call('get', {}), { ok: true, value: '' })
+
+  const unlock = registry.beginMaintenance('zcode')
+  try {
+    const busy = await call('set', { directory: installRoot })
+    assert.equal(busy.ok ? undefined : busy.error.code, 'CODINGNS_CLI_MANAGEMENT_BUSY')
+    assert.equal(value.zcodeInstallDirectory, undefined)
+  } finally { unlock() }
+
+  const saved = await call('set', { directory: installRoot })
+  assert.equal(saved.ok, true)
+  assert.equal(value.zcodeInstallDirectory, installRoot)
+  assert.equal((await registry.catalog())[0]?.command, entry)
+  assert.deepEqual(await call('get', {}), { ok: true, value: installRoot })
+  const invalid = await call('set', { directory: root })
+  assert.equal(invalid.ok ? undefined : invalid.error.code, 'CODINGNS_CLI_INVALID_INSTALL_DIRECTORY')
+  assert.equal(value.zcodeInstallDirectory, installRoot)
+
+  assert.equal((await call('set', { directory: '' })).ok, true)
+  assert.equal(value.zcodeInstallDirectory, '')
+  assert.equal((await registry.catalog())[0]?.installed, false)
 })
 
 test('Host 的普通 cli/models RPC 返回精确 Magpie 模型元数据', async (t) => {

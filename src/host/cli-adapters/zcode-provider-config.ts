@@ -13,6 +13,13 @@ export interface ZcodeProviderConfigOptions {
   readonly credentialsPath?: string
   readonly credentialSecret?: string
   readonly runtime?: CodingNsDesktopAppRuntime | null
+  readonly resolveRuntime?: () => CodingNsDesktopAppRuntime | null
+}
+
+function resolveZcodeProviderRuntime(options: ZcodeProviderConfigOptions): CodingNsDesktopAppRuntime | null {
+  if (options.runtime !== undefined) return options.runtime
+  if (options.resolveRuntime !== undefined) return options.resolveRuntime()
+  return options.homeDirectory === undefined ? resolveZCodeDesktopRuntime() : null
 }
 
 export interface ZcodeProviderConfig {
@@ -31,11 +38,13 @@ export function readZcodeProviderConfigs(providerId?: string, options: ZcodeProv
 }
 
 export async function readZcodeProviderConfigsAsync(providerId?: string, options: ZcodeProviderConfigOptions = {}): Promise<ZcodeProviderConfig[]> {
-  const configs = readProviderConfigs(providerId, options, value => value)
+  const runtime = resolveZcodeProviderRuntime(options)
+  const configs = readProviderConfigs(providerId, { ...options, runtime }, value => value)
   return Promise.all(configs.map(async config => {
     if (!config.source) return config
     const apiKey = await decryptZcodeCredential(config.source.apiKey, {
       credentialPath: resolveCredentialsPath(options),
+      installRoot: runtime?.installRoot ?? null,
       ...(options.credentialSecret ? { env: { ...process.env, ZCODE_CREDENTIAL_SECRET: options.credentialSecret } } : {}),
     })
     return { ...config, source: apiKey ? { ...config.source, apiKey } : null }
@@ -66,8 +75,7 @@ export async function readPreferredZcodeProviderConfig(options: ZcodeProviderCon
 
 function readProviderConfigs(providerId: string | undefined, options: ZcodeProviderConfigOptions, decode: (value: string) => string): ZcodeProviderConfig[] {
   const home = options.homeDirectory ?? homedir()
-  const runtime = options.runtime === undefined && options.homeDirectory === undefined
-    ? resolveZCodeDesktopRuntime() : options.runtime
+  const runtime = resolveZcodeProviderRuntime(options)
   const builtinPath = options.builtinProviderConfigPath
     ?? (options.homeDirectory === undefined ? process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE : undefined)
     ?? runtime?.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
