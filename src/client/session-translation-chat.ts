@@ -948,7 +948,10 @@ export function registerSessionTranslationChatUi(services: CodingNsClientService
         name: 'conversation.chat.node', key: 'assistant-step', priority: -100, locale: 'chat',
         // Inherit reactive policies without adopting native renderer callbacks
         // whose argument contracts differ from this translation renderer.
-        inject: (sessionId: string) => ({ hooks: nativeInject?.(sessionId).hooks, services, sessionId, translationT }),
+        inject: (sessionId: string) => {
+          const nativeHooks = nativeInject?.(sessionId)?.hooks
+          return { ...(nativeHooks === undefined ? {} : { hooks: nativeHooks }), services, sessionId, translationT }
+        },
       }, props => AssistantTranslationNodeView({ ...props, presentation })))))
     } catch (error) {
       for (const remove of removers.reverse()) remove()

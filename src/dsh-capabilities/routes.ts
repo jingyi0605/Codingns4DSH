@@ -70,7 +70,7 @@ export function createDshCapabilityRegistry(
       create: createBrowserEntryUrl })
     add({ id: 'session-external-compaction-021', capability: 'session.external-compaction', supportedDsh: '>=0.2.1-rc.5', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-rc.5',
       detect: supportsSessionCompaction, create: createSessionCompactionAdapter })
-    add({ id: 'session-external-compaction-pressure-basic', capability: 'session.external-compaction-pressure', supportedDsh: '>=0.2.2-alpha.2 <=0.2.3-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
+    add({ id: 'session-external-compaction-pressure-basic', capability: 'session.external-compaction-pressure', supportedDsh: '>=0.2.2-alpha.2 <=0.2.3-alpha.4', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
       detect: supportsExternalCompactionPressure, create: createExternalCompactionPressureAdapter })
     for (const [capability, id] of [['plugin.update.inspect', 'plugin-manager-inspect-021'], ['plugin.update.apply', 'plugin-manager-install-021']] as const) {
       add({ id, capability, supportedDsh: '>=0.2.1-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-rc.2',

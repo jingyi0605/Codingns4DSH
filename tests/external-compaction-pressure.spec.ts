@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { createExternalCompactionPressureAdapter, supportsExternalCompactionPressure } from '../src/dsh-capabilities/host/external-compaction-pressure-adapter.js'
@@ -39,9 +39,9 @@ const castContext = (ctx: Context) => ctx as unknown as {
 test('automatic compaction guard is scoped to the tested Host version and requires lifecycle hooks', () => {
   assert.equal(supportsExternalCompactionPressure({}), false)
   const ctx = { get() {}, on() {} }
-  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4']) {
+  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.2.3-alpha.5']) {
     const capability = createDshCapabilityRegistry(version, 'host', ctx).getProfile(ctx).capabilities.get('session.external-compaction-pressure')
-    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.2.3-alpha.4'].includes(version) ? 'unavailable' : 'ready', version)
+    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.2.3-alpha.5'].includes(version) ? 'unavailable' : 'ready', version)
   }
 })
 
@@ -121,13 +121,28 @@ const runtimeVersion = compactionManifest && existsSync(compactionManifest)
   ? JSON.parse(readFileSync(compactionManifest, 'utf8')).version
   : undefined
 
+function resolveRuntimePackage(baseDir: string, name: string): string {
+  const direct = join(baseDir, name, 'lib/index.js')
+  if (existsSync(direct)) return direct
+  const pnpmDir = dirname(dirname(dirname(baseDir)))
+  if (existsSync(pnpmDir)) {
+    const prefix = `@deepseek-ai+${name}@`
+    for (const entry of readdirSync(pnpmDir)) {
+      if (!entry.startsWith(prefix)) continue
+      const candidate = join(pnpmDir, entry, 'node_modules/@deepseek-ai', name, 'lib/index.js')
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return direct
+}
+
 // The agent event dispatcher, journal, token meter and compaction middleware are
 // the npm runtime's. Inputs and summary failure are synthetic and use no provider.
-test('alpha.3 Pi 292 regression through the shipped compaction listeners', { skip: runtime === undefined }, async () => {
-  assert.equal(runtimeVersion, '0.2.3-alpha.3')
+test('alpha.3/alpha.4 Pi 292 regression through the shipped compaction listeners', { skip: runtime === undefined }, async () => {
+  assert.ok(runtimeVersion === '0.2.3-alpha.3' || runtimeVersion === '0.2.3-alpha.4', `unexpected runtime version: ${String(runtimeVersion)}`)
   const [cordis, agents, sessions, projections, meter, compact, llm] = await Promise.all([
     'cordis', 'dsh-agent', 'dsh-session', 'dsh-session-projection', 'dsh-token-meter', 'dsh-compaction-basic', 'dsh-llm',
-  ].map(name => import(pathToFileURL(join(runtime!, name, 'lib/index.js')).href)))
+  ].map(name => import(pathToFileURL(resolveRuntimePackage(runtime!, name)).href)))
   const ctx = new cordis.Context()
   const pricing: string[] = []
   const downstream: string[] = []
@@ -157,7 +172,21 @@ test('alpha.3 Pi 292 regression through the shipped compaction listeners', { ski
   const engine = ctx.plugin(SummarySpy, { auto: true, headroomTokens: 16, retainTokens: 16 })
   await engine.await()
   const basic = ctx.get('compaction')[Symbol.for('cordis.original')]
-  const session = new sessions.Session('pi-292')
+  let session: any
+  if (typeof sessions.Session === 'function') {
+    session = new sessions.Session('pi-292')
+  } else {
+    const [sessionStore, sessionData] = await Promise.all([
+      import(pathToFileURL(resolveRuntimePackage(runtime!, 'dsh-session-store')).href),
+      import(pathToFileURL(resolveRuntimePackage(runtime!, 'dsh-session-data')).href),
+    ])
+    const data = new sessionData.ArraySessionData({
+      header: sessions.buildSessionHeader('pi-292'),
+      inheritedEventCount: 0,
+      events: [],
+    })
+    session = sessionStore.Session.fromData(data, { mode: 'create' })
+  }
   const agent = { ctx, session, options: route(external), model: { current: () => route(external) } }
   const events = agents.agentEvents(ctx, agent)
   const logHeader = (provider: string, reason: string) => session.append('request/header', { header: { config: route(provider) }, reason })
