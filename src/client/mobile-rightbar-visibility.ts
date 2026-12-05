@@ -3,6 +3,8 @@ export const MOBILE_RIGHTBAR_MANUAL_OPEN_EVENT = 'codingns4dsh-mobile-rightbar-m
 export const MOBILE_RIGHTBAR_MANUAL_CLOSE_EVENT = 'codingns4dsh-mobile-rightbar-manual-close'
 export const MOBILE_RIGHTBAR_VISIBILITY_ATTRIBUTE = 'data-codingns-mobile-rightbar'
 const STYLE_ID = 'codingns4dsh-mobile-rightbar-visibility'
+/** 手动呼出后等待宿主提交展开状态的兜底窗口；正常展开由观察器立刻确认，超时仅用于回收被拦截的未兑现许可。 */
+const PENDING_OPEN_TIMEOUT_MS = 400
 
 export interface MobileRightbarServiceLike {
   isExpanded(): boolean
@@ -42,10 +44,25 @@ export function startMobileRightbarVisibility(options: {
   let requested = false
   let opened = false
   let collapsing = false
+  let pendingOpenTimer: ReturnType<typeof setTimeout> | undefined
   const readSession = (): unknown => sidebarRight.mounted?.getSnapshot !== undefined
     ? sidebarRight.mounted.getSnapshot()
     : dom?.querySelector('[data-sidebar-right-session]:not([data-sidebar-right-panel]):not([hidden])')?.getAttribute('data-sidebar-right-session')
   let session = readSession()
+
+  const clearPendingOpenCheck = (): void => {
+    if (pendingOpenTimer === undefined) return
+    clearTimeout(pendingOpenTimer)
+    pendingOpenTimer = undefined
+  }
+
+  const readExpanded = (): boolean => {
+    try {
+      return sidebarRight.isExpanded()
+    } catch {
+      return false
+    }
+  }
 
   // 在宿主首次绘制前挡住自动恢复的面板，防止异步收起前闪现全屏右栏。
   // 必须使用 display，而非 visibility：宿主的停靠子节点会显式设置
@@ -62,6 +79,7 @@ export function startMobileRightbarVisibility(options: {
   }
 
   const block = (): void => {
+    clearPendingOpenCheck()
     requested = false
     opened = false
     setVisibility()
@@ -78,9 +96,12 @@ export function startMobileRightbarVisibility(options: {
       // 关闭和后台恢复可能合并为一次 React/观察器提交，最终状态仍是展开。
       // 从属性变更记录识别中间的关闭，避免旧许可被下一次恢复复用。
       if (requested && rightbarWasClosed(records, session)) block()
-      const expanded = sidebarRight.isExpanded()
+      const expanded = readExpanded()
       if (requested) {
-        if (expanded) opened = true
+        if (expanded || rightbarWasOpened(records, session) || hasOpenRightbarPanel(dom, session)) {
+          opened = true
+          clearPendingOpenCheck()
+        }
         // 呼出尚未提交时保留许可；手动关闭后撤销，后续后台恢复不能再次打开。
         else if (opened) reset()
         return
@@ -104,19 +125,26 @@ export function startMobileRightbarVisibility(options: {
 
   const allowOpen = (): void => {
     if (disposed) return
+    clearPendingOpenCheck()
     // 新的用户动作取代之前的许可；未派发的旧关闭记录不能否决本次呼出。
     observer?.takeRecords()
     session = readSession()
     requested = true
-    opened = sidebarRight.isExpanded()
+    opened = readExpanded() || hasOpenRightbarPanel(dom, session)
     setVisibility()
-    // 三种手动入口都同步提交宿主 Store；失败或被模态窗口拦截的请求不能
-    // 留下永久许可，让下一次后台标签恢复误用它。
-    queueMicrotask(() => {
-      if (disposed || !requested) return
-      opened = sidebarRight.isExpanded()
-      if (!opened) block()
-    })
+    if (opened) return
+    // 捕获阶段监听结束时的微任务早于冒泡阶段的 React 点击与 DOM 提交；
+    // 正常展开由 MutationObserver 观察 [data-sidebar-right-session] 的
+    // data-sidebar-right-open 属性或 isExpanded() 立即确认，此处仅作被拦截时的兜底回收。
+    pendingOpenTimer = setTimeout(() => {
+      pendingOpenTimer = undefined
+      if (disposed || !requested || opened) return
+      if (readExpanded() || hasOpenRightbarPanel(dom, session)) {
+        opened = true
+        return
+      }
+      block()
+    }, PENDING_OPEN_TIMEOUT_MS)
   }
 
   const onClick = (event: Event): void => {
@@ -124,7 +152,7 @@ export function startMobileRightbarVisibility(options: {
     const target = event.target as Element | null
     if (target?.closest?.('[data-sidebar-right-expand]')) allowOpen()
     // 原生关闭按钮直接写 Store，不经过服务；先撤销许可，再由原生 click 收起。
-    if (target?.closest?.('[data-sidebar-right-toggle]')) block()
+    else if (target?.closest?.('[data-sidebar-right-toggle]')) block()
   }
 
   const onKeyDown = (event: KeyboardEvent): void => {
@@ -157,6 +185,7 @@ export function startMobileRightbarVisibility(options: {
     dispose() {
       if (disposed) return
       disposed = true
+      clearPendingOpenCheck()
       unsubscribe?.()
       observer?.disconnect()
       dom?.removeEventListener('click', onClick, true)
@@ -167,6 +196,36 @@ export function startMobileRightbarVisibility(options: {
       style?.remove()
     },
   }
+}
+
+/** 识别当前会话在本次 DOM 提交中写入了 data-sidebar-right-open 属性。 */
+function rightbarWasOpened(records: readonly MutationRecord[], session: unknown): boolean {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]!
+    if (record.type !== 'attributes' || record.attributeName !== 'data-sidebar-right-open') continue
+    const target = record.target as Element
+    if (!matchesRightbarSession(target, session)) continue
+    const value = target.getAttribute('data-sidebar-right-open')
+    if (value !== null && value !== 'false') return true
+  }
+  return false
+}
+
+/** 检查当前会话在 DOM 中是否已存在打开态的右栏节点。 */
+function hasOpenRightbarPanel(dom: Document | undefined, session: unknown): boolean {
+  if (typeof dom?.querySelectorAll !== 'function') return false
+  for (const element of dom.querySelectorAll('[data-sidebar-right-session][data-sidebar-right-open]')) {
+    const value = element.getAttribute('data-sidebar-right-open')
+    if (value !== null && value !== 'false' && matchesRightbarSession(element, session)) return true
+  }
+  return false
+}
+
+function matchesRightbarSession(target: Element, session: unknown): boolean {
+  const targetSession = target.getAttribute('data-sidebar-right-session')
+  if (targetSession === null) return false
+  if (typeof session === 'string' && session.length > 0) return targetSession === session
+  return true
 }
 
 /** 逆序还原属性值，只识别当前会话真正的关闭；同值写入和后台会话不撤销许可。 */
