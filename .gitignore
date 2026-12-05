@@ -14,6 +14,7 @@ docs/生成报告
 docs/调查报告/*
 !docs/调查报告/20261122-DSH-0.2.3-alpha.1接口差异.md
 !docs/调查报告/20261128-DSH-0.2.3-alpha.3接口与调用变化.md
+!docs/调查报告/20261205-DSH-0.2.3-alpha.4接口与调用变化.md
 docs/配图
 .DS_Store
 output/imagegen/dsh-cover-api/dsh-bilibili-cover-api-16x9.png
