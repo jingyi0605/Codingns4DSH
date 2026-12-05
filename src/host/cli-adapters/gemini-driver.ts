@@ -1,10 +1,12 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { parseEnv } from 'node:util'
 import type { CodingNsAgentEvent, CodingNsCliModelCatalog, CodingNsAgentPermissionResponse, CodingNsAgentQuestionResponse, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { StandardStreamDriver, emptyCatalog, type StandardStreamDriverOptions } from './standard-stream-driver.js'
-import { JsonRpcProcess } from './json-rpc-process.js'
+import { JsonRpcProcess, type JsonRpcProcessOptions } from './json-rpc-process.js'
 import { isRecord, streamRpcRequest, textValue, usageChunk } from './rpc-driver-utils.js'
 import { GEMINI_CATALOG, isProviderDefaultModel, resolveGeminiEfforts } from './model-catalog.js'
 import { probeStoredSession, readFirstJsonRecord } from './session-probe.js'
@@ -31,7 +33,10 @@ export class GeminiCliDriver extends StandardStreamDriver {
   async listModels(): Promise<CodingNsCliModelCatalog> {
     const command = (await this.detect()).command
     if (command === null) return emptyCatalog()
-    const rpc = new JsonRpcProcess({ command, args: ['--acp'], spawn: this.runSpawn })
+    const env = await readMagpieEnvironment()
+    const magpie = env && await readMagpieCatalog(env)
+    if (magpie) return magpie
+    const rpc = new JsonRpcProcess({ command, args: ['--acp'], spawn: this.runSpawn, ...(env && { env }) })
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 12_000)
     try {
@@ -54,6 +59,17 @@ export class GeminiCliDriver extends StandardStreamDriver {
     }
   }
 
+  catalogFingerprint(): string {
+    return ['.env', 'settings.json'].map(name => {
+      try {
+        const { mtimeMs, size } = statSync(join(geminiHome(), name))
+        return `${mtimeMs}:${size}`
+      } catch {
+        return 'missing'
+      }
+    }).join('|')
+  }
+
   async probeSession(input: CodingNsCliSessionProbeInput): Promise<CodingNsCliSessionProbeResult> {
     return probeStoredSession(input, {
       roots: this.sessionRoots,
@@ -62,8 +78,14 @@ export class GeminiCliDriver extends StandardStreamDriver {
     })
   }
 
+  protected override get usesStdin(): boolean { return true }
+
+  protected override writeStdin(child: ReturnType<NonNullable<JsonRpcProcessOptions['spawn']>>, input: CodingNsCliTurnInput): void {
+    child.stdin?.end(promptWithAttachmentPaths(input.prompt, input.attachments ?? [], input.translationLanguage))
+  }
+
   protected buildArgs(input: CodingNsCliTurnInput): readonly string[] {
-    const args = ['-p', promptWithAttachmentPaths(input.prompt, input.attachments ?? [], input.translationLanguage), '--output-format', 'stream-json', ...geminiPermissionArgs(input.permission)]
+    const args = ['--prompt=', '--output-format', 'stream-json', ...geminiPermissionArgs(input.permission)]
     for (const directory of new Set((input.attachments ?? []).map((attachment) => dirname(attachment.path)))) args.push('--include-directories', directory)
     if (input.providerSessionId) args.push('--resume', input.providerSessionId)
     if (input.modelId && !isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId)
@@ -107,8 +129,10 @@ export class GeminiCliDriver extends StandardStreamDriver {
   }
 
   async *executeTurn(input: CodingNsCliTurnInput): AsyncIterable<CodingNsAgentEvent> {
+    const magpieEnv = await readMagpieEnvironment(input.runtimeEnv)
+    const turn = magpieEnv ? { ...input, runtimeEnv: { ...magpieEnv, ...input.runtimeEnv } } : input
     try {
-      yield* this.executeAcpTurn(input)
+      yield* this.executeAcpTurn(turn)
       return
     } catch (error) {
       if (teamBridgeToken(input.sessionId)) throw error
@@ -116,7 +140,7 @@ export class GeminiCliDriver extends StandardStreamDriver {
         yield { type: 'finish', reason: 'cancel' }
         return
       }
-      for await (const chunk of super.executeTurn(input)) yield chunk
+      yield* super.executeTurn(turn)
     }
   }
 
@@ -188,6 +212,66 @@ export class GeminiCliDriver extends StandardStreamDriver {
       await rpc.disposeAndWait()
       await runtimeSettings?.dispose()
     }
+  }
+}
+
+function geminiHome(): string {
+  return process.env.GEMINI_CLI_HOME ?? join(homedir(), '.gemini')
+}
+
+interface GeminiMagpieEnv {
+  readonly [name: string]: string
+  readonly GOOGLE_GEMINI_BASE_URL: string
+  readonly GEMINI_API_KEY: string
+}
+
+async function readMagpieEnvironment(overrides?: Readonly<Record<string, string>>): Promise<GeminiMagpieEnv | undefined> {
+  try {
+    const source = await readFile(join(geminiHome(), '.env'), 'utf8')
+    if (!/^# magpie: points at magpie's local gateway\b/mu.test(source)) return undefined
+    const config = parseEnv(source)
+    const baseUrl = config.GOOGLE_GEMINI_BASE_URL
+    const key = overrides?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? config.GEMINI_API_KEY
+    if (!baseUrl || !key) return undefined
+    const configuredBase = overrides?.GOOGLE_GEMINI_BASE_URL ?? process.env.GOOGLE_GEMINI_BASE_URL
+    if (configuredBase && configuredBase !== baseUrl) return undefined
+    const gateway = new URL(baseUrl)
+    if (!['http:', 'https:'].includes(gateway.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(gateway.hostname)) return undefined
+    if (gateway.href !== `${gateway.origin}/`) return undefined
+    return { GOOGLE_GEMINI_BASE_URL: baseUrl, GEMINI_API_KEY: key }
+  } catch {
+    return undefined
+  }
+}
+
+async function readMagpieCatalog(env: GeminiMagpieEnv): Promise<CodingNsCliModelCatalog | undefined> {
+  try {
+    const response = await fetch(new URL('/v1beta/models', env.GOOGLE_GEMINI_BASE_URL), {
+      headers: { 'x-goog-api-key': env.GEMINI_API_KEY },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) return undefined
+    const document: unknown = await response.json()
+    if (!isRecord(document) || !Array.isArray(document.models)) return undefined
+    const models = document.models.flatMap(entry => {
+      if (!isRecord(entry) || typeof entry.name !== 'string') return []
+      const id = entry.name.replace(/^models\//u, '').trim()
+      if (!id) return []
+      const name = typeof entry.displayName === 'string' ? entry.displayName.trim() : ''
+      return [{ id, name: name || id, efforts: [] }]
+    })
+    if (models.length === 0) return undefined
+    const settings = await readSettingsFile(join(geminiHome(), 'settings.json'))
+    const model = settings.kind === 'valid' ? settings.value.model : undefined
+    const current = isRecord(model) && typeof model.name === 'string' ? model.name : null
+    return {
+      groups: [{ id: 'magpie', name: 'Magpie', models }],
+      currentModel: models.some(item => item.id === current) ? current : null,
+      currentEffort: null,
+    }
+  } catch {
+    return undefined
   }
 }
 

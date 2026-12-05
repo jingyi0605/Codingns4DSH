@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { PassThrough } from 'node:stream'
 import { GeminiCliDriver } from '../data/build/dist/host/cli-adapters/gemini-driver.js'
@@ -349,7 +353,15 @@ test('Gemini 按 ACP prompt stopReason 映射取消和错误终态', async () =>
   }
 })
 
-test('Gemini 从 ACP session/new 读取真实模型目录而不是帮助参数占位符', async () => {
+test('Gemini 从 ACP session/new 读取真实模型目录而不是帮助参数占位符', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'codingns-gemini-native-'))
+  const previousHome = process.env.GEMINI_CLI_HOME
+  process.env.GEMINI_CLI_HOME = directory
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.GEMINI_CLI_HOME
+    else process.env.GEMINI_CLI_HOME = previousHome
+    await rm(directory, { recursive: true, force: true })
+  })
   const driver = new GeminiCliDriver({
     binaries: ['fake-gemini'],
     spawnSync: fakeDetection,
@@ -394,6 +406,42 @@ test('Gemini 从 ACP session/new 读取真实模型目录而不是帮助参数�
   ])
   assert.equal(catalog.groups[0]?.models.some((model) => model.id.toLowerCase() === 'model'), false)
   assert.equal(catalog.currentModel, 'auto-gemini-2.5')
+})
+
+test('Gemini uses the Magpie catalog and retains provider-qualified model IDs', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'codingns-gemini-magpie-'))
+  const previousHome = process.env.GEMINI_CLI_HOME
+  const previousBase = process.env.GOOGLE_GEMINI_BASE_URL
+  const previousKey = process.env.GEMINI_API_KEY
+  process.env.GEMINI_CLI_HOME = directory
+  delete process.env.GOOGLE_GEMINI_BASE_URL
+  delete process.env.GEMINI_API_KEY
+  const requests: [string | undefined, string | undefined][] = []
+  const server = createServer((request, response) => {
+    requests.push([request.url, request.headers['x-goog-api-key'] as string | undefined])
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ models: [{ name: 'models/test-provider/gemini', displayName: 'Example Gemini' }] }))
+  })
+  t.after(async () => {
+    for (const [name, value] of Object.entries({ GEMINI_CLI_HOME: previousHome, GOOGLE_GEMINI_BASE_URL: previousBase, GEMINI_API_KEY: previousKey })) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    server.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  await writeFile(join(directory, '.env'), `# magpie: points at magpie's local gateway\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:${address.port}\nGEMINI_API_KEY=test-key\n`)
+  await writeFile(join(directory, 'settings.json'), JSON.stringify({ model: { name: 'test-provider/gemini' } }))
+
+  const driver = new GeminiCliDriver({ binaries: ['fake-gemini'], spawnSync: fakeDetection })
+  t.after(() => driver.dispose())
+  const catalog = await driver.listModels()
+  assert.deepEqual(requests, [['/v1beta/models', 'test-key']])
+  assert.equal(catalog.currentModel, 'test-provider/gemini')
+  assert.deepEqual(catalog.groups, [{ id: 'magpie', name: 'Magpie', models: [{ id: 'test-provider/gemini', name: 'Example Gemini', efforts: [] }] }])
 })
 
 test('Gemini 回退 stream-json 忽略用户输入回显并保留错误终态与用量', () => {

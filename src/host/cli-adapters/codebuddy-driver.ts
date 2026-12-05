@@ -323,7 +323,37 @@ export class CodeBuddyCliDriver implements CodingNsCliDriver {
       ? (await resolveCommandPath(detection.command, this.runSpawnSync)) ?? detection.command
       : detection.command
     const modelCatalogPaths = this.modelCatalogPaths ?? defaultModelCatalogPaths(this.profile, this.configRoot, this.environment)
-    return readProductCatalog(modelCatalogPaths, this.readModelCatalogFile, command, this.profile, detectCodeBuddyRegion(this.environment)) ?? this.fallbackCatalog
+    const native = readProductCatalog(modelCatalogPaths, this.readModelCatalogFile, command, this.profile, detectCodeBuddyRegion(this.environment)) ?? this.fallbackCatalog
+    if (this.profile.adapterId !== 'workbuddy') return native
+    const magpieModels = this.readMagpieModels()
+    if (magpieModels.length === 0) return native
+    const ids = new Set(magpieModels.map(model => model.id))
+    const groups = native.groups.map(group => ({ ...group, models: group.models.filter(model => !ids.has(model.id)) }))
+    return { ...native, groups: [...groups.filter(group => group.models.length > 0), { id: 'magpie', name: 'Magpie', models: magpieModels }] }
+  }
+
+  catalogFingerprint(): string | undefined {
+    if (this.profile.adapterId !== 'workbuddy') return undefined
+    return createHash('sha256').update(JSON.stringify(this.readMagpieModels())).digest('hex')
+  }
+
+  private readMagpieModels(): CodingNsCliModelCatalog['groups'][number]['models'] {
+    try {
+      // WorkBuddy ACP selects custom models by their IDs from the native user model file.
+      const entries: unknown = JSON.parse(this.readModelCatalogFile(join(this.configRoot, 'models.json'), 'utf8').replace(/^\uFEFF/u, ''))
+      if (!Array.isArray(entries)) return []
+      const models = new Map<string, CodingNsCliModelCatalog['groups'][number]['models'][number]>()
+      for (const entry of entries) {
+        if (!isRecord(entry) || entry.vendor !== 'magpie' || typeof entry.id !== 'string') continue
+        const id = entry.id.trim()
+        if (!id) continue
+        const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+        models.set(id, { id, name: name || id, efforts: [] })
+      }
+      return [...models.values()]
+    } catch {
+      return []
+    }
   }
 
   /** 只读扫描产品自己的历史根；不会调用 ACP load/prompt。 */
