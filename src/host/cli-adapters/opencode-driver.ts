@@ -372,7 +372,26 @@ export class OpenCodeDriver implements CodingNsCliDriver {
       if (this.interactionTargets.get(input.sessionId) === interactionTarget) this.interactionTargets.delete(input.sessionId)
       input.signal?.removeEventListener('abort', abort)
       streamController.abort()
+      if (!finished && !aborted) void this.abortSession(server, sessionId)
     }
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    if (this.v2.hasTurn(sessionId)) {
+      await this.v2.interrupt(sessionId)
+      return
+    }
+    const target = this.interactionTargets.get(sessionId)
+    const providerSessionId = this.sessions.get(sessionId)
+    if (target !== undefined && providerSessionId !== undefined) {
+      if (this.serverProtocols.get(target.server) === 2) {
+        await this.v2.interrupt(sessionId)
+        return
+      }
+      await this.abortSession(target.server, providerSessionId)
+      return
+    }
+    await this.v2.interrupt(sessionId)
   }
 
   async respondPermission(sessionId: string, response: CodingNsAgentPermissionResponse): Promise<void> {

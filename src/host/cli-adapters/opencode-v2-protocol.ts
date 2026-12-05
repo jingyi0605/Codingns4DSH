@@ -48,6 +48,19 @@ export class OpenCodeV2Protocol {
 
   hasTurn(sessionId: string): boolean { return this.turns.has(sessionId) }
 
+  async interrupt(sessionId: string): Promise<void> {
+    const target = this.turns.get(sessionId)
+    if (target !== undefined) {
+      target.controller.abort()
+      target.forms.clear()
+      await this.request(target.server, sessionPath(target.providerSessionId, '/interrupt'), {}, AbortSignal.timeout(2_000)).catch(() => undefined)
+      return
+    }
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return
+    await this.request(session.server, sessionPath(session.id, '/interrupt'), {}, AbortSignal.timeout(2_000)).catch(() => undefined)
+  }
+
   dispose(): void {
     for (const target of this.turns.values()) target.controller.abort()
     this.turns.clear()
@@ -269,7 +282,10 @@ export class OpenCodeV2Protocol {
       if (!input.signal?.aborted) throw sendError ?? error
     } finally {
       input.signal?.removeEventListener('abort', abort)
-      target.controller.abort()
+      // 消费方提前关闭挂起的迭代器（例如工具边界插队转向）时，也要通知远端中断旧回合，
+      // 否则 OpenCode V2 服务端仍会继续执行原任务并与随后的新 prompt 冲突。
+      if (!finished) abort()
+      else target.controller.abort()
       try { await iterator?.return?.() } catch { /* 清理断开的 SSE，不覆盖原始错误。 */ }
       if (this.turns.get(input.sessionId) === target) this.turns.delete(input.sessionId)
       await send
