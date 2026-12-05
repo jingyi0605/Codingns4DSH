@@ -840,8 +840,9 @@ export class CodingNsCliAdapterRegistry {
       }
       const resumingSegmentedTurn = !restartForSteer && suspended?.adapterId === input.adapterId
       if (resumingSegmentedTurn && suspended !== undefined) driverInput = withTurnPermission(driverInput, suspended.permission)
-      const effectivePrompt = internalContinuation && suspended?.lastPrompt !== undefined ? suspended.lastPrompt : input.prompt
-      const effectiveMessageKey = internalContinuation && suspended?.lastMessageKey !== undefined ? suspended.lastMessageKey : currentMessageKey
+      const preserveSuspendedUserInput = internalContinuation || (resumingSegmentedTurn && input.peerInput === true)
+      let effectivePrompt = preserveSuspendedUserInput && suspended?.lastPrompt !== undefined ? suspended.lastPrompt : input.prompt
+      let effectiveMessageKey = preserveSuspendedUserInput && suspended?.lastMessageKey !== undefined ? suspended.lastMessageKey : currentMessageKey
       let deferredPeerInput = resumingSegmentedTurn ? suspended?.deferredPeerInput : undefined
       if (resumingSegmentedTurn && input.peerInput) {
         // ZCode's explicit user steer may stop the current turn. Peer input still waits for it.
@@ -952,6 +953,8 @@ export class CodingNsCliAdapterRegistry {
             await closeAgentIterator(iterator)
             const pending = deferredPeerInput
             deferredPeerInput = undefined
+            effectivePrompt = pending.prompt
+            effectiveMessageKey = undefined
             iterator = driver.executeTurn(withTurnPermission(withCodexContextWindow({ ...pending, ...(current.providerSessionId ? { providerSessionId: current.providerSessionId } : {}), resumeSegmentedTurn: false }, input.adapterId), driverInput.permission))[Symbol.asyncIterator]()
             continue
           }
