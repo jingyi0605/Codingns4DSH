@@ -1813,7 +1813,7 @@ function isCodexNoActiveTurnError(error: unknown): boolean {
 
 /** 判断分段续流是否带来了新的真实用户插话。 */
 function isCodexSteeringInput(input: CodingNsCliTurnInput): boolean {
-  if (input.resumeSegmentedTurn !== true || input.prompt.trim() === '') return false
+  if (input.resumeSegmentedTurn !== true || input.steerAlreadyDelivered === true || input.prompt.trim() === '') return false
   if (input.peerInput) return true
   for (let index = input.messages.length - 1; index >= 0; index -= 1) {
     const message = input.messages[index]

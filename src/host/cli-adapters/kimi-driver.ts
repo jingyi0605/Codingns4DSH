@@ -32,7 +32,7 @@ export class KimiCliDriver extends StandardStreamDriver {
   private readonly interactions = new Map<string, KimiInteractionState>()
 
   constructor(options: StandardStreamDriverOptions = {}) {
-    super({ id: 'kimi', name: 'Kimi CLI', protocol: 'stream-json', capabilities: ['models', 'stream', 'resume', 'interrupt', 'tool-events', 'reasoning', 'usage', 'permission', 'questions', 'steer'] }, { binaries: ['kimi', 'kimi-cli'] }, options)
+    super({ id: 'kimi', name: 'Kimi CLI', protocol: 'stream-json', capabilities: ['models', 'stream', 'resume', 'interrupt', 'tool-events', 'reasoning', 'usage', 'permission', 'questions'] }, { binaries: ['kimi', 'kimi-cli'] }, options)
     this.sessionRoots = options.sessionRoots ?? [join(process.env.KIMI_HOME ?? join(homedir(), '.kimi'), 'sessions')]
   }
 

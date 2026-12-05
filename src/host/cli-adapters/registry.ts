@@ -6,6 +6,8 @@ import type {
   CodingNsAgentQuestionResponse,
   CodingNsCliAdapterDescriptor,
   CodingNsCliAdapterId,
+  CodingNsCliAttachment,
+  CodingNsCliMessage,
   CodingNsCliModelCatalog,
   CodingNsAgentPermissionResponse,
   CodingNsCliSessionConfig,
@@ -171,7 +173,13 @@ export class CodingNsCliAdapterRegistry {
      * 说明用户在 Provider 回合进行中插入了新指令，必须走 steer 而不是静默续读。
      */
     readonly lastPrompt?: string
+    /** 最近一次人类用户消息的唯一标识（id / source.rpcId），用于识别文案相同但确属新插话的场景。 */
+    readonly lastMessageKey?: string
   }>()
+  /** 当前正在执行的外部回合尚未结算的工具集合，用于判断工具期间能否安全提前透传 steer。 */
+  private readonly activeToolCalls = new Map<string, Set<string>>()
+  /** 工具执行期间已通过实时通道透传给驱动的用户 steer，供下一个 step 边界精确去重。 */
+  private readonly liveSteers = new Map<string, Map<string, Promise<boolean>>>()
   private cacheGeneration = 0
   private startupTimer: ReturnType<typeof setTimeout> | undefined
   private readonly lifetime = new AbortController()
@@ -765,6 +773,7 @@ export class CodingNsCliAdapterRegistry {
     let iterator: AsyncIterator<CodingNsAgentEvent> | undefined
     let nativeSessionReady = false
     const pendingToolCalls = new Set<string>()
+    this.activeToolCalls.set(input.sessionId, pendingToolCalls)
     try {
       const stored = this.sessionStore?.get(input.sessionId)
       if (stored?.status === 'archived') {
@@ -778,18 +787,68 @@ export class CodingNsCliAdapterRegistry {
       }
       const suspended = this.segmentedTurns.get(input.sessionId)
       const internalContinuation = !input.peerInput && hasNativeStepNoticeInput(input.messages)
-      const changedPrompt = suspended?.adapterId === input.adapterId && suspended.iterator !== null
-        && !input.peerInput && !internalContinuation && suspended.lastPrompt !== undefined
-        && input.prompt.trim() !== '' && input.prompt !== suspended.lastPrompt
-      if (changedPrompt && input.adapterId === 'zcode') await driver.steer?.(input.sessionId, input.prompt)
-      const resumingSegmentedTurn = suspended?.adapterId === input.adapterId
+      const currentMessageKey = internalContinuation ? undefined : latestHumanMessageKey(input.messages)
+      let alreadySteered = input.steerAlreadyDelivered === true
+      if (!alreadySteered && currentMessageKey !== undefined) {
+        const sessionLiveSteers = this.liveSteers.get(input.sessionId)
+        const pendingLive = sessionLiveSteers?.get(currentMessageKey)
+        if (pendingLive !== undefined) {
+          sessionLiveSteers?.delete(currentMessageKey)
+          if (sessionLiveSteers?.size === 0) this.liveSteers.delete(input.sessionId)
+          if (await pendingLive) {
+            alreadySteered = true
+            driverInput = { ...driverInput, steerAlreadyDelivered: true }
+          }
+        }
+      }
+      const hasNewUserMessage = suspended !== undefined && (
+        currentMessageKey !== undefined && suspended.lastMessageKey !== undefined
+          ? currentMessageKey !== suspended.lastMessageKey
+          : suspended.lastPrompt !== undefined && input.prompt !== suspended.lastPrompt
+      )
+      const changedPrompt = suspended?.adapterId === input.adapterId
+        && !input.peerInput
+        && !internalContinuation
+        && !alreadySteered
+        && input.prompt.trim() !== ''
+        && hasNewUserMessage
+      let restartForSteer = false
+      if (changedPrompt && suspended !== undefined) {
+        if (driver.steer !== undefined && suspended.iterator !== null) {
+          // Pi、ZCode 等流式/工具分步且具备原生 steer 通道的驱动：直接向活跃进程透传。
+          // 若旧回合恰好在切换窗口结束（无活跃回合），退回干净重开新回合，绝不吞消息。
+          try {
+            await driver.steer(input.sessionId, input.prompt, input.attachments)
+          } catch (error) {
+            if (isNoActiveTurnSteerError(error)) restartForSteer = true
+            else throw error
+          }
+        } else if (driver.steer === undefined) {
+          // Claude Code、OpenCode、Grok、CodeBuddy、Qoder、Antigravity、Cursor、Kiro、Command Code 等
+          // 无原生 steer 接口的分段驱动：在干净的工具边界中止旧分段，保留 providerSessionId 以新指令重开。
+          restartForSteer = true
+        }
+      }
+      if (restartForSteer && suspended !== undefined) {
+        this.segmentedTurns.delete(input.sessionId)
+        this.liveSteers.delete(input.sessionId)
+        if (suspended.iterator !== null) await closeAgentIterator(suspended.iterator)
+        else {
+          try { driver.discardSegmentedTurn?.(input.sessionId) } catch { /* 清理旧分段失败不阻断转向新回合 */ }
+        }
+        try { await driver.interrupt?.(input.sessionId) } catch { /* 旧回合可能已自然结束 */ }
+      }
+      const resumingSegmentedTurn = !restartForSteer && suspended?.adapterId === input.adapterId
       if (resumingSegmentedTurn && suspended !== undefined) driverInput = withTurnPermission(driverInput, suspended.permission)
+      const preserveSuspendedUserInput = internalContinuation || (resumingSegmentedTurn && input.peerInput === true)
+      let effectivePrompt = preserveSuspendedUserInput && suspended?.lastPrompt !== undefined ? suspended.lastPrompt : input.prompt
+      let effectiveMessageKey = preserveSuspendedUserInput && suspended?.lastMessageKey !== undefined ? suspended.lastMessageKey : currentMessageKey
       let deferredPeerInput = resumingSegmentedTurn ? suspended?.deferredPeerInput : undefined
       if (resumingSegmentedTurn && input.peerInput) {
         // ZCode's explicit user steer may stop the current turn. Peer input still waits for it.
         const steerPeer = input.adapterId === 'zcode' ? undefined : driver.steer
         if (suspended?.iterator !== null && steerPeer !== undefined) {
-          await steerPeer.call(driver, input.sessionId, input.prompt)
+          await steerPeer.call(driver, input.sessionId, input.prompt, input.attachments)
         } else if (steerPeer === undefined) {
           deferredPeerInput = deferredPeerInput ? {
             ...input, prompt: `${deferredPeerInput.prompt}\n\n${input.prompt}`,
@@ -818,13 +877,13 @@ export class CodingNsCliAdapterRegistry {
         adapterId: input.adapterId,
         ...(input.cwd ? { cwd: input.cwd } : {}),
         status: 'active',
-        ...(resumingSegmentedTurn || input.externalTurnId !== undefined ? {} : { title: input.prompt }),
+        ...(resumingSegmentedTurn || restartForSteer || input.externalTurnId !== undefined ? {} : { title: input.prompt }),
       })
       // Agent Loop 通常已经创建了同名 DSH 原生会话；直接调用 Registry 时才按需补建。
       // 原生服务失败不能阻断外部 Agent，消息仍由现有 llm/stream 链路处理。
       try { nativeSessionReady = await this.nativeSessions?.ensure(input.sessionId, input.cwd) === input.sessionId } catch { /* Optional native projection is unavailable. */ }
       // Check before launch without changing the native policy for the whole turn.
-      if (!resumingSegmentedTurn && driverInput.permission?.nativeApprovalMode === 'full-access-confirm'
+      if (!resumingSegmentedTurn && !restartForSteer && driverInput.permission?.nativeApprovalMode === 'full-access-confirm'
         && this.nativeSessions?.supportsInteractiveApproval?.(input.sessionId) !== true) {
         throw new CodingNsRpcError('CODINGNS_CLI_APPROVAL_UNAVAILABLE', 'DSH interactive approval is unavailable. Select another approval mode or restore the approval service.')
       }
@@ -850,6 +909,7 @@ export class CodingNsCliAdapterRegistry {
       } catch { /* 原生历史写入失败不应阻断外部 Agent */ }
       if (suspended !== undefined && suspended.adapterId !== input.adapterId) {
         this.segmentedTurns.delete(input.sessionId)
+        this.liveSteers.delete(input.sessionId)
         if (suspended.iterator !== null) await closeAgentIterator(suspended.iterator)
         try { this.drivers.get(suspended.adapterId)?.discardSegmentedTurn?.(input.sessionId) } catch { /* 切换适配器不能被旧驱动清理失败阻断 */ }
       }
@@ -858,7 +918,21 @@ export class CodingNsCliAdapterRegistry {
         this.segmentedTurns.delete(input.sessionId)
         iterator = suspended.iterator
       } else {
-        iterator = driver.executeTurn({ ...resumedDriverInput, ...(resumingDriverTurn ? { resumeSegmentedTurn: true } : {}) })[Symbol.asyncIterator]()
+        // 中止旧分段并转向新回合时，沿用本会话刚绑定落盘的最新 providerSessionId / rawStoreRef，
+        // 避免首轮工具已创建外部会话但调用方入参尚未带上时丢失上下文。
+        const launchInput = restartForSteer
+          ? {
+              ...resumedDriverInput,
+              ...(resumedDriverInput.providerSessionId === undefined && current.providerSessionId !== undefined
+                ? { providerSessionId: current.providerSessionId }
+                : {}),
+              ...(resumedDriverInput.rawStoreRef === undefined && current.rawStoreRef !== undefined
+                ? { rawStoreRef: current.rawStoreRef }
+                : {}),
+              resumeSegmentedTurn: false,
+            }
+          : { ...resumedDriverInput, ...(resumingDriverTurn ? { resumeSegmentedTurn: true } : {}) }
+        iterator = driver.executeTurn(launchInput)[Symbol.asyncIterator]()
       }
       while (true) {
         const next = await iterator.next()
@@ -866,6 +940,7 @@ export class CodingNsCliAdapterRegistry {
         // that aborted iterator for a subsequent DSH step or user prompt.
         if (input.signal?.aborted) {
           this.segmentedTurns.delete(input.sessionId)
+          this.liveSteers.delete(input.sessionId)
           this.sessionStore?.upsert(input.sessionId, { ...this.sessions.get(input.sessionId) ?? current, status: 'idle' })
           yield { type: 'finish', reason: 'cancel' }
           return
@@ -878,6 +953,8 @@ export class CodingNsCliAdapterRegistry {
             await closeAgentIterator(iterator)
             const pending = deferredPeerInput
             deferredPeerInput = undefined
+            effectivePrompt = pending.prompt
+            effectiveMessageKey = undefined
             iterator = driver.executeTurn(withTurnPermission(withCodexContextWindow({ ...pending, ...(current.providerSessionId ? { providerSessionId: current.providerSessionId } : {}), resumeSegmentedTurn: false }, input.adapterId), driverInput.permission))[Symbol.asyncIterator]()
             continue
           }
@@ -919,6 +996,7 @@ export class CodingNsCliAdapterRegistry {
         }
         if (event.type === 'finish') {
           this.segmentedTurns.delete(input.sessionId)
+          this.liveSteers.delete(input.sessionId)
           this.sessionStore?.upsert(input.sessionId, { ...this.sessions.get(input.sessionId) ?? current, status: event.reason === 'error' ? 'error' : 'idle' })
           if (event.reason === 'error' && event.failure?.contextOverflow === true) this.scheduleOverflowRecovery(input.sessionId, input.adapterId)
         }
@@ -930,7 +1008,8 @@ export class CodingNsCliAdapterRegistry {
               adapterId: input.adapterId,
               iterator,
               permission: resumedDriverInput.permission,
-              lastPrompt: input.prompt,
+              lastPrompt: effectivePrompt,
+              ...(effectiveMessageKey === undefined ? {} : { lastMessageKey: effectiveMessageKey }),
               ...(deferredPeerInput ? { deferredPeerInput } : {}),
               ...(segmentedRuntimeEnv === undefined ? {} : { runtimeEnv: segmentedRuntimeEnv }),
             })
@@ -941,7 +1020,8 @@ export class CodingNsCliAdapterRegistry {
               adapterId: input.adapterId,
               iterator: null,
               permission: resumedDriverInput.permission,
-              lastPrompt: input.prompt,
+              lastPrompt: effectivePrompt,
+              ...(effectiveMessageKey === undefined ? {} : { lastMessageKey: effectiveMessageKey }),
               ...(deferredPeerInput ? { deferredPeerInput } : {}),
               ...(segmentedRuntimeEnv === undefined ? {} : { runtimeEnv: segmentedRuntimeEnv }),
             })
@@ -964,7 +1044,8 @@ export class CodingNsCliAdapterRegistry {
             adapterId: input.adapterId,
             iterator,
             permission: resumedDriverInput.permission,
-            lastPrompt: input.prompt,
+            lastPrompt: effectivePrompt,
+            ...(effectiveMessageKey === undefined ? {} : { lastMessageKey: effectiveMessageKey }),
             ...(deferredPeerInput ? { deferredPeerInput } : {}),
             ...(resumedDriverInput.runtimeEnv === undefined ? {} : { runtimeEnv: resumedDriverInput.runtimeEnv }),
           })
@@ -982,6 +1063,7 @@ export class CodingNsCliAdapterRegistry {
         yield event
       }
       this.segmentedTurns.delete(input.sessionId)
+      this.liveSteers.delete(input.sessionId)
     } catch (error) {
       this.sessionStore?.upsert(input.sessionId, {
         ...this.sessions.get(input.sessionId) ?? current,
@@ -991,6 +1073,7 @@ export class CodingNsCliAdapterRegistry {
       throw error
     } finally {
       if (iterator !== undefined) await closeAgentIterator(iterator)
+      this.activeToolCalls.delete(input.sessionId)
       this.executingSessions.delete(input.sessionId)
       this.scheduleAutoCompaction(input.sessionId, input.adapterId)
       try { if (nativeSessionReady) await this.nativeSessions?.flush(input.sessionId) } catch { /* DSH 自身检查点策略负责重试 */ }
@@ -1313,6 +1396,66 @@ export class CodingNsCliAdapterRegistry {
     } catch { /* 阈值读取失败不阻断判断：按比例兜底即可 */ }
   }
 
+  /**
+   * 仅当会话正在执行支持原生 steer 且工具结束必经 step-boundary 的外部驱动（如 Pi、Codex）
+   * 且当前存在未结算工具调用时，允许在工具运行期间提前将 DSH next-step 插话透传给驱动。
+   * 这样既能抢在 Provider 下一轮 LLM 请求前注入转向，又能保证工具完成必切 DSH step 展示气泡且不重复执行。
+   */
+  canDeliverLiveSteer(sessionId: string): boolean {
+    const adapterId = this.executingSessions.get(sessionId)
+    if (adapterId === undefined) return false
+    const driver = this.drivers.get(adapterId)
+    if (driver?.steer === undefined) return false
+    if (driver.supportsStreamStepSplitting === true) return false
+    if (driver.supportsToolStepSplitting !== true && driver.supportsSegmentedTurns !== true) return false
+    return (this.activeToolCalls.get(sessionId)?.size ?? 0) > 0
+  }
+
+  /**
+   * 在工具运行期间将用户刚投入 DSH next-step 的插话实时送达驱动，并按 messageKey 登记，
+   * 供紧接着到来的 step-boundary 精确去重。失败时返回 false，由 step-boundary 自动兜底。
+   */
+  deliverLiveSteer(
+    sessionId: string,
+    messageKey: string,
+    resolveInput: () => Promise<{ readonly prompt: string; readonly attachments?: readonly CodingNsCliAttachment[] } | null>,
+  ): Promise<boolean> {
+    const adapterId = this.executingSessions.get(sessionId)
+    if (adapterId === undefined || !this.canDeliverLiveSteer(sessionId)) return Promise.resolve(false)
+    let sessionMap = this.liveSteers.get(sessionId)
+    const existing = sessionMap?.get(messageKey)
+    if (existing !== undefined) return existing
+    const driver = this.drivers.get(adapterId)
+    if (driver?.steer === undefined) return Promise.resolve(false)
+    const task = (async (): Promise<boolean> => {
+      try {
+        const resolved = await resolveInput()
+        if (resolved === null || resolved.prompt.trim() === '') return false
+        const activeAdapterId = this.executingSessions.get(sessionId) ?? this.segmentedTurns.get(sessionId)?.adapterId
+        if (activeAdapterId !== adapterId || this.disposed) return false
+        await driver.steer!(sessionId, resolved.prompt, resolved.attachments)
+        return true
+      } catch {
+        return false
+      }
+    })().then((delivered) => {
+      if (!delivered) {
+        const currentMap = this.liveSteers.get(sessionId)
+        if (currentMap?.get(messageKey) === task) {
+          currentMap.delete(messageKey)
+          if (currentMap.size === 0) this.liveSteers.delete(sessionId)
+        }
+      }
+      return delivered
+    })
+    if (sessionMap === undefined) {
+      sessionMap = new Map()
+      this.liveSteers.set(sessionId, sessionMap)
+    }
+    sessionMap.set(messageKey, task)
+    return task
+  }
+
   async steer(sessionId: string, prompt: string, followUp = false): Promise<void> {
     const session = this.requireSession(sessionId)
     const driver = this.requireEnabledDriver(session.adapterId)
@@ -1330,6 +1473,7 @@ export class CodingNsCliAdapterRegistry {
 
   /** 丢弃等待下一步的 Provider 流，避免取消后的旧正文进入新回合。 */
   discardSegmentedTurn(sessionId: string): void {
+    this.liveSteers.delete(sessionId)
     const suspended = this.segmentedTurns.get(sessionId)
     if (suspended === undefined) return
     this.segmentedTurns.delete(sessionId)
@@ -1341,6 +1485,8 @@ export class CodingNsCliAdapterRegistry {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.liveSteers.clear()
+    this.activeToolCalls.clear()
     for (const timer of this.autoCompactionTimers.values()) clearTimeout(timer)
     this.autoCompactionTimers.clear()
     for (const controller of this.autoCompactions.values()) controller.abort()
@@ -1901,6 +2047,27 @@ function stringValue(value: unknown): string | undefined {
 function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   const nodeTimer = timer as ReturnType<typeof setTimeout> & { unref?: () => void }
   nodeTimer.unref?.()
+}
+
+/** 提取最近一条真实人类用户消息的稳定标识（id / source.rpcId），供实时 steer 去重与同文案插话识别。 */
+function latestHumanMessageKey(messages: readonly CodingNsCliMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message === undefined || message.role !== 'user') continue
+    const source = isRecord(message.source) ? message.source : null
+    if (source !== null && source.kind !== undefined && source.kind !== 'user') continue
+    return stringValue(message.id) ?? stringValue(source?.rpcId)
+  }
+  return undefined
+}
+
+/** 判断驱动 steer 失败是否源于“旧回合已结束”，这类竞态可安全降级为开启新回合执行插话。 */
+function isNoActiveTurnSteerError(error: unknown): boolean {
+  if (isRecord(error) && error.code === 'CODINGNS_CLI_NO_ACTIVE_TURN') return true
+  if (!(error instanceof Error)) return false
+  return error.message === 'ZCode 没有可插话的前台回合'
+    || error.message === 'Codex 会话未运行'
+    || /no active turn to steer/iu.test(error.message)
 }
 
 /** 短暂探测失败保留最后一次成功入口，失败原因始终来自本次探测。 */

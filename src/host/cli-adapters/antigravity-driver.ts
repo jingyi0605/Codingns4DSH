@@ -347,6 +347,10 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     this.acp.respondQuestion(sessionId, response)
   }
 
+  async interrupt(sessionId: string): Promise<void> {
+    await this.acp.interrupt?.(sessionId)
+  }
+
   private async *executeAcpTurn(input: AntigravityTurnInput): AsyncGenerator<CodingNsAgentEvent> {
     const { command } = this.resolvedBinary === null ? await this.detect() : { command: this.resolvedBinary }
     if (command !== null) this.autoUpdater.check(command, this.resolvedEnvironment ?? commandEnvironment(command))

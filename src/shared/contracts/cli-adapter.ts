@@ -343,6 +343,8 @@ export interface CodingNsCliTurnInput {
    * Provider 运行，而不是新的用户回合。驱动据此复用常驻进程。
    */
   readonly resumeSegmentedTurn?: boolean
+  /** Host-only marker: the latest user steer has already been forwarded live to the provider. */
+  readonly steerAlreadyDelivered?: boolean
 }
 
 /** 外部驱动可消费的本地附件路径。 */
@@ -392,6 +394,7 @@ export interface CodingNsCliMessage {
   /** DSH 原生消息来源；插件上下文不能被当成人类输入再次发送给外部 Agent。 */
   readonly source?: {
     readonly kind?: string
+    readonly rpcId?: string
     readonly plugin?: string
     readonly form?: string
     readonly callId?: string

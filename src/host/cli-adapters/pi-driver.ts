@@ -3,7 +3,7 @@ import { runAsyncCommand } from './process-utils.js'
 import { spawn, spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import type { CodingNsCliModelCatalog, CodingNsAgentEvent, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
+import type { CodingNsCliAttachment, CodingNsCliModelCatalog, CodingNsAgentEvent, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { JsonRpcProcess, PiRpcResponseError, type JsonRpcMessage } from './json-rpc-process.js'
 import { detectBinary, emptyCatalog, isRecord, textValue, usageChunk } from './rpc-driver-utils.js'
@@ -20,6 +20,11 @@ const PI_ABORT_TIMEOUT_MS = 2_000
 const PI_PROMPT_STATE_TIMEOUT_MS = 1_000
 /** After a failed agent_end with no retry, how long to wait for Pi's own agent_settled. */
 const PI_SETTLE_GRACE_MS = 15_000
+export const PI_NO_ACTIVE_TURN_CODE = 'CODINGNS_CLI_NO_ACTIVE_TURN'
+
+function createPiNoActiveTurnError(message: string): Error & { readonly code: typeof PI_NO_ACTIVE_TURN_CODE } {
+  return Object.assign(new Error(message), { code: PI_NO_ACTIVE_TURN_CODE as typeof PI_NO_ACTIVE_TURN_CODE })
+}
 
 interface PiPromptResult {
   readonly reason: 'stop' | 'cancel' | 'error'
@@ -54,6 +59,7 @@ export class PiAgentDriver implements CodingNsCliDriver {
     providerSessionIdKnown: boolean
     stateLoaded: boolean
     modelContextWindow: number | undefined
+    activeRun: boolean
   }>()
 
   constructor(options: PiAgentDriverOptions = {}) {
@@ -139,11 +145,14 @@ export class PiAgentDriver implements CodingNsCliDriver {
       yield { type: 'session-binding', providerSessionId: session.providerSessionId }
       const images = await buildPiImages(input.attachments ?? [])
       const performance = new PiPerformanceTracker()
+      session.activeRun = true
       const stream = streamPiPrompt(rpc, {
         // 图片已通过原生 images 字段传递，不再引导模型把无后缀图片当普通文件读取。
         message: promptWithAttachmentPaths(input.prompt, (input.attachments ?? []).filter((attachment) => attachment.kind === 'file'), input.translationLanguage),
         ...(images.length > 0 ? { images } : {}),
-      }, input.signal, (message, receivedAt) => performance.observe(message, receivedAt))
+      }, input.signal, (message, receivedAt) => performance.observe(message, receivedAt), () => {
+        session.activeRun = false
+      })
       let finishResult: PiPromptResult
       let latestUsage: Extract<CodingNsAgentEvent, { type: 'usage' }> | null = null
       const streamState: PiStreamState = { streamed: new Set() }
@@ -190,14 +199,35 @@ export class PiAgentDriver implements CodingNsCliDriver {
         await this.interrupt(input.sessionId)
       }
       yield { type: 'finish', reason: finishResult.reason, ...(failure === undefined ? {} : { failure }) }
-    } finally { /* 跨轮复用：仅 dispose() 才回收长期进程。 */ }
+    } finally {
+      session.activeRun = false
+      /* 跨轮复用：仅 dispose() 才回收长期进程。 */
+    }
   }
 
   /** 向运行中的 Pi 会话发送 steering，当前 turn 会立即改变方向。 */
-  async steer(sessionId: string, prompt: string): Promise<void> {
+  async steer(sessionId: string, prompt: string, attachments?: readonly CodingNsCliAttachment[]): Promise<void> {
     const session = this.sessions.get(sessionId)
-    if (session === undefined) throw new Error('Pi 会话不存在')
-    await session.rpc.request('steer', { message: prompt }, { killOnAbort: false, wireFormat: 'pi' })
+    if (session === undefined || !session.activeRun) {
+      throw createPiNoActiveTurnError('Pi 会话当前没有运行中的回合')
+    }
+    const images = await buildPiImages(attachments ?? [])
+    const message = promptWithAttachmentPaths(
+      prompt,
+      (attachments ?? []).filter((attachment) => attachment.kind === 'file'),
+    )
+    await session.rpc.request(
+      'steer',
+      { message, ...(images.length > 0 ? { images } : {}) },
+      { killOnAbort: false, wireFormat: 'pi' },
+    )
+    // 如果 steer 请求在途期间 Pi 恰好发出了 agent_settled（已转空闲），
+    // Pi 的 steer 命令只会把消息留在空闲队列而不启动新 run；清掉滞留项
+    // 并交由 Registry 立即以新回合执行，避免插话被遗留到下一轮才莫名触发。
+    if (!session.activeRun) {
+      await session.rpc.request('clear_queue', {}, { killOnAbort: false, wireFormat: 'pi' }).catch(() => undefined)
+      throw createPiNoActiveTurnError('Pi 回合在插话送达前已结束')
+    }
   }
 
   /** 向运行中的 Pi 会话追加 follow-up。 */
@@ -275,6 +305,7 @@ export class PiAgentDriver implements CodingNsCliDriver {
       providerSessionIdKnown: providerSessionId !== undefined || (previous?.providerSessionIdKnown ?? false),
       stateLoaded: false,
       modelContextWindow: undefined as number | undefined,
+      activeRun: false,
     }
     this.sessions.set(sessionId, session)
     rpc.addExitListener(() => {
@@ -294,6 +325,7 @@ async function* streamPiPrompt(
   prompt: Record<string, unknown>,
   signal: AbortSignal | undefined,
   observe?: (message: JsonRpcMessage, receivedAt: number) => import('../../shared/request-performance.js').RequestPerformance | undefined,
+  onTerminal?: () => void,
 ): AsyncGenerator<{ message: JsonRpcMessage; performance?: import('../../shared/request-performance.js').RequestPerformance }, PiPromptResult, void> {
   const queue: Array<{ message: JsonRpcMessage; performance?: import('../../shared/request-performance.js').RequestPerformance }> = []
   let wake: (() => void) | undefined
@@ -320,12 +352,14 @@ async function* streamPiPrompt(
     if (type === 'error' || type === 'agent_error' || type === 'agent_failed') {
       terminalReason = 'error'
       failure = piFailure(message)
+      onTerminal?.()
     } else if (type === 'agent_settled') {
       clearSettleTimer()
       if (terminalReason === null) {
         terminalReason = pendingFailure === undefined ? 'stop' : 'error'
         failure = pendingFailure
       }
+      onTerminal?.()
     } else {
       const outcome = piAssistantOutcome(message)
       if (outcome === 'failed') pendingFailure = piFailure(message)
