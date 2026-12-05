@@ -48,6 +48,7 @@ import { readContextMenus } from '../dsh-capabilities/client/context-menu-adapte
 import { installFontScale } from './font-scale.js'
 import { installNativeSessionFileLinkRouting } from './session-file-links.js'
 import { installMarkdownFileLinks } from './markdown-file-links.js'
+import { installDirectoryPickerBrowseBridge } from './directory-picker-browse-bridge.js'
 import { TYPERT_REMOTE } from '../typert.remote-client.js'
 import { createPeerHostScopedClient } from './peer-host-scoped-client.js'
 import { HostRouter } from './host-router.js'
@@ -134,6 +135,7 @@ export function apply(ctx?: Context): void {
   ctx.effect(() => registerCodingNsLocale(ctx), 'codingns4dsh: client dictionaries')
   ctx.effect(() => installMarkdownFileLinks(ctx.slots as Parameters<typeof installMarkdownFileLinks>[0])
     ?? (() => undefined), 'codingns4dsh: Markdown file links')
+  ctx.effect(() => installDirectoryPickerBrowseBridge(ctx.slots), 'codingns4dsh: directory picker browse bridge')
 
   // 文件链接属于通用资源入口；历史消息也需要规范，不能依赖 PeerHost 功能开关。
   ctx.inject(['sidebarRight', 'sessions', 'workspaces'], (scope) => {

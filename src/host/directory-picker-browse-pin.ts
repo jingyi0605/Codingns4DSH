@@ -22,6 +22,8 @@ export const name = 'codingns4dsh-directory-picker-browse'
 export const inject = ['loader']
 
 const BROWSE_BACKEND = '@deepseek-ai/dsh-host-directory-picker-browse'
+const BROWSE_SURFACE = '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+const DIRECTORY_PICKER_BACKEND_KEY = '__DSH_DIRECTORY_PICKER_BACKEND__'
 const SERVICE_NAME = 'directoryPicker'
 
 /** 空闲检查间隔。 */
@@ -43,10 +45,22 @@ interface LoaderLike {
   remove(id: string): void
   resolve(id: string): { fiber?: { await(): Promise<unknown>; dispose(): Promise<void> | void } | undefined }
   store: Record<string, { fiber?: { dispose(): Promise<void> | void } | undefined } | undefined>
-  entries(): Iterable<{ options: { id: string; name?: string }; fiber?: unknown }>
+  entries(): Iterable<{ options: { id: string; name?: string; disabled?: boolean }; fiber?: unknown }>
 }
 
-type ContextWithServices = Context & { get(name: string): unknown; loader: LoaderLike }
+type ContextWithServices = Context & {
+  get(name: string): unknown
+  loader: LoaderLike
+  on?(name: string, listener: (table: Array<Record<string, unknown>>) => void): () => void
+}
+
+/** 判断目标浏览器表面包是否已经由宿主 Bundle 常驻声明（例如 DSH >=0.2.3-alpha.4）。 */
+export function hasActiveBrowseSurfaceEntry(loader: Pick<LoaderLike, 'entries'>): boolean {
+  for (const entry of loader.entries()) {
+    if (entry.options.name === BROWSE_SURFACE && entry.options.disabled !== true) return true
+  }
+  return false
+}
 
 /** 当前占用者的可读名称，用于报错与日志。 */
 function holderLabel(holder: PickerHolder): string {
@@ -113,25 +127,42 @@ export async function waitForFreeDirectoryPicker(
   }
 }
 
-/** 官方自适应选择器同款：把后端作为 Loader 条目挂在根树里，停用时随本入口一并移除。 */
+/** 官方自适应选择器同款：把后端（及旧版宿主缺失的浏览面）作为 Loader 条目挂在根树里，停用时一并移除。 */
 export async function apply(ctx: Context): Promise<void> {
   const host = ctx as ContextWithServices
+  // 与 DSH >=0.2.3-alpha.4 官方 directory-picker-auto 对齐，向页面广播当前固定为 browse 后端。
+  host.on?.('webserver/index-inject', (table) => {
+    table.push({ kind: 'global', name: DIRECTORY_PICKER_BACKEND_KEY, value: { kind: 'browse' } })
+  })
   await ctx.effect(async () => {
-    if (await waitForFreeDirectoryPicker(host) === 'already-browse') return async () => {}
-    const id = await host.loader.create({ name: BROWSE_BACKEND })
+    const ids: string[] = []
     const unmount = async (): Promise<void> => {
-      const entry = host.loader.store[id]
-      if (entry === undefined) return
-      const disposal = entry.fiber?.dispose()
-      host.loader.remove(id)
-      await disposal
+      for (const id of [...ids].reverse()) {
+        const entry = host.loader.store[id]
+        if (entry === undefined) continue
+        const disposal = entry.fiber?.dispose()
+        host.loader.remove(id)
+        await disposal
+      }
+    }
+    const mountPackage = async (packageName: string): Promise<void> => {
+      const id = await host.loader.create({ name: packageName })
+      ids.push(id)
+      const entry = host.loader.resolve(id)
+      if (entry.fiber === undefined) throw new Error(`directory-picker-pin: failed to load ${packageName}`)
+      await entry.fiber.await()
     }
     try {
-      const entry = host.loader.resolve(id)
-      if (entry.fiber === undefined) throw new Error(`directory-picker-pin: failed to load ${BROWSE_BACKEND}`)
-      await entry.fiber.await()
+      if (await waitForFreeDirectoryPicker(host) !== 'already-browse') {
+        await mountPackage(BROWSE_BACKEND)
+      }
+      // DSH <=0.2.3-alpha.3 的 web-app 不常驻 ui-directory-picker-browse，需要动态挂载；
+      // DSH >=0.2.3-alpha.4 已常驻该包，跳过避免重复注册 Factory 与 locale 冲突。
+      if (!hasActiveBrowseSurfaceEntry(host.loader)) {
+        await mountPackage(BROWSE_SURFACE)
+      }
     } catch (cause) {
-      // 失败时不留下半挂载的后端，否则重试会和它自己的登记冲突。
+      // 失败时不留下半挂载的条目，否则重试会和它自己的登记冲突。
       await unmount()
       throw cause
     }

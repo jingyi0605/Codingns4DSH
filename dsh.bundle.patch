@@ -14,15 +14,16 @@
 # hot install the native picker can still hold `directoryPicker` when the backend
 # starts, which fails the whole enable and rolls the update back. The entry waits
 # for the service to be free (removing a stuck native picker) before mounting the
-# official browse backend.
+# official browse backend. On DSH <=0.2.3-alpha.3 it also mounts
+# `@deepseek-ai/dsh-client-ui-directory-picker-browse` via Loader; on
+# DSH >=0.2.3-alpha.4 the web-app bundle already carries that row as a static
+# factory provider, so inserting it again here would duplicate the row and collide.
 - id: directory-picker
   name: '@deepseek-ai/dsh-host-directory-picker-auto'
   disabled: true
 - insert:
     - id: directory-picker-browse
       name: '@jingyi0605/codingns4dsh/directory-picker-pin'
-    - id: ui-directory-picker-browse
-      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
 - insert:
     - id: '@jingyi0605/codingns4dsh'
       name: '@jingyi0605/codingns4dsh'
