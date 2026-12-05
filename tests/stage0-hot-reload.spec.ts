@@ -223,6 +223,8 @@ test('Stage0 patch 经原生 patch 算法后保留终端隔离并监听 Host 产
     { id: 'terminal-controller', name: '@deepseek-ai/dsh-api-terminal-controller' },
     { id: 'ui-sidebar-terminal', name: '@deepseek-ai/dsh-client-ui-sidebar-terminal' },
     { id: 'directory-picker', name: '@deepseek-ai/dsh-host-directory-picker-auto' },
+    { id: 'ui-directory-picker-browse', name: '@deepseek-ai/dsh-client-ui-directory-picker-browse' },
+    { id: 'ui-directory-picker-native', name: '@deepseek-ai/dsh-client-ui-directory-picker-native' },
     { id: 'client-hmr', name: '@deepseek-ai/dsh-client-hmr' },
     { id: 'hmr', name: '@deepseek-ai/dsh-hmr', config: { root: [] } },
     { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite', config: { path: ':memory:', openAt: 'never' } },
@@ -234,8 +236,8 @@ test('Stage0 patch 经原生 patch 算法后保留终端隔离并监听 Host 产
     assert.equal(result.find((entry) => entry.id === id)?.disabled, true)
   }
   assert.equal(result.find((entry) => entry.id === 'directory-picker')?.disabled, true)
-  assert.equal(result.find((entry) => entry.id === 'directory-picker-browse')?.name, `${packageId}/directory-picker-pin`)
-  assert.equal(result.find((entry) => entry.id === 'ui-directory-picker-browse')?.name, '@deepseek-ai/dsh-client-ui-directory-picker-browse')
+  assert.equal(result.filter((entry) => entry.id === 'directory-picker-browse').length, 0, 'directory-picker-browse 由 dsh.bundle.patch 插入，Stage0 补丁不得重复插入')
+  assert.equal(result.filter((entry) => entry.id === 'ui-directory-picker-browse').length, 1, 'DSH >=0.2.3-alpha.4 常驻 ui-directory-picker-browse 不能被重复插入')
   const config = result.find((entry) => entry.id === 'hmr')?.config
   assert.deepEqual(config.root, ['data/build/dist'])
   assert.ok(config.ignored.includes('data/build/dist/client/**'))
