@@ -1,7 +1,16 @@
 import { accessSync, closeSync, constants, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, normalize } from 'node:path'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
 import { WINDOWS } from './process-utils.js'
+import { environmentValue } from './windows-command-environment.js'
+import { readAdapterInstallLocationOverride } from './install-location-override.js'
+
+export interface ResolveZCodeDesktopRuntimeOptions {
+  readonly installPath?: string
+  readonly environment?: Readonly<Record<string, string | undefined>>
+  readonly platform?: NodeJS.Platform
+  readonly home?: string
+}
 
 /**
  * 桌面端 Agent 应用自带的 CLI 运行时。
@@ -69,34 +78,42 @@ export function readZcodePackagedVersion(resources: string): string | null {
   } catch { return null } finally { if (file !== undefined) closeSync(file) }
 }
 
-function candidateRoots(appDirName: string): string[] {
+function candidateRoots(
+  appDirName: string,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string[] {
   const roots = new Set<string>()
-  const env = process.env
-  for (const base of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs') : undefined]) {
+  const isWindows = platform === 'win32'
+  const programFiles = environmentValue(environment, 'ProgramFiles')
+  const programFilesX86 = environmentValue(environment, 'ProgramFiles(x86)')
+  const localAppData = environmentValue(environment, 'LOCALAPPDATA')
+  for (const base of [programFiles, programFilesX86, localAppData ? join(localAppData, 'Programs') : undefined]) {
     if (base !== undefined && base !== '') {
       roots.add(join(base, appDirName))
       roots.add(join(base, 'Zcode'))
       roots.add(join(base, 'ZCode'))
     }
   }
-  if (WINDOWS) {
-    // 桌面应用常被装到非系统盘（例如 D:\Program Files\Zcode），逐个盘符探测成本很低。
+  if (isWindows) {
+    // 桌面应用常被装到非系统盘（例如 D:\Program Files\ZCode 或 D:\ZCode），逐个盘符探测成本很低。
     for (let code = 65; code <= 90; code += 1) {
       const drive = String.fromCharCode(code)
       if (!existsSync(drive + ':\\')) continue
-      roots.add(join(drive + ':\\', 'Program Files', appDirName))
-      roots.add(join(drive + ':\\', 'Program Files (x86)', appDirName))
-      roots.add(join(drive + ':\\', appDirName))
-      roots.add(join(drive + ':\\', 'Program Files', 'ZCode'))
-      roots.add(join(drive + ':\\', 'Program Files (x86)', 'ZCode'))
-      roots.add(join(drive + ':\\', 'ZCode'))
+      for (const name of ['ZCode', 'Zcode', appDirName]) {
+        roots.add(join(drive + ':\\', 'Program Files', name))
+        roots.add(join(drive + ':\\', 'Program Files (x86)', name))
+        roots.add(join(drive + ':\\', name))
+      }
       roots.add(join(drive + ':\\', 'APP', 'ZCode'))
+      roots.add(join(drive + ':\\', 'APP', 'Zcode'))
     }
   }
-  if (!WINDOWS) {
+  if (!isWindows) {
     // macOS 应用通常位于系统 Applications 或用户 Applications 目录，且
     // 应用包名称在不同发行版中可能写成 ZCode/Zcode。
-    for (const base of ['/Applications', join(homedir(), 'Applications')]) {
+    for (const base of ['/Applications', join(home, 'Applications')]) {
       for (const name of [appDirName, 'ZCode.app', 'Zcode.app']) roots.add(join(base, name))
     }
   }
@@ -105,7 +122,13 @@ function candidateRoots(appDirName: string): string[] {
 
 export const ZCODE_INSTALL_DIRECTORY_ERROR = 'Enter the absolute path to a ZCode installation folder containing its bundled zcode.cjs.'
 
-function resolveZcodeInstallation(roots: readonly string[]): { root: string; resources: string; entry: string } | null {
+interface ResolvedZcodeInstallation {
+  readonly root: string
+  readonly resources: string
+  readonly entry: string
+}
+
+function resolveZcodeInstallation(roots: readonly string[]): ResolvedZcodeInstallation | null {
   for (const root of roots) {
     for (const resources of [join(root, 'resources'), join(root, 'Contents', 'resources'), join(root, 'Contents', 'Resources')]) {
       const entry = join(resources, 'glm', 'zcode.cjs')
@@ -115,6 +138,31 @@ function resolveZcodeInstallation(roots: readonly string[]): { root: string; res
         return { root, resources, entry }
       } catch { continue }
     }
+  }
+  return null
+}
+
+function resolveZCodeEntryFromOverride(overridePath: string): ResolvedZcodeInstallation | null {
+  let stats: ReturnType<typeof statSync>
+  try {
+    stats = statSync(overridePath)
+  } catch {
+    return null
+  }
+  if (stats.isFile()) {
+    try { accessSync(overridePath, constants.R_OK) } catch { return null }
+    if (/[\\/]resources[\\/]glm[\\/]zcode\.cjs$/iu.test(overridePath)) {
+      const resources = dirname(dirname(overridePath))
+      return { root: dirname(resources), resources, entry: overridePath }
+    }
+    if (/\.(?:cjs|mjs|js)$/iu.test(overridePath)) {
+      const dir = dirname(overridePath)
+      return { root: dir, resources: dir, entry: overridePath }
+    }
+    return resolveZcodeInstallation([dirname(overridePath)])
+  }
+  if (stats.isDirectory()) {
+    return resolveZcodeInstallation([overridePath])
   }
   return null
 }
@@ -172,15 +220,37 @@ function safeMtime(path: string): number {
  * provider 配置必须同时提供两份路径（CLI 才跳过内置发现逻辑）：
  * 桌面应用刷新出的活动配置与用户的个人配置规则。任一缺失时退回应用自带配置。
  */
-export function resolveZCodeDesktopRuntime(directory = '', autoRoots?: readonly string[]): CodingNsDesktopAppRuntime | null {
-  const root = directory === '' ? null : normalizeZcodeInstallDirectory(directory)
-  if (directory !== '' && root === null) return null
-  const installation = resolveZcodeInstallation(root === null ? autoRoots ?? candidateRoots('Zcode.app') : [root])
+export function resolveZCodeDesktopRuntime(directory?: string, autoRoots?: readonly string[]): CodingNsDesktopAppRuntime | null
+export function resolveZCodeDesktopRuntime(options?: ResolveZCodeDesktopRuntimeOptions): CodingNsDesktopAppRuntime | null
+export function resolveZCodeDesktopRuntime(
+  directoryOrOptions: string | ResolveZCodeDesktopRuntimeOptions = '',
+  autoRoots?: readonly string[],
+): CodingNsDesktopAppRuntime | null {
+  const options: ResolveZCodeDesktopRuntimeOptions = typeof directoryOrOptions === 'string' ? {} : directoryOrOptions
+  const directory = typeof directoryOrOptions === 'string' ? directoryOrOptions : ''
+  const environment = options.environment ?? process.env
+  const platform = options.platform ?? (WINDOWS ? 'win32' : process.platform)
+  const home = options.home ?? homedir()
+
+  let installation: ResolvedZcodeInstallation | null
+  let scopedDirectory = false
+  if (directory !== '') {
+    scopedDirectory = true
+    const normalized = normalizeZcodeInstallDirectory(directory)
+    if (normalized === null) return null
+    installation = resolveZcodeInstallation([normalized])
+  } else if (autoRoots !== undefined) {
+    installation = resolveZcodeInstallation(autoRoots)
+  } else {
+    const explicitOverride = options.installPath?.trim() || readAdapterInstallLocationOverride('zcode', environment)?.path
+    installation = explicitOverride !== undefined && explicitOverride !== ''
+      ? resolveZCodeEntryFromOverride(explicitOverride)
+      : resolveZcodeInstallation(candidateRoots('Zcode.app', environment, platform, home))
+  }
   if (installation === null) return null
   const { root: installRoot, resources, entry } = installation
-  const home = homedir()
   const packagedVersion = readZcodePackagedVersion(resources)
-  const runtime = root === null ? resolveProviderRuntime(home)
+  const runtime = !scopedDirectory ? resolveProviderRuntime(home)
     : packagedVersion === null ? null : resolveProviderRuntime(home, packagedVersion)
   const personal = join(home, '.zcode', 'v2', 'provider_config.json')
   const appVersion = packagedVersion ?? runtime?.appVersion ?? null

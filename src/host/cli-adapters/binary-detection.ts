@@ -1,8 +1,10 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import type { CodingNsCliDetection } from '../../shared/contracts/cli-adapter.js'
 import { commandEnvironment, resolveCommandPath, resolvePosixCommandPath, runAsyncCommand, WINDOWS } from './process-utils.js'
+import { missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries } from './install-location-override.js'
 
 export interface RpcBinaryOptions {
+  readonly adapterId?: string
   readonly binaries: readonly string[]
   readonly spawnSync?: typeof spawnSync
   readonly environment?: Readonly<Record<string, string | undefined>>
@@ -31,19 +33,33 @@ export function failedDetection(reason: NonNullable<CodingNsCliDetection['detect
 export async function detectBinary(options: RpcBinaryOptions): Promise<CodingNsCliDetection> {
   const run = options.spawnSync ?? spawnSync
   const parseVersion = options.parseVersion ?? ((output: string) => output.match(/\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/u)?.[0] ?? null)
+  const override = options.adapterId === undefined
+    ? null
+    : readAdapterInstallLocationOverride(options.adapterId, { ...process.env, ...options.environment })
+  let binaries = options.binaries
+  if (override !== null) {
+    const resolved = resolveOverrideBinaries(override, options.binaries)
+    if (resolved.kind === 'missing') {
+      return { ...absent, detectionFailure: 'launch', diagnostic: resolved.diagnostic }
+    }
+    binaries = resolved.binaries
+  }
   let failure: CodingNsCliDetection | undefined
-  for (const command of options.binaries) {
-    const preferred = WINDOWS && options.resolveWindowsCommand ? await resolveCommandPath(command, run) : undefined
+  for (const command of binaries) {
+    const preferred = override === null && WINDOWS && options.resolveWindowsCommand ? await resolveCommandPath(command, run) : undefined
     const candidate = preferred ?? command
     const direct = await probe(candidate)
     if (direct.detection.installed) return direct.detection
-    const resolved = preferred === undefined ? await resolveCommandPath(command, run) : preferred
+    const resolved = override !== null ? null : (preferred === undefined ? await resolveCommandPath(command, run) : preferred)
     if (resolved !== null && resolved !== candidate) {
       const fallback = await probe(resolved)
       if (fallback.detection.installed) return fallback.detection
       failure ??= fallback.detection.detectionFailure === undefined ? failedDetection('launch') : fallback.detection
     } else if (direct.detection.detectionFailure !== undefined) failure ??= direct.detection
     else if (resolved !== null && !isMissing(direct.result)) failure ??= failedDetection('launch')
+  }
+  if (override !== null) {
+    return failure ?? { ...absent, detectionFailure: 'launch', diagnostic: missingOverrideDiagnostic(override.envVar, false) }
   }
   return failure ?? { ...absent }
 

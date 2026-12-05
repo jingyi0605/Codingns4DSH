@@ -3,6 +3,7 @@ import { isAbsolute, join, win32 } from 'node:path'
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { promisify } from 'node:util'
 import { doubaoBackgroundSocket, DoubaoCdpBridge, type DoubaoBridge } from './doubao-cdp.js'
+import { readAdapterInstallLocationOverride } from './install-location-override.js'
 import type { CodingNsCliDetection } from '../../shared/contracts/cli-adapter.js'
 
 const execFileAsync = promisify(execFile)
@@ -49,9 +50,10 @@ export class DoubaoApp implements DoubaoAppConnection {
   }
 
   private async appPath(): Promise<string | null> {
-    const path = this.env.CODINGNS_DOUBAO_APP_PATH ?? (this.platform === 'darwin' ? '/Applications/Doubao.app' : undefined)
+    const override = readAdapterInstallLocationOverride('doubao', this.env)
+    const path = override?.path ?? (this.platform === 'darwin' ? '/Applications/Doubao.app' : undefined)
     if (!path) return null
-    if (!this.isAbsolute(path)) throw new Error('CODINGNS_DOUBAO_APP_PATH 必须是绝对路径')
+    if (!this.isAbsolute(path)) throw new Error(`${override?.envVar ?? 'CODINGNS_DOUBAO_APP_PATH'} 必须是绝对路径`)
     if (this.platform === 'win32') return this.resolveWindowsPath(path)
     try { await this.runtime.access(path); return path } catch { return null }
   }
