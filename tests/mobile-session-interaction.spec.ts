@@ -70,11 +70,18 @@ class FakeDocument {
   readonly head = new FakeElement()
   readonly expandButton = new FakeElement({ 'data-sidebar-right-expand': '', 'aria-keyshortcuts': 'Control+Shift+Y' })
   readonly sessionView = new FakeElement({ 'data-sidebar-right-session': 'session-a' })
+  readonly rightbarPanel = new FakeElement({ 'data-sidebar-right-panel': 'fullscreen', 'data-sidebar-right-session': 'session-a' })
   createElement(): FakeElement { return new FakeElement({}, this.head) }
   querySelector(selector: string): FakeElement | null {
     if (selector === '[data-sidebar-right-expand], [data-sidebar-right-toggle]') return this.expandButton
     if (selector === '[data-sidebar-right-session]:not([data-sidebar-right-panel]):not([hidden])') return this.sessionView
     return null
+  }
+  querySelectorAll(selector: string): FakeElement[] {
+    if (selector === '[data-sidebar-right-session][data-sidebar-right-open]') {
+      return this.rightbarPanel.getAttribute('data-sidebar-right-open') !== null ? [this.rightbarPanel] : []
+    }
+    return []
   }
   addEventListener(type: string, listener: (event: unknown) => void): void {
     const listeners = this.listeners.get(type) ?? new Set()
@@ -522,13 +529,94 @@ test('宿主自定义快捷键可以手动呼出，合成按钮 click 不授予�
   assert.equal(harness.visibility, 'allowed')
 })
 
-test('手动呼出未被宿主执行时，不会遗留许可给后续后台恢复', async (t) => {
+test('点击展开按钮后，微任务早于宿主提交不会收回许可，观察到 data-sidebar-right-open 后保持展开', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const harness = createRightbarHarness()
   t.after(() => harness.controller.dispose())
   harness.document.emit('click', { target: harness.document.expandButton, isTrusted: true })
   assert.equal(harness.visibility, 'allowed')
-  // 模拟模态窗口或失效的 Store 拦截了宿主动作。
+  // 真实浏览器在捕获监听返回时先清空微任务队列，此时 React 冒泡与 DOM 提交尚未发生。
   await Promise.resolve()
+  assert.equal(harness.visibility, 'allowed')
+
+  t.mock.timers.tick(45)
+  harness.document.rightbarPanel.setAttribute('data-sidebar-right-open', 'true')
+  harness.expanded = true
+  harness.commit([openAttributeRecord(harness.document.rightbarPanel, null)])
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 0)
+
+  // 确认展开后已清除兜底定时器，超过窗口仍保持显示。
+  t.mock.timers.tick(1_000)
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 0)
+})
+
+test('手势展开在微任务与异步 DOM 提交后保持打开，不会在兜底窗口后误收回', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = createRightbarHarness()
+  const gestures = startMobileSidebarGestures({
+    window: harness.window,
+    document: harness.document,
+    ports: { sidebarRight: harness.sidebarRight },
+    settings: () => ({ sidebarGestures: true, sidebarGestureMapping: 'swipe-inward', sidebarGestureEdge: 'avoid', sidebarGestureDistancePercent: 40 }),
+    onRightbarOpen: () => notifyMobileRightbarManualOpen(harness.document),
+    onRightbarClose: () => notifyMobileRightbarManualClose(harness.document),
+  })
+  t.after(() => { gestures.dispose(); harness.controller.dispose() })
+  const touch = (x: number, timeStamp: number) => ({ touches: [{ clientX: x, clientY: 300 }], timeStamp })
+  harness.window.emit('touchstart', touch(300, 0))
+  harness.window.emit('touchmove', touch(70, 50))
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 1)
+
+  await Promise.resolve()
+  t.mock.timers.tick(45)
+  harness.document.rightbarPanel.setAttribute('data-sidebar-right-open', 'true')
+  harness.commit([openAttributeRecord(harness.document.rightbarPanel, null)])
+  t.mock.timers.tick(1_000)
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 1)
+})
+
+test('右栏已展开时再次点击展开按钮，保持显示且不会反向关闭', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = createRightbarHarness()
+  t.after(() => harness.controller.dispose())
+  // 先点击展开并由宿主提交打开属性。
+  harness.document.emit('click', { target: harness.document.expandButton, isTrusted: true })
+  harness.document.rightbarPanel.setAttribute('data-sidebar-right-open', 'true')
+  harness.expanded = true
+  harness.commit([openAttributeRecord(harness.document.rightbarPanel, null)])
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 0)
+
+  // 已展开状态下再次点击展开按钮，不应撤销许可或反向关闭面板。
+  harness.document.emit('click', { target: harness.document.expandButton, isTrusted: true })
+  await Promise.resolve()
+  harness.commit([openAttributeRecord(harness.document.rightbarPanel, 'true')])
+  t.mock.timers.tick(1_000)
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+  assert.equal(harness.toggleCount, 0)
+})
+
+test('手动呼出未被宿主执行时，不会遗留许可给后续后台恢复', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = createRightbarHarness()
+  t.after(() => harness.controller.dispose())
+  harness.document.emit('click', { target: harness.document.expandButton, isTrusted: true })
+  assert.equal(harness.visibility, 'allowed')
+  // 单次微任务尚未到兜底窗口，不提前收回许可。
+  await Promise.resolve()
+  assert.equal(harness.visibility, 'allowed')
+  // 模拟模态窗口或失效的 Store 拦截了宿主动作，超过兜底窗口仍未打开则收回许可。
+  t.mock.timers.tick(500)
   assert.equal(harness.visibility, 'blocked')
   harness.expanded = true
   harness.commit()
