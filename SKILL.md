@@ -21,13 +21,13 @@ The Host chooses an available port at startup, so the port may change after a Ho
 
 | Tool | Parameters | Access and limits |
 | --- | --- | --- |
-| `workspace_list` | `{}` | Lists managed workspace names and active session counts. Does not expose filesystem roots. |
+| `workspace_list` | `{}` | Lists managed workspace names and active session counts. Does not expose filesystem roots. Each item carries `hidden` (the owner hid it in the sidebar) when the Host can read that setting; hidden workspaces are still listed. |
 | `workspace_file_list` | `{ workspaceId, path?, depth? }` | Lists a bounded tree of files and directories. Default depth is 2, maximum is 5. |
 | `workspace_file_read` | `{ workspaceId, path, encoding?, limitBytes? }` | Reads workspace-relative files as UTF-8 or base64. Maximum file size is 1 MiB. |
 | `workspace_git_status` | `{ workspaceId }` | Returns branch, upstream, ahead and behind counts, and changed paths. |
 | `workspace_git_log` | `{ workspaceId, branch?, limit?, skip? }` | Reads at most 100 commits. The branch parameter also accepts a revision or revision range. |
 | `workspace_git_diff` | `{ workspaceId, path?, fromRef?, toRef? }` | Views a patch and change counts. Defaults to HEAD versus the working tree. |
-| `session_list` | `{ workspaceId?, limit?, offset? }` | Lists bounded metadata only for sessions registered to managed workspaces. |
+| `session_list` | `{ workspaceId?, limit?, offset? }` | Lists bounded metadata only for sessions registered to managed workspaces. A running session with an unanswered native question carries `waiting: true` and `waitingReason: "question"`; pending approvals are not reported. `updatedAt` is the time the current turn started, not the Agent's last activity. |
 | `session_history` | `{ sessionId, limit?, cursor? }` | Reads user and assistant text from one managed session, newest page first. Default limit is 20, maximum is 100. Pass `nextCursor` as `cursor` to read older messages. |
 | `session_search` | `{ query, workspaceId?, limit? }` | Finds managed sessions whose conversation text contains the query. Query is 1 to 256 characters. Default limit is 10, maximum is 20. |
 | `session_create` | `{ workspaceId, adapterId?, modelId?, prompt?, agentId?, priority? }` | Creates a native session and optionally saves an Agent association. External adapters require `prompt`. |
