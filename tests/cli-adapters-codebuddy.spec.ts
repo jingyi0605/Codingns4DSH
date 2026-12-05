@@ -429,6 +429,36 @@ test('WorkBuddy 将 Auto 三档识别为默认模型的思考强度，不混入�
   driver.dispose()
 })
 
+test('WorkBuddy lists Magpie models using their native IDs and invalidates the catalog when they change', async () => {
+  let magpieModels = [
+    { id: 'test-provider/flash', name: 'Flash', vendor: 'magpie', apiKey: 'fixture-only' },
+    { id: 'unrelated/model', name: 'Unrelated', vendor: 'other', apiKey: 'fixture-only' },
+  ]
+  const driver = new WorkBuddyCliDriver({
+    platform: 'darwin',
+    configRoot: '/fake-workbuddy',
+    commandPath: '/fake-workbuddy/cli/bin/codebuddy',
+    spawnSync: detected,
+    modelCatalogPaths: ['/fake-workbuddy/product.json'],
+    readFileSync: ((path: string) => path.endsWith('models.json')
+      ? JSON.stringify(magpieModels)
+      : JSON.stringify({ models: [{ id: 'native', name: 'Native' }] })) as never,
+  })
+  try {
+    const fingerprint = driver.catalogFingerprint()
+    const catalog = await driver.listModels()
+    assert.deepEqual(catalog.groups.find(group => group.id === 'magpie')?.models, [
+      { id: 'test-provider/flash', name: 'Flash', efforts: [] },
+    ])
+    assert.ok(catalog.groups.some(group => group.models.some(model => model.id === 'native')))
+    magpieModels = []
+    assert.notEqual(driver.catalogFingerprint(), fingerprint)
+    assert.ok(!(await driver.listModels()).groups.some(group => group.id === 'magpie'))
+  } finally {
+    driver.dispose()
+  }
+})
+
 test('WorkBuddy 展示官方基础倍率，保留模型和档位 ID', async (t) => {
   const product = {
     agents: [{ name: 'cli', models: ['priced', 'free', 'missing', 'invalid'] }],
