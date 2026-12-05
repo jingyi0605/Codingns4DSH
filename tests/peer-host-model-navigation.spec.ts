@@ -67,14 +67,14 @@ async function withDesktopNavigation(run: (page: ReturnType<typeof createNavigat
     if (path.endsWith('/peerHost/request')) {
       return response({ status: 200, body: JSON.stringify({ result: { ok: true, value: catalog(host) } }) })
     }
-    if (method === 'session/modelCatalog') return response(catalog(host))
+    if (method === 'session/modelCatalog' || method === 'models/catalog') return response(catalog(host))
     if (method === 'session/create') return response({ sessionId: peerSession(host, 'new-session') })
     return response({ page: host })
   }) as typeof fetch
   const rpc = {
     async call(channel: string, method: string, payload: unknown): Promise<unknown> {
       calls.push({ path: `${channel}/${method}`, method, host: null, payload })
-      return { ok: true, value: method === 'session/modelCatalog' || method.endsWith('cli/models') ? catalog('glor') : { sessionId: 'local-new' } }
+      return { ok: true, value: method === 'session/modelCatalog' || method === 'models/catalog' || method.endsWith('cli/models') ? catalog('glor') : { sessionId: 'local-new' } }
     },
   }
   const remote = { openRemoteStream: (_method: string, _payload: unknown): AsyncIterable<unknown> => (async function* () { yield { local: true } })() }
@@ -353,9 +353,27 @@ test('缺少原生导航服务时仅按显式工作区 URL 读取目录，后台
     page.services.delete('uiWorkspace')
     await page.call('session/page', { args: { sessionId: peerSession() } })
     assert.deepEqual(providers(await page.call('session/modelCatalog')), ['glor'])
+    assert.deepEqual(providers(await page.call('models/catalog')), ['glor'])
     window.location.pathname = `/workspaces/${encodeURIComponent(peerWorkspace('mac'))}`
     assert.deepEqual(providers(await page.call('session/modelCatalog')), ['mac'])
+    assert.deepEqual(providers(await page.call('models/catalog')), ['mac'])
     window.location.pathname = '/workspaces/local-workspace'
     assert.deepEqual(providers(await page.call('session/modelCatalog')), ['glor'])
+    assert.deepEqual(providers(await page.call('models/catalog')), ['glor'])
+  })
+})
+
+test('DSH >=0.2.3-alpha.4 的 models/catalog 与旧版 session/modelCatalog 同步跟随前台导航 Host', async () => {
+  await withDesktopNavigation(async page => {
+    assert.deepEqual(providers(await page.call('models/catalog')), ['glor'])
+    assert.equal(page.calls.at(-1)?.path, '/api/models/catalog')
+    assert.equal(page.transport.matchesScope({ args: {} }, 'models/catalog'), false)
+
+    page.selection.set({ sessionId: peerSession('stage0') })
+    assert.deepEqual(providers(await page.call('models/catalog')), ['stage0'])
+    assert.equal(page.calls.at(-1)?.host, 'stage0')
+
+    page.selection.set({ sessionId: 'local-session' })
+    assert.deepEqual(providers(await page.call('models/catalog')), ['glor'])
   })
 })

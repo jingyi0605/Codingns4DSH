@@ -446,7 +446,9 @@ export function createPeerHostPageTransport(
     }
     const direct = findScope(value)
     if (direct !== undefined) return direct
-    return method === 'session/modelCatalog' && !containsResourceId(value) ? navigationScope() : undefined
+    return (method === 'session/modelCatalog' || method === 'models/catalog') && !containsResourceId(value)
+      ? navigationScope()
+      : undefined
   }
   const scopeForPluginRequest = (endpoint: string, value: unknown): HostScope | undefined => {
     // Agent installation is scoped to the settings Host, never foreground navigation.
@@ -743,7 +745,10 @@ export function createPeerHostPageTransport(
           try {
             const created = decodeNativeResponseBytes(await codingNsCall('peerHost/native', { method, payload: body, scope }, signal))
             const createsSession = method === 'session/create' || method === 'session/fork'
-            const refreshesNativeList = method === 'session/rename' || method === 'workspace/archiveSession' || method === 'workspace/unarchiveSession'
+            const refreshesNativeList = method === 'session/rename'
+              || method === 'workspace/archiveSession'
+              || method === 'workspace/archiveAllSessions'
+              || method === 'workspace/unarchiveSession'
             if (createsSession) {
               rememberCreatedSession(scope, created)
               // 侧栏按聚合摘要里的 workspace.sessionIds 归组，新会话只有在刷新后的摘要里

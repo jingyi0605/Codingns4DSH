@@ -47,8 +47,14 @@ test('新建会话尚未进入聚合 Registry 时，按作用域改写临时虚�
 })
 
 test('DSH 原生 Workspace/Session Remote 方法使用正式命名空间', () => {
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/archiveAllSessions'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/follow'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/insertBefore'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('models/catalog'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('models/initializeDefaultModel'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('desktopFiles/applications'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('desktopFiles/canOpen'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('desktopFiles/open'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/control'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/follow'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/page'))
@@ -80,6 +86,15 @@ test('子智能体目录的 id 和位置参数状态通知使用同一虚拟身�
   })
   const settings = { type: 'emit', event: 'settings/document-updated', args: ['child'] }
   assert.deepEqual(rewriteNativeResponseIds(settings, id => id, encode), settings)
+  assert.deepEqual(rewriteNativeResponseIds({
+    archivedSessionIds: ['child'],
+    newlyArchivedSessionIds: ['child'],
+    pinnedSessionIds: ['child'],
+  }, id => id, encode), {
+    archivedSessionIds: [encode('child')],
+    newlyArchivedSessionIds: [encode('child')],
+    pinnedSessionIds: [encode('child')],
+  })
 })
 
 test('原生请求只改写 Workspace/Session 资源 ID，不污染 requestId 和正文', () => {

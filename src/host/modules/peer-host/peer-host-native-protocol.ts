@@ -11,6 +11,7 @@ export const DSH_NATIVE_REMOTE_METHODS = Object.freeze([
   '$events/result',
   'userQuestions/answer',
   'userQuestions/attachWait',
+  'workspace/archiveAllSessions',
   'workspace/archiveSession',
   'workspace/create',
   'workspace/delete',
@@ -22,6 +23,11 @@ export const DSH_NATIVE_REMOTE_METHODS = Object.freeze([
   'workspace/rename',
   'workspace/unarchiveSession',
   'workspace/unpinSession',
+  'models/catalog',
+  'models/initializeDefaultModel',
+  'desktopFiles/applications',
+  'desktopFiles/canOpen',
+  'desktopFiles/open',
   'session/attachment',
   'session/cancel',
   'session/canOpenWorkspacePath',
@@ -292,6 +298,8 @@ function isSessionField(key: string): boolean {
     || key === 'beforeSessionId'
     || key === 'sessionIds'
     || key === 'archivedSessionIds'
+    || key === 'newlyArchivedSessionIds'
+    || key === 'pinnedSessionIds'
     || key === 'parentSessionId'
     || key === 'childSessionId'
 }
