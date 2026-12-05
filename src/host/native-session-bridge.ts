@@ -1,6 +1,7 @@
 import { externalTurnMessage, type CodingNsBackgroundTurn } from './cli-adapters/background-turn.js'
 import { randomUUID } from 'node:crypto'
 import { createSessionActivator, type SessionActivationController } from '../dsh-capabilities/host/session-activation-adapter.js'
+import { resolveHostModelCatalogReader } from '../dsh-capabilities/host/model-catalog-adapter.js'
 import { readNativeSessionModelSelection } from '../dsh-capabilities/host/session-model-selection-adapter.js'
 import { requestInteractiveSessionApproval, supportsInteractiveSessionApproval } from '../dsh-capabilities/host/workspace-approval-adapter.js'
 import { createDshCapabilityRegistry } from '../dsh-capabilities/routes.js'
@@ -756,7 +757,19 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
     store,
     get controller() {
       const current: unknown = ctx.get('sessionController')
-      return isSessionController(current) ? current : controller
+      const resolved = isSessionController(current) ? current : controller
+      const modelCatalog = resolveHostModelCatalogReader(ctx, resolved)
+      if (resolved === undefined) {
+        return modelCatalog === undefined ? undefined : { modelCatalog }
+      }
+      if (typeof resolved.modelCatalog === 'function' || modelCatalog === undefined) return resolved
+      return new Proxy(resolved, {
+        get(target, property) {
+          if (property === 'modelCatalog') return modelCatalog
+          const value: unknown = Reflect.get(target, property, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
     },
     ...(workspaceController === undefined ? {} : { workspaceController }),
     get(sessionId) {

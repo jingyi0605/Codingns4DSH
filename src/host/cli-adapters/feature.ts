@@ -35,6 +35,7 @@ import { CommandCodeSubscriptionService } from './command-code-subscription.js'
 import { ProviderSubscriptionService } from './provider-subscription.js'
 import { attachMagpieSessionNames, MagpieUsageService, magpieAgentForAdapter, magpieUsageAgentAliases, type MagpieContextRequestOptions, type MagpieSessionNameBinding } from './magpie-usage.js'
 import { readDshProviderSource } from './dsh-config.js'
+import { resolveHostModelCatalogReader } from '../../dsh-capabilities/host/model-catalog-adapter.js'
 import { MagpieManagementService } from './magpie-management.js'
 import { MagpieWebService } from './magpie-web.js'
 import { MagpieUpdateService } from './magpie-update.js'
@@ -1426,12 +1427,12 @@ function readOptionalContextService(ctx: CodingNsHostServices['dshContext'], nam
   }
 }
 
-/** 将 DSH 原生 session/modelCatalog 归一化为委派选择器复用的模型目录契约。 */
+/** 将 DSH 原生 models/catalog（或旧版 session/modelCatalog）归一化为委派选择器复用的模型目录契约。 */
 async function readDshModelCatalog(ctx: CodingNsHostServices['dshContext']): Promise<CodingNsCliModelCatalog> {
-  const controller = readOptionalContextService(ctx, 'sessionController')
-  if (isRecord(controller) && typeof controller.modelCatalog === 'function') {
+  const readCatalog = resolveHostModelCatalogReader(ctx)
+  if (readCatalog !== undefined) {
     try {
-      const raw = await controller.modelCatalog()
+      const raw = await readCatalog()
       const record = asRecord(raw)
       const groups = Array.isArray(record?.groups)
         ? record.groups.flatMap((group) => normalizeDshModelGroup(group))

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createCodingNsNativeSessionBridge } from '../src/host/native-session-bridge.js'
 import { resolveNativeSubagentModel } from '../src/host/cli-adapters/native-subagent-model.js'
 
 const catalog = {
@@ -34,4 +35,17 @@ test('未知模型、虚拟 CLI Provider 和目录不可用都在创建前拒绝
   await assert.rejects(resolveNativeSubagentModel(sessions, 'codingns-cli-codex/gpt'), /DELEGATE_DSH_MODEL_NOT_FOUND/u)
   await assert.rejects(resolveNativeSubagentModel({} as never, 'cloud-api/unique'), /DELEGATE_DSH_ROUTE_UNAVAILABLE/u)
   await assert.rejects(resolveNativeSubagentModel({ controller: { modelCatalog: async () => ({ ...catalog, default: { provider: 'missing', model: 'shared' } }) } } as never), /DELEGATE_DSH_ROUTE_UNAVAILABLE/u)
+})
+
+test('DSH >=0.2.3-alpha.4 仅提供 modelController.catalog 时原生会话桥自动补齐模型目录', async () => {
+  const ctx = {
+    get(name: string) {
+      if (name === 'sessionController') return { list: async () => ({ items: [] }) }
+      if (name === 'modelController') return { catalog: async () => catalog }
+      return undefined
+    },
+  }
+  const bridge = createCodingNsNativeSessionBridge(ctx as never)
+  assert.deepEqual(await resolveNativeSubagentModel(bridge, 'cloud-plan/shared'), { provider: 'cloud-plan', model: 'shared' })
+  assert.deepEqual(await bridge.listRemote(), [])
 })

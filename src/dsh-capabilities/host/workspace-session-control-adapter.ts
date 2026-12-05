@@ -1,3 +1,5 @@
+import { resolveHostModelCatalogReader } from './model-catalog-adapter.js'
+
 export interface WorkspaceSessionControlAdapter {
   create(request: { readonly workspaceId: string }, signal: AbortSignal): Promise<unknown>
   prepareSession?(sessionId: string, signal: AbortSignal): Promise<void>
@@ -43,7 +45,7 @@ interface ContextLike {
   get(name: string): unknown
 }
 
-/** Narrow typed adapter over DSH's public SessionController surface. */
+/** Narrow typed adapter over DSH's public SessionController and ModelController surface. */
 export function supportsWorkspaceSessionControl(context: unknown): boolean {
   const controller = asController(readContext(context, 'sessionController'))
   const agents = asRecord(readContext(context, 'agents'))
@@ -51,7 +53,7 @@ export function supportsWorkspaceSessionControl(context: unknown): boolean {
     && typeof controller.create === 'function'
     && typeof controller.list === 'function'
     && typeof controller.prompt === 'function'
-    && typeof controller.modelCatalog === 'function'
+    && resolveHostModelCatalogReader(context, controller) !== undefined
     && typeof agents?.get === 'function'
 }
 
@@ -103,7 +105,11 @@ export function createWorkspaceSessionControlAdapter(context: unknown): Workspac
       return [...inbox.nextTurn, ...(Array.isArray(inbox.nextStep) ? inbox.nextStep : [])]
         .some((message: unknown) => asRecord(asRecord(message)?.source)?.rpcId === requestId)
     },
-    modelCatalog: () => controller.modelCatalog!.call(controller),
+    modelCatalog: () => {
+      const readCatalog = resolveHostModelCatalogReader(context, controller)
+      if (readCatalog === undefined) throw new TypeError('DSH model catalog is unavailable')
+      return readCatalog()
+    },
     ...(typeof controller.events === 'function' || typeof controller.page === 'function'
       ? { history: (request: { readonly sessionId: string; readonly beforeSeq?: number; readonly maxMessages: number }, signal: AbortSignal) => {
         signal.throwIfAborted()

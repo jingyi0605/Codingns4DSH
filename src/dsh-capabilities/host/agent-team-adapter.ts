@@ -1,4 +1,5 @@
 import type { CodingNsTeamAction, CodingNsTeamIdentity } from '../../shared/contracts/agent-team.js'
+import { readModelCatalogFromController, resolveHostModelCatalogReader } from './model-catalog-adapter.js'
 
 export interface TeamAgent {
   readonly id: string
@@ -64,7 +65,10 @@ export function createAgentTeamAdapter(context: unknown): DshAgentTeamAdapter {
   return new DshAgentTeamAdapter(
     read(context, 'agentTeams') as NativeAgentTeamService,
     read(context, 'agents') as TeamAgentRegistry,
-    () => read(context, 'sessionController'),
+    () => {
+      const readCatalog = resolveHostModelCatalogReader(context)
+      return readCatalog === undefined ? undefined : { modelCatalog: readCatalog }
+    },
     read(context, 'subagents') as NativeSubagentTeamService,
   )
 }
@@ -93,9 +97,10 @@ export class DshAgentTeamAdapter {
   async nativeRoute(model?: string, effort?: string, provider?: string): Promise<{ provider: string; model: string; reasoningEffort?: string }> {
     // The catalog service may be published after the Team service or replaced
     // during reload. Resolve it at the operation boundary, not at activation.
-    const controller = (typeof this.controller === 'function' ? this.controller() : this.controller) as { modelCatalog?(): Promise<unknown> } | undefined
-    if (!controller?.modelCatalog) throw teamError('TEAM_NATIVE_ROUTE_UNAVAILABLE', 'A native DSH model catalog is required for mixed Teams.')
-    const catalog = await controller.modelCatalog() as { groups?: { id: string; models?: { id: string; reasoning?: { efforts?: { id: string }[] } }[] }[]; default?: { provider: string; model: string; reasoningEffort?: string } }
+    const resolvedController = typeof this.controller === 'function' ? this.controller() : this.controller
+    const readCatalog = readModelCatalogFromController(resolvedController)
+    if (readCatalog === undefined) throw teamError('TEAM_NATIVE_ROUTE_UNAVAILABLE', 'A native DSH model catalog is required for mixed Teams.')
+    const catalog = await readCatalog() as { groups?: { id: string; models?: { id: string; reasoning?: { efforts?: { id: string }[] } }[] }[]; default?: { provider: string; model: string; reasoningEffort?: string } }
     const selectedModel = model ?? catalog.default?.model
     const selectedProvider = provider ?? (model === undefined ? catalog.default?.provider : undefined)
     const matches = (catalog.groups ?? []).flatMap(group => group.id.startsWith('codingns-cli-') || selectedProvider && group.id !== selectedProvider ? []

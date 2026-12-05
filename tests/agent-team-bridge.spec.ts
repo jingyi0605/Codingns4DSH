@@ -187,8 +187,11 @@ test('native and external Leads create real roster children with isolated model/
 test('mixed Teams resolve the current native model catalog after late service publication', async () => {
   const h = harness('codex')
   let controller: unknown
+  let modelController: unknown
   const adapter = createAgentTeamAdapter({ get(name: string) {
-    return name === 'sessionController' ? controller : Reflect.get(h.context, name)
+    if (name === 'sessionController') return controller
+    if (name === 'modelController') return modelController
+    return Reflect.get(h.context, name)
   } })
   try {
     await assert.rejects(adapter.nativeRoute(), { code: 'TEAM_NATIVE_ROUTE_UNAVAILABLE' })
@@ -196,6 +199,10 @@ test('mixed Teams resolve the current native model catalog after late service pu
     assert.deepEqual(await adapter.nativeRoute(), { provider: 'native', model: 'native-a' })
     controller = { async modelCatalog() { return { default: { provider: 'replacement', model: 'other' }, groups: [{ id: 'replacement', models: [{ id: 'other' }] }] } } }
     assert.deepEqual(await adapter.nativeRoute(), { provider: 'replacement', model: 'other' })
+    controller = {}
+    modelController = { async catalog() { return { default: { provider: 'alpha4', model: 'model-4' }, groups: [{ id: 'alpha4', models: [{ id: 'model-4' }] }] } } }
+    assert.deepEqual(await adapter.nativeRoute(), { provider: 'alpha4', model: 'model-4' })
+    modelController = undefined
     controller = undefined
     await assert.rejects(adapter.nativeRoute(), { code: 'TEAM_NATIVE_ROUTE_UNAVAILABLE' })
   } finally { adapter.dispose(); await h.dispose() }

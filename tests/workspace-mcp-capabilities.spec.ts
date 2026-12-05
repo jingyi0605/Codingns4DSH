@@ -580,6 +580,21 @@ test('会话控制探测要求 SessionController 命令面与 agents 注册表�
     const context = { get: (name: string) => (name === 'sessionController' ? controller : base.get(name)) }
     assert.equal(supportsWorkspaceSessionControl(context), false, `缺少 ${missing}`)
   }
+  // DSH >=0.2.3-alpha.4 将模型目录迁入 modelController.catalog，此时 sessionController 不再带 modelCatalog。
+  {
+    const base = createHostContext()
+    const controller = { ...(base.get('sessionController') as Record<string, unknown>) }
+    delete controller.modelCatalog
+    const modelController = {
+      catalog: async () => ({ default: { provider: 'p4', model: 'm4' }, routableProviders: ['p4'], groups: [], failures: [] }),
+    }
+    const context = {
+      get: (name: string) => (name === 'sessionController' ? controller : name === 'modelController' ? modelController : base.get(name)),
+    }
+    assert.equal(supportsWorkspaceSessionControl(context), true)
+    const attempt = tryCreateSessionControl(context)
+    assert.equal(attempt.ok, true)
+  }
 })
 
 test('会话控制适配器把 create/list/prompt/modelCatalog 原样转发到 DSH 原生 SessionController', async (t) => {
