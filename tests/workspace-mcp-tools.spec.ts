@@ -29,6 +29,7 @@ function harness(options: {
   readonly terminalProcesses?: Record<string, unknown>
   readonly adapters?: Record<string, unknown>
   readonly getAdapterRegistry?: () => Record<string, unknown> | undefined
+  readonly settings?: unknown
 } = {}) {
   const servicesByName: Record<string, unknown> = {
       workspaceRegistry: { list: () => options.workspaces ?? [], archivedSessionIds: [] },
@@ -39,6 +40,7 @@ function harness(options: {
     dshVersion: '0.2.1-alpha.3',
     nativeSessions: options.nativeSessions as never,
     terminalProcesses: options.terminalProcesses as never,
+    ...(options.settings === undefined ? {} : { settings: options.settings as never }),
     resolveManagedWorkspaceRoot: (_id: string) => options.root === undefined ? '/verified/project' : options.root,
   }
   return createWorkspaceMcpToolHandlers(services as never, {
@@ -111,6 +113,76 @@ test('workspace list exposes metadata only and session list limits results to re
   const listed = response(await handlers.callTool('session_list', { workspaceId: 'workspace-a' }, signal())).structuredContent
   assert.deepEqual(listed.sessions, [{ sessionId: 'session-a', workspaceId: 'workspace-a', status: 'running', updatedAt: 10, blank: false, agentAvailable: false }])
   await handlers.dispose()
+})
+
+test('workspace_list reports the hidden flag only when the Host can read the setting', async () => {
+  const workspaces = [
+    { id: 'workspace-a', title: 'Project A', sessionIds: [] },
+    { id: 'workspace-b', title: 'Project B', sessionIds: [] },
+  ]
+  const withSettings = harness({
+    workspaces,
+    settings: { get: () => ({ workspaceSessionEnhancement: { hiddenWorkspaceIds: ['workspace-b', 'workspace-gone'] } }) },
+  })
+  assert.deepEqual(response(await withSettings.callTool('workspace_list', {}, signal())).structuredContent.workspaces, [
+    { workspaceId: 'workspace-a', name: 'Project A', sessionCount: 0, hidden: false },
+    { workspaceId: 'workspace-b', name: 'Project B', sessionCount: 0, hidden: true },
+  ])
+  await withSettings.dispose()
+
+  const unreadable = harness({
+    workspaces,
+    settings: { get: () => { throw new Error('settings unavailable') } },
+  })
+  assert.deepEqual(response(await unreadable.callTool('workspace_list', {}, signal())).structuredContent.workspaces, [
+    { workspaceId: 'workspace-a', name: 'Project A', sessionCount: 0 },
+    { workspaceId: 'workspace-b', name: 'Project B', sessionCount: 0 },
+  ])
+  await unreadable.dispose()
+
+  const malformed = harness({ workspaces, settings: { get: () => ({ workspaceSessionEnhancement: { hiddenWorkspaceIds: 'workspace-b' } }) } })
+  assert.equal('hidden' in response(await malformed.callTool('workspace_list', {}, signal())).structuredContent.workspaces[0], false)
+  await malformed.dispose()
+})
+
+test('session_list marks running sessions that wait on an unanswered question and skips idle sessions', async () => {
+  const asked: string[] = []
+  const pendingQuestions = {
+    list(sessionId: string) {
+      asked.push(sessionId)
+      if (sessionId === 'session-waiting') return [{ callId: 'call-1', state: 'open', questions: [] }]
+      if (sessionId === 'session-unreadable') return null
+      return []
+    },
+    answer: () => false,
+  }
+  const handlers = harness({
+    workspaces: [{ id: 'workspace-a', sessionIds: ['session-waiting', 'session-busy', 'session-unreadable', 'session-idle'] }],
+    adapters: {
+      pendingQuestions,
+      sessionControl: { async list() { return { items: [
+        { sessionId: 'session-waiting', running: true, updatedAt: 40 },
+        { sessionId: 'session-busy', running: true, updatedAt: 30 },
+        { sessionId: 'session-unreadable', running: true, updatedAt: 20 },
+        { sessionId: 'session-idle', running: false, updatedAt: 10 },
+      ] } } },
+    },
+  })
+  const sessions = response(await handlers.callTool('session_list', {}, signal())).structuredContent.sessions as Record<string, unknown>[]
+  const byId = new Map(sessions.map((session) => [session.sessionId, session]))
+  assert.equal(byId.get('session-waiting')?.waiting, true)
+  assert.equal(byId.get('session-waiting')?.waitingReason, 'question')
+  for (const id of ['session-busy', 'session-unreadable', 'session-idle']) assert.equal('waiting' in (byId.get(id) ?? {}), false, id)
+  assert.equal(asked.includes('session-idle'), false)
+  await handlers.dispose()
+
+  const withoutAdapter = harness({
+    workspaces: [{ id: 'workspace-a', sessionIds: ['session-waiting'] }],
+    adapters: { sessionControl: { async list() { return { items: [{ sessionId: 'session-waiting', running: true, updatedAt: 1 }] } } } },
+  })
+  const plain = response(await withoutAdapter.callTool('session_list', {}, signal())).structuredContent.sessions as Record<string, unknown>[]
+  assert.equal('waiting' in plain[0]!, false)
+  await withoutAdapter.dispose()
 })
 
 test('native session create validates workspace, model catalog and applies prompt through controller', async () => {

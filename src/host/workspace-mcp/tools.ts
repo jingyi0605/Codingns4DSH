@@ -199,7 +199,7 @@ export function createWorkspaceMcpToolHandlers(services: CodingNsHostServices, a
           case 'workspace_git_status': return toolSuccess(await getWorkspaceGitStatus(requireWorkspaceRoot(services, args), signal))
           case 'workspace_git_log': return toolSuccess(await getWorkspaceGitLog(requireWorkspaceRoot(services, args), args, signal))
           case 'workspace_git_diff': return toolSuccess(await getWorkspaceGitDiff(requireWorkspaceRoot(services, args), args, signal))
-          case 'session_list': return toolSuccess(await listSessions(services, sessionControl, args, signal, adapters?.queue))
+          case 'session_list': return toolSuccess(await listSessions(services, sessionControl, args, signal, adapters?.queue, pendingQuestions))
           case 'session_history': return toolSuccess(await sessionHistory(services, sessionControl, args, signal, adapters?.queue))
           case 'session_search': return toolSuccess(await sessionSearch(services, sessionControl, args, signal))
           case 'session_create': return toolSuccess(await createSession(services, sessionControl, args, signal, adapters))
@@ -275,18 +275,29 @@ function integerField(minimum: number, maximum: number, description: string): Re
   return { type: 'integer', minimum, maximum, description }
 }
 
-function listWorkspaces(services: CodingNsHostServices): { readonly workspaces: readonly { workspaceId: string; name: string; sessionCount: number }[]; readonly hasMore: boolean } {
+function listWorkspaces(services: CodingNsHostServices): { readonly workspaces: readonly { workspaceId: string; name: string; sessionCount: number; hidden?: boolean }[]; readonly hasMore: boolean } {
+  const hiddenIds = hiddenWorkspaceIds(services)
   const rows = workspaceRows(services).map(({ id, name, sessionIds, archivedSessionIds }) => ({
     workspaceId: id,
     name: name.slice(0, 160),
     sessionCount: sessionIds.filter((sessionId) => !archivedSessionIds.includes(sessionId)).length,
+    // Reported only when the Host can read the setting, so callers can tell "visible" from "unknown".
+    ...(hiddenIds === undefined ? {} : { hidden: hiddenIds.has(id) }),
   }))
   return { workspaces: rows.slice(0, MAX_PAGE_SIZE), hasMore: rows.length > MAX_PAGE_SIZE }
 }
 
-async function listSessions(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, queue?: WorkspaceMcpMessageQueue): Promise<unknown> {
+/** Workspace IDs the owner hid in the sidebar; undefined when the setting cannot be read. */
+function hiddenWorkspaceIds(services: CodingNsHostServices): ReadonlySet<string> | undefined {
+  let ids: unknown
+  try { ids = services.settings?.get().workspaceSessionEnhancement?.hiddenWorkspaceIds } catch { return undefined }
+  if (!Array.isArray(ids)) return undefined
+  return new Set(ids.filter((id): id is string => typeof id === 'string'))
+}
+
+async function listSessions(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, queue?: WorkspaceMcpMessageQueue, pendingQuestions?: WorkspacePendingQuestionsAdapter): Promise<unknown> {
   const workspaceId = args.workspaceId === undefined ? undefined : requireId(args.workspaceId, 'workspaceId')
-  const limit = args.limit === undefined ? 50 : requireInteger(args.limit, 1, MAX_PAGE_SIZE, 'limit')
+  const limit = args.limit === undefined ? 50: requireInteger(args.limit, 1, MAX_PAGE_SIZE, 'limit')
   const offset = args.offset === undefined ? 0 : requireInteger(args.offset, 0, Number.MAX_SAFE_INTEGER, 'offset')
   const workspaces = workspaceId === undefined ? workspaceRows(services) : [requireWorkspace(services, workspaceId)]
   if (capability === undefined) return unavailable('WORKSPACE_MCP_SESSION_LIST_UNAVAILABLE', 'The versioned DSH workspace session-list capability is unavailable.')
@@ -315,7 +326,10 @@ async function listSessions(services: CodingNsHostServices, capability: Workspac
     .sort((left, right) => Number(right.updatedAt ?? 0) - Number(left.updatedAt ?? 0))
   const page = await Promise.all(ordered.slice(offset, offset + limit).map(async (row) => {
     const agentId = await queue?.sessionAgent(String(row.sessionId), String(row.workspaceId))
-    return agentId === undefined ? row : { ...row, agentId }
+    // Only running sessions can be waiting on the owner, and idle sessions are not loaded just to check.
+    const waiting = row.status === 'running' && (pendingQuestions?.list(String(row.sessionId))?.length ?? 0) > 0
+    const base = waiting ? { ...row, waiting: true, waitingReason: 'question' } : row
+    return agentId === undefined ? base : { ...base, agentId }
   }))
   return {
     sessions: page,
