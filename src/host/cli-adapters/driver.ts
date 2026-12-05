@@ -2,6 +2,7 @@ import type { CodingNsBackgroundTurn } from './background-turn.js'
 import type { ZcodeRecoveredReply } from './zcode-background-recovery.js'
 import type {
   CodingNsCliAdapterDescriptor,
+  CodingNsCliAttachment,
   CodingNsAgentEvent,
   CodingNsAgentQuestionResponse,
   CodingNsCliModelCatalog,
@@ -109,7 +110,7 @@ export interface CodingNsCliDriver {
   readAutoCompactThreshold?(sessionId: string, signal?: AbortSignal): Promise<number | undefined>
   respondPermission?(sessionId: string, response: CodingNsAgentPermissionResponse): Promise<void> | void
   respondQuestion?(sessionId: string, response: CodingNsAgentQuestionResponse): Promise<void> | void
-  steer?(sessionId: string, prompt: string): Promise<void> | void
+  steer?(sessionId: string, prompt: string, attachments?: readonly CodingNsCliAttachment[]): Promise<void> | void
   followUp?(sessionId: string, prompt: string): Promise<void> | void
   interrupt?(sessionId: string): Promise<void> | void
   dispose?(): Promise<void> | void

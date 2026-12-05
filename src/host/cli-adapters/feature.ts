@@ -397,6 +397,8 @@ export function createCliAdaptersFeature(options: {
           },
         }))
       }
+      const translationRecovery = createSessionTranslationRecovery(translation, sessionId => registry.getSession(sessionId))
+      context.resources.add(() => translationRecovery.dispose())
       if (nativeSessions !== undefined) {
         const disposeNativeEvents = nativeSessions.subscribe({
           onEvent: (session, event) => {
@@ -409,6 +411,18 @@ export function createCliAdaptersFeature(options: {
             if (sessionStore.get(sessionId) === undefined) {
               if (hasLegacySessionAdapterHint(event)) sessionStore.invalidateLegacySession(session)
               sessionStore.migrateLegacySessions(collectMigrationChain(nativeSessions, session))
+            }
+            if (eventType === 'agent/inbox/spliced') {
+              forwardLiveInboxSteer(
+                event,
+                sessionId,
+                registry,
+                translation,
+                translationRecovery,
+                context.services.dshContext,
+                lifetime.signal,
+              )
+              return
             }
             if (eventType === 'turn/start') publishExternalStatus(sessionId, true)
             else if (eventType === 'turn/end') publishExternalStatus(sessionId, false)
@@ -425,8 +439,6 @@ export function createCliAdaptersFeature(options: {
         })
         context.resources.add(disposeNativeEvents)
       }
-      const translationRecovery = createSessionTranslationRecovery(translation, sessionId => registry.getSession(sessionId))
-      context.resources.add(() => translationRecovery.dispose())
       const promptTranslation = createSessionPromptTranslation(translation, sessionId => {
         if (!sessionId || isAssistantSession(sessionId) || readNativeSessionHeader(nativeSessions, sessionId)?.origin === 'subagent') return undefined
         const config = registry.getSession(sessionId)
@@ -1948,6 +1960,67 @@ async function translateSteerPrompt(
   }
   signal?.throwIfAborted()
   await registry.steer(sessionId, translated, followUp)
+}
+
+/**
+ * 监听 DSH `agent/inbox/spliced` (`next-step`)，在工具执行期间提前将真实用户插话
+ * 透传给支持原生 steer 的外部驱动（Pi、Codex），抢在 Provider 下一轮 LLM 请求前转向。
+ * 必须具备稳定的 messageKey（id / source.rpcId）供随后的 step-boundary 精确去重。
+ */
+function forwardLiveInboxSteer(
+  event: unknown,
+  sessionId: string,
+  registry: CodingNsCliAdapterRegistry,
+  translation: CodingNsHostServices['sessionTranslation'],
+  translationRecovery: ReturnType<typeof createSessionTranslationRecovery>,
+  dshContext: CodingNsHostServices['dshContext'],
+  signal: AbortSignal,
+): void {
+  if (!registry.canDeliverLiveSteer(sessionId)) return
+  const data = asRecord(asRecord(event)?.data)
+  if (data?.target !== 'next-step' || !Array.isArray(data.inserted) || data.inserted.length === 0) return
+  for (const raw of data.inserted) {
+    if (!isMessage(raw) || !isHumanUserMessage(raw)) continue
+    const messageKey = nonEmptyString(raw.id) ?? nonEmptyString(raw.source?.rpcId)
+    if (messageKey === undefined) continue
+    void registry.deliverLiveSteer(sessionId, messageKey, async () => {
+      const direct = extractMessageInput(raw.content, dshContext)
+      const translatedRecord = readInputTranslation(raw.source)
+      let prompt: string
+      if (translatedRecord !== undefined) {
+        prompt = translatedRecord.translated
+      } else {
+        const config = registry.getSession(sessionId)
+        const translationLanguage = translation?.enabled
+          && isSessionTranslationInputEnabled(translation, config.adapterId)
+          && config.translationEnabled === true
+          ? readInputTargetLanguage(translation)
+          : undefined
+        if (translationLanguage !== undefined && direct.translationPrompt.trim() !== '') {
+          try {
+            const translated = (await translationRecovery.translateInput(sessionId, config.adapterId, direct.translationPrompt, signal)).translated
+            prompt = [translated, attachmentNotices(direct.attachments, translationLanguage)]
+              .filter((part) => part.trim() !== '')
+              .join('\n\n')
+          } catch (error) {
+            if (error instanceof SessionTranslationCancelled || signal.aborted) return null
+            throw error
+          }
+        } else {
+          prompt = direct.prompt
+        }
+      }
+      if (prompt.trim() === '') return null
+      return {
+        prompt,
+        ...(direct.attachments.length === 0 ? {} : { attachments: direct.attachments }),
+      }
+    })
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
 
 /**
