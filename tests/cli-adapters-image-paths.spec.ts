@@ -129,14 +129,18 @@ test('Gemini 旧协议实际收到带后缀图片及可访问目录，结束后�
   let imagePath = ''
   const spawn = ((_command: string, args: string[]) => {
     if (args.includes('--experimental-acp')) throw new Error('旧 CLI 不支持 ACP')
-    imagePath = readableImagePath(args[args.indexOf('-p') + 1]!)
-    assert.ok(args.includes(dirname(imagePath)))
-    return { stdin: new PassThrough(), stdout: Readable.from([`${JSON.stringify({ type: 'result', status: 'success' })}\n`]), stderr: new PassThrough(), kill() { return true } }
+    const stdin = new PassThrough()
+    stdin.on('data', (chunk) => {
+      imagePath = readableImagePath(String(chunk))
+      assert.ok(args.includes(dirname(imagePath)))
+    })
+    return { stdin, stdout: Readable.from([`${JSON.stringify({ type: 'result', status: 'success' })}\n`]), stderr: new PassThrough(), kill() { return true } }
   }) as never
   const driver = new GeminiCliDriver({ binaries: ['fake-gemini'], spawnSync: detection, spawn })
   t.after(() => driver.dispose())
   const events = await collect(driver.executeTurn(input))
   assert.equal(events.at(-1)?.type, 'finish')
+  assert.ok(imagePath)
   assert.equal(existsSync(imagePath), false)
   assert.deepEqual(readFileSync(path), PNG)
 })
@@ -260,14 +264,18 @@ test('取消文本 Provider 时回收图片副本，原始对象不受影响', a
   let imagePath = ''
   const driver = new GeminiCliDriver({ binaries: ['fake-gemini'], spawnSync: detection, spawn: ((_command: string, args: string[]) => {
     if (args.includes('--experimental-acp')) throw new Error('旧 CLI 不支持 ACP')
-    imagePath = readableImagePath(args[args.indexOf('-p') + 1]!)
-    controller.abort()
+    const stdin = new PassThrough()
+    stdin.on('data', (chunk) => {
+      imagePath = readableImagePath(String(chunk))
+      queueMicrotask(() => controller.abort())
+    })
     const stdout = new PassThrough(); const stderr = new PassThrough()
-    return { stdout, stderr, stdin: new PassThrough(), kill() { stdout.end(); stderr.end(); return true } }
+    return { stdout, stderr, stdin, kill() { stdout.end(); stderr.end(); return true } }
   }) as never })
   t.after(() => driver.dispose())
   const events = await collect(driver.executeTurn({ ...input, signal: controller.signal }))
   assert.deepEqual(events.at(-1), { type: 'finish', reason: 'cancel' })
+  assert.ok(imagePath)
   assert.equal(existsSync(imagePath), false)
   assert.deepEqual(readFileSync(path), PNG)
 })

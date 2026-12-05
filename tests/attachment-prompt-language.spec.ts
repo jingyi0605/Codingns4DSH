@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { attachmentFileNotice } from '../src/shared/attachment-prompts.js'
 import { promptWithAttachmentPaths, buildKimiUserInput, buildClaudeUserContent } from '../src/host/cli-adapters/attachment-utils.js'
@@ -22,12 +23,14 @@ test('all attachment formatters use the selected language and preserve exact fil
   assert.equal(promptWithAttachmentPaths('Task', []), 'Task')
 })
 
-test('a text CLI receives translated late attachment instructions in its actual arguments', () => {
+test('a text CLI receives translated late attachment instructions on stdin', () => {
   const input = { sessionId: 'session', messages: [], prompt: 'Read the file.', translationLanguage: 'en' as const,
     attachments: [{ kind: 'file' as const, path: '/tmp/中文 目录/报告.txt', name: '报告.txt' }] }
   const driver = new GeminiCliDriver({ binaries: ['fake'] })
   const args = (driver as any).buildArgs(input) as string[]
-  assert.equal(args[1], 'Read the file.\nPlease read and process the following message attachments:\nAttachment「报告.txt」：@/tmp/中文 目录/报告.txt')
+  const stdin = new PassThrough()
+  ;(driver as any).writeStdin({ stdin }, input)
+  assert.equal(String(stdin.read()), 'Read the file.\nPlease read and process the following message attachments:\nAttachment「报告.txt」：@/tmp/中文 目录/报告.txt')
   assert.deepEqual(args.slice(-2), ['--include-directories', '/tmp/中文 目录'])
   driver.dispose()
 })

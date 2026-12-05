@@ -34,8 +34,14 @@ test('文本 CLI 适配器把附件路径和可访问目录传给 Provider', () 
   assert.equal(claudeArgs.includes(expectedPrompt), false)
   assert.deepEqual(claudeArgs.slice(-2), ['--add-dir', '/tmp/codingns-attachments'])
 
-  const geminiArgs = (new GeminiCliDriver({ binaries: ['fake-gemini'] }) as unknown as { buildArgs(value: typeof input): readonly string[] }).buildArgs(input)
-  assert.equal(geminiArgs[1], expectedPrompt)
+  const gemini = new GeminiCliDriver({ binaries: ['fake-gemini'] }) as unknown as {
+    buildArgs(value: typeof input): readonly string[]
+    writeStdin(child: { stdin: PassThrough }, value: typeof input): void
+  }
+  const geminiArgs = gemini.buildArgs(input)
+  const stdin = new PassThrough()
+  gemini.writeStdin({ stdin }, input)
+  assert.equal(String(stdin.read()), expectedPrompt)
   assert.deepEqual(geminiArgs.slice(-2), ['--include-directories', '/tmp/codingns-attachments'])
 })
 
