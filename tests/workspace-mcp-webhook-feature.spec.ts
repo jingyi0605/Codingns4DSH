@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createWorkspaceMcpHostFeature } from '../src/host/features/workspace-mcp.ts'
 import { FileWorkspaceMcpWebhookStore } from '../src/host/workspace-mcp/webhook-store.ts'
 import { CodingNsRpcTable } from '../data/build/dist/host/rpc-table.js'
+import { DSH_VERSION } from '../src/shared/contracts/version.ts'
 
 const now = Date.parse('2026-11-11T00:00:00.000Z')
 
@@ -91,7 +92,44 @@ test('enabled destinations from the private store are restored when the feature 
   }
 })
 
-async function fixture(options: { readonly preconfigured?: boolean } = {}) {
+test('late-arriving DSH services activate session-control, pending-questions, approval, and question webhooks after cold start', async () => {
+  const f = await fixture({ preconfigured: true, withDshVersion: true })
+  try {
+    f.setOwner(true)
+    const initialStatus = await f.rpc('status')({}, { peer: undefined }) as {
+      capabilities: Record<string, { status: string }>
+    }
+    assert.equal(initialStatus.capabilities['workspace.session-control']?.status, 'unavailable')
+    assert.equal(initialStatus.capabilities['workspace.pending-questions']?.status, 'unavailable')
+    assert.equal(initialStatus.capabilities['workspace.approval']?.status, 'unavailable')
+    assert.equal(f.questionListeners.size, 0)
+    const initialListed = await f.rpc('webhook-list')({}, { peer: undefined }) as {
+      events: Record<string, { available: boolean }>
+    }
+    assert.equal(initialListed.events['session.question_asked']?.available, false)
+    assert.equal(initialListed.events['session.message_queued']?.available, false)
+
+    f.registerLateServices()
+    await f.waitFor(() => f.questionListeners.size > 0)
+
+    const readyStatus = await f.rpc('status')({}, { peer: undefined }) as {
+      capabilities: Record<string, { status: string }>
+    }
+    assert.equal(readyStatus.capabilities['workspace.session-control']?.status, 'ready')
+    assert.equal(readyStatus.capabilities['workspace.pending-questions']?.status, 'ready')
+    assert.equal(readyStatus.capabilities['workspace.approval']?.status, 'ready')
+
+    const listed = await f.rpc('webhook-list')({}, { peer: undefined }) as {
+      events: Record<string, { available: boolean }>
+    }
+    assert.equal(listed.events['session.question_asked']?.available, true)
+    assert.equal(listed.events['session.message_queued']?.available, true)
+  } finally {
+    await f.dispose()
+  }
+})
+
+async function fixture(options: { readonly preconfigured?: boolean; readonly withDshVersion?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'codingns-webhook-feature-'))
   const store = new FileWorkspaceMcpWebhookStore(join(root, 'workspace-mcp-webhooks.json'), () => now)
   if (options.preconfigured === true) await store.createDestination({
@@ -124,8 +162,11 @@ async function fixture(options: { readonly preconfigured?: boolean } = {}) {
       }) as typeof fetch,
     },
   })
+  const extraServices = new Map<string, unknown>()
+  const dshContextListeners = new Map<string, Set<(...args: unknown[]) => void>>()
   const services = {
     rpc: table,
+    ...(options.withDshVersion === true ? { dshVersion: DSH_VERSION } : {}),
     settings: {
       get: () => config,
       watch: () => () => undefined,
@@ -149,9 +190,17 @@ async function fixture(options: { readonly preconfigured?: boolean } = {}) {
       },
     },
     resolveManagedWorkspaceRoot: () => '/private/workspace',
-    dshContext: { get: (name: string) => name === 'workspaceRegistry'
-      ? { list: () => [{ id: 'workspace-1', title: 'Project', sessionIds: ['session-1'] }], archivedSessionIds: [] }
-      : undefined },
+    dshContext: {
+      get: (name: string) => name === 'workspaceRegistry'
+        ? { list: () => [{ id: 'workspace-1', title: 'Project', sessionIds: ['session-1'] }], archivedSessionIds: [] }
+        : extraServices.get(name),
+      on: (name: string, listener: (...args: unknown[]) => void) => {
+        const listeners = dshContextListeners.get(name) ?? new Set()
+        listeners.add(listener)
+        dshContextListeners.set(name, listeners)
+        return () => listeners.delete(listener)
+      },
+    },
   }
   await feature.start({ services: services as never, resources: { add: (dispose: () => void | Promise<void>) => resources.push(dispose) } } as never)
   await new Promise((resolve) => setImmediate(resolve))
@@ -161,9 +210,26 @@ async function fixture(options: { readonly preconfigured?: boolean } = {}) {
     requests,
     timers,
     sessionListeners,
+    get questionListeners() { return eventListeners.get('user-questions/request') ?? new Set() },
     rpc(action: string) { const target = table.resolve(`workspaceMcp/${action}`); assert.ok(target); return target.handler.bind(null, target.action) as (...args: any[]) => Promise<unknown> },
     setOwner(value: boolean) { owner = value },
     set fetchMode(value: 'success' | 'retry') { fetchMode = value },
+    registerLateServices() {
+      extraServices.set('agents', { get: () => undefined })
+      extraServices.set('sessions', { get: () => undefined })
+      extraServices.set('sessionProjections', { stateOf: () => undefined })
+      extraServices.set('modelController', { catalog: async () => ({ providers: [] }) })
+      extraServices.set('sessionController', {
+        create: async () => ({ sessionId: 'session-2' }),
+        list: async () => ({ sessions: [] }),
+        prompt: async () => ({}),
+      })
+      extraServices.set('userQuestions', { answer: () => false })
+      extraServices.set('approval', { request: async () => 'rejected' })
+      for (const name of ['sessionController', 'userQuestions', 'approval']) {
+        for (const listener of dshContextListeners.get('internal/service') ?? []) listener(name, extraServices.get(name))
+      }
+    },
     emitCompleted() {
       for (const listener of sessionListeners) {
         listener({ id: 'session-1', header: { id: 'session-1' } }, { type: 'turn/end', seq: 3, data: { reason: { kind: 'completed' } } })

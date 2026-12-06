@@ -21,6 +21,8 @@ import type { WorkspaceMcpWebhookDestination, WorkspaceMcpWebhookEventType } fro
 import { WorkspaceMcpWebhookDispatcher } from '../workspace-mcp/webhook-dispatcher.js'
 import type { WorkspaceMcpWebhookDispatcherOptions } from '../workspace-mcp/webhook-dispatcher.js'
 import { attachWorkspaceMcpWebhookEvents } from '../workspace-mcp/webhook-events.js'
+import { createLiveWorkspacePendingQuestions } from '../workspace-mcp/live-questions.js'
+import type { LiveWorkspacePendingQuestionsAdapter } from '../workspace-mcp/live-questions.js'
 
 const API_KEY_ENV = 'CODINGNS_WORKSPACE_MCP_API_KEY'
 
@@ -90,35 +92,81 @@ export function createWorkspaceMcpHostFeature(options: {
           headers: responseHeaders,
         })
       }))
-      const capabilityProfile = context.services.dshContext === undefined || context.services.dshVersion === undefined
+      const WATCHED_CAPABILITY_SERVICES = new Set([
+        'sessionController', 'modelController', 'agents', 'sessions', 'sessionProjections', 'userQuestions', 'approval',
+      ])
+      const readCapabilityProfile = () => context.services.dshContext === undefined || context.services.dshVersion === undefined
         ? undefined
         : createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext).getProfile(context.services.dshContext)
-      const sessionControl = capabilityProfile?.capabilities.get('workspace.session-control')?.value as WorkspaceSessionControlAdapter | undefined
+      let stopped = false
+      let capabilityProfile = readCapabilityProfile()
+      let sessionControl = capabilityProfile?.capabilities.get('workspace.session-control')?.value as WorkspaceSessionControlAdapter | undefined
+      const rawInitialPendingQuestions = capabilityProfile?.capabilities.get('workspace.pending-questions')?.value as WorkspacePendingQuestionsAdapter | undefined
+      let pendingQuestions: LiveWorkspacePendingQuestionsAdapter | undefined = rawInitialPendingQuestions === undefined
+        ? undefined
+        : createLiveWorkspacePendingQuestions(context.services, rawInitialPendingQuestions)
+      let approval = capabilityProfile?.capabilities.get('workspace.approval')?.value as WorkspaceApprovalAdapter | undefined
       const workspaceOf = (sessionId: string) => workspaceMcpSessionWorkspaceId(context.services, sessionId)
-      const queue = sessionControl === undefined || context.services.nativeSessions?.supportsEvents !== true ? undefined : new WorkspaceMcpMessageQueue({
-        services: context.services, control: sessionControl, workspaceOf,
-        notice: (event) => webhookEvents?.publishQueueEvent(event),
-        ...(options.messageStorePath === undefined ? {} : { filePath: options.messageStorePath }),
-      })
-      const toolset = createWorkspaceMcpToolHandlers(context.services, {
-        ...(sessionControl === undefined ? {} : { sessionControl }),
-        ...(queue === undefined ? {} : { queue }),
-        ...(capabilityProfile?.capabilities.get('workspace.pending-questions')?.value === undefined ? {} : {
-          pendingQuestions: capabilityProfile.capabilities.get('workspace.pending-questions')!.value as WorkspacePendingQuestionsAdapter,
-        }),
-        ...(capabilityProfile?.capabilities.get('workspace.approval')?.value === undefined ? {} : {
-          approval: capabilityProfile.capabilities.get('workspace.approval')!.value as WorkspaceApprovalAdapter,
-        }),
-        getAdapterRegistry: () => getAdapterRegistry() as WorkspaceMcpAdapterRegistry | undefined,
-        ...(capabilityProfile === undefined ? {} : { diagnostics: capabilityProfile.diagnostics.map((diagnostic) => ({
-          capability: diagnostic.capability,
-          status: capabilityProfile.capabilities.get(diagnostic.capability)?.status ?? 'unavailable',
-          message: diagnostic.message,
-        })) }),
-      })
+      const createQueue = (control: WorkspaceSessionControlAdapter): WorkspaceMcpMessageQueue | undefined =>
+        context.services.nativeSessions?.supportsEvents !== true ? undefined : new WorkspaceMcpMessageQueue({
+          services: context.services, control, workspaceOf,
+          notice: (event) => webhookEvents?.publishQueueEvent(event),
+          ...(options.messageStorePath === undefined ? {} : { filePath: options.messageStorePath }),
+        })
+      let queue = sessionControl === undefined ? undefined : createQueue(sessionControl)
       const enabled = (): boolean => context.services.settings?.get().modules.workspaceMcp === true
       const apiKey = (): string => storedKey || process.env[API_KEY_ENV]?.trim() || ''
       let enabledSnapshot = enabled()
+
+      const refreshCapabilities = (): void => {
+        if (stopped) return
+        if (sessionControl !== undefined && pendingQuestions !== undefined && approval !== undefined) return
+        const nextProfile = readCapabilityProfile()
+        if (nextProfile === undefined) return
+        capabilityProfile = nextProfile
+        let webhooksNeedReconcile = false
+        if (sessionControl === undefined) {
+          const nextControl = nextProfile.capabilities.get('workspace.session-control')?.value as WorkspaceSessionControlAdapter | undefined
+          if (nextControl !== undefined) {
+            sessionControl = nextControl
+            if (queue === undefined) {
+              queue = createQueue(nextControl)
+              if (queue !== undefined) {
+                if (transport?.active === true && enabled()) queue.setEnabled(true)
+                webhooksNeedReconcile = true
+              }
+            }
+          }
+        }
+        if (pendingQuestions === undefined) {
+          const nextPendingQuestions = nextProfile.capabilities.get('workspace.pending-questions')?.value as WorkspacePendingQuestionsAdapter | undefined
+          if (nextPendingQuestions !== undefined) {
+            pendingQuestions = createLiveWorkspacePendingQuestions(context.services, nextPendingQuestions)
+            webhooksNeedReconcile = true
+          }
+        }
+        if (approval === undefined) {
+          const nextApproval = nextProfile.capabilities.get('workspace.approval')?.value as WorkspaceApprovalAdapter | undefined
+          if (nextApproval !== undefined) approval = nextApproval
+        }
+        if (webhooksNeedReconcile && !webhooksStopped) void reconcileWebhooks()
+      }
+
+      const toolset = createWorkspaceMcpToolHandlers(context.services, {
+        get sessionControl() { refreshCapabilities(); return sessionControl },
+        get queue() { refreshCapabilities(); return queue },
+        get pendingQuestions() { refreshCapabilities(); return pendingQuestions },
+        get approval() { refreshCapabilities(); return approval },
+        getAdapterRegistry: () => getAdapterRegistry() as WorkspaceMcpAdapterRegistry | undefined,
+        get diagnostics() {
+          refreshCapabilities()
+          return capabilityProfile?.diagnostics.map((diagnostic) => ({
+            capability: diagnostic.capability,
+            status: capabilityProfile?.capabilities.get(diagnostic.capability)?.status ?? 'unavailable',
+            message: diagnostic.message,
+          }))
+        },
+      })
 
       const isOwner = (peer: unknown): boolean => {
         const connection = (context.services.dshContext as unknown as { readonly connection?: unknown } | undefined)?.connection
@@ -147,10 +195,8 @@ export function createWorkspaceMcpHostFeature(options: {
           const events = attachWorkspaceMcpWebhookEvents({
             services: context.services,
             store: webhookStore,
-            ...(capabilityProfile?.capabilities.get('workspace.pending-questions')?.value === undefined ? {} : {
-              pendingQuestions: capabilityProfile.capabilities.get('workspace.pending-questions')!.value as WorkspacePendingQuestionsAdapter,
-            }),
-            ...(queue === undefined ? {} : { agentContext: (sessionId: string, workspaceId: string, turn?: number) => queue.agentContext(sessionId, workspaceId, turn) }),
+            ...(pendingQuestions === undefined ? {} : { pendingQuestions }),
+            ...(queue === undefined ? {} : { agentContext: (sessionId: string, workspaceId: string, turn?: number) => queue!.agentContext(sessionId, workspaceId, turn) }),
             onQueued: () => dispatcher.wake(),
           })
           if (currentGeneration !== webhookGeneration || webhooksStopped) {
@@ -171,17 +217,18 @@ export function createWorkspaceMcpHostFeature(options: {
       }
 
       const eventAvailability = (): Record<string, { readonly available: boolean; readonly reason: string | null }> => {
+        refreshCapabilities()
         const sessionEvents = context.services.nativeSessions?.supportsEvents === true
         const questionChannel = typeof context.services.events?.on === 'function'
-        const pendingQuestions = capabilityProfile?.capabilities.get('workspace.pending-questions')?.value !== undefined
+        const hasPendingQuestions = pendingQuestions !== undefined
         return {
           ...Object.fromEntries(WORKSPACE_MCP_QUEUE_WEBHOOK_EVENTS.map((type) => [type, { available: queue !== undefined, reason: queue === undefined ? 'The MCP session queue is unavailable.' : null }])),
           'session.completed': { available: sessionEvents, reason: sessionEvents ? null : 'Native session events are unavailable.' },
           'session.failed': { available: sessionEvents, reason: sessionEvents ? null : 'Native session events are unavailable.' },
           'session.permission_requested': { available: sessionEvents, reason: sessionEvents ? null : 'Native session events are unavailable.' },
           'session.question_asked': {
-            available: questionChannel && pendingQuestions,
-            reason: !questionChannel ? 'The Host question event channel is unavailable.' : pendingQuestions ? null : 'Pending question data is unavailable.',
+            available: questionChannel && hasPendingQuestions,
+            reason: !questionChannel ? 'The Host question event channel is unavailable.' : hasPendingQuestions ? null : 'Pending question data is unavailable.',
           },
         }
       }
@@ -262,6 +309,7 @@ export function createWorkspaceMcpHostFeature(options: {
             || typeof messageId !== 'string' || !messageId.startsWith(MCP_MESSAGE_PREFIX) || messageId.length !== MCP_MESSAGE_PREFIX.length + 36) return {}
           const workspaceId = workspaceOf(sessionId)
           if (workspaceId === undefined) return {}
+          refreshCapabilities()
           const agentId = await queue?.messageAgent(sessionId, workspaceId, messageId)
           return agentId === undefined ? {} : { agentId }
         }
@@ -366,6 +414,7 @@ export function createWorkspaceMcpHostFeature(options: {
         if (action !== 'status') throw new CodingNsRpcError('CODINGNS_RPC_NOT_FOUND', `Unknown Workspace MCP action: ${action}`)
         try {
           await reconcileTail
+          refreshCapabilities()
           const key = await apiKeyStore.read()
           return {
             apiKeyConfigured: key !== null || (process.env[API_KEY_ENV]?.trim() ?? '') !== '',
@@ -385,6 +434,17 @@ export function createWorkspaceMcpHostFeature(options: {
         }
       }))
 
+      const dshEvents = context.services.dshContext as unknown as {
+        readonly on?: (name: string, listener: (serviceName: unknown) => void) => unknown
+      } | undefined
+      if (typeof dshEvents?.on === 'function') {
+        const disposeServiceWatcher = dshEvents.on('internal/service', (serviceName) => {
+          if (typeof serviceName === 'string' && WATCHED_CAPABILITY_SERVICES.has(serviceName)) {
+            refreshCapabilities()
+          }
+        })
+        if (typeof disposeServiceWatcher === 'function') context.resources.add(disposeServiceWatcher as () => void)
+      }
       if (settings !== undefined) context.resources.add(settings.watch((next) => {
         const nextEnabled = next.modules.workspaceMcp === true
         if (nextEnabled === enabledSnapshot) return
@@ -394,11 +454,13 @@ export function createWorkspaceMcpHostFeature(options: {
       void reconcileWebhooks()
       reconcile()
       context.resources.add(async () => {
+        stopped = true
         queue?.setEnabled(false)
         webhooksStopped = true
         webhookGeneration += 1
         await webhookTail
         await stopWebhooks()
+        pendingQuestions?.dispose()
         await webhookStore.close()
         generation += 1
         toolset.abortRequests()

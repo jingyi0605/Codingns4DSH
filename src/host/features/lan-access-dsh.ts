@@ -63,10 +63,12 @@ export function createLanAccessDshFeature(options: { runtime?: LanAccessDshRunti
       ] as const
       for (const eventName of waitingEventNames) {
         const dispose = context.services.events?.on(eventName, (...args: unknown[]) => {
-          const sessionId = readEventSessionId(args)
-          if (sessionId === null) return
-          sendPwaNotification({ id: sessionId }, { type: eventName })
-        })
+          const next = typeof args.at(-1) === 'function' ? args.at(-1) as () => unknown : undefined
+          const payloadArgs = next === undefined ? args : args.slice(0, -1)
+          const sessionId = readEventSessionId(payloadArgs)
+          if (sessionId !== null) sendPwaNotification({ id: sessionId }, { type: eventName })
+          return next?.()
+        }, { global: true, prepend: true })
         if (typeof dispose === 'function') context.resources.add(dispose as () => void)
       }
       if (settings !== undefined) {

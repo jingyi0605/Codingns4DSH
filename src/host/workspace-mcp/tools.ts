@@ -168,20 +168,17 @@ export interface WorkspaceMcpAdapterRegistry {
 
 /** Create an isolated tool dispatcher over existing Host services. */
 export function createWorkspaceMcpToolHandlers(services: CodingNsHostServices, adapters?: {
-  readonly sessionControl?: WorkspaceSessionControlAdapter
-  readonly queue?: WorkspaceMcpMessageQueue
-  readonly pendingQuestions?: WorkspacePendingQuestionsAdapter
-  readonly approval?: WorkspaceApprovalAdapter
+  readonly sessionControl?: WorkspaceSessionControlAdapter | undefined
+  readonly queue?: WorkspaceMcpMessageQueue | undefined
+  readonly pendingQuestions?: WorkspacePendingQuestionsAdapter | undefined
+  readonly approval?: WorkspaceApprovalAdapter | undefined
   readonly getAdapterRegistry?: () => WorkspaceMcpAdapterRegistry | undefined
-  readonly diagnostics?: readonly { readonly capability: string; readonly status: string; readonly message: string }[]
+  readonly diagnostics?: readonly { readonly capability: string; readonly status: string; readonly message: string }[] | undefined
 }): WorkspaceMcpToolHandlers {
   const permissions = new Map<string, PermissionRequest>()
   const pendingPermissionSessions = new Map<string, string>()
   let disposed = false
   let permissionLifetime = new AbortController()
-  const sessionControl = adapters?.sessionControl
-  const pendingQuestions = adapters?.pendingQuestions
-  const approval = adapters?.approval
 
   return {
     listTools(signal) {
@@ -199,18 +196,18 @@ export function createWorkspaceMcpToolHandlers(services: CodingNsHostServices, a
           case 'workspace_git_status': return toolSuccess(await getWorkspaceGitStatus(requireWorkspaceRoot(services, args), signal))
           case 'workspace_git_log': return toolSuccess(await getWorkspaceGitLog(requireWorkspaceRoot(services, args), args, signal))
           case 'workspace_git_diff': return toolSuccess(await getWorkspaceGitDiff(requireWorkspaceRoot(services, args), args, signal))
-          case 'session_list': return toolSuccess(await listSessions(services, sessionControl, args, signal, adapters?.queue, pendingQuestions))
-          case 'session_history': return toolSuccess(await sessionHistory(services, sessionControl, args, signal, adapters?.queue))
-          case 'session_search': return toolSuccess(await sessionSearch(services, sessionControl, args, signal))
-          case 'session_create': return toolSuccess(await createSession(services, sessionControl, args, signal, adapters))
-          case 'session_continue': return toolSuccess(await continueSession(services, sessionControl, args, signal, adapters?.queue))
+          case 'session_list': return toolSuccess(await listSessions(services, adapters?.sessionControl, args, signal, adapters?.queue, adapters?.pendingQuestions))
+          case 'session_history': return toolSuccess(await sessionHistory(services, adapters?.sessionControl, args, signal, adapters?.queue))
+          case 'session_search': return toolSuccess(await sessionSearch(services, adapters?.sessionControl, args, signal))
+          case 'session_create': return toolSuccess(await createSession(services, adapters?.sessionControl, args, signal, adapters))
+          case 'session_continue': return toolSuccess(await continueSession(services, adapters?.sessionControl, args, signal, adapters?.queue))
           case 'message_status':
           case 'message_cancel':
           case 'message_prioritize':
           case 'session_queue_peek': return toolSuccess(await queueTool(services, adapters?.queue, name, args))
-          case 'session_questions': return toolSuccess(listPendingQuestions(services, pendingQuestions, args))
-          case 'session_answer': return toolSuccess(answerPendingQuestion(services, pendingQuestions, args))
-          case 'session_request_permission': return toolSuccess(await requestPermission(services, approval, permissions, pendingPermissionSessions, args, permissionLifetime))
+          case 'session_questions': return toolSuccess(listPendingQuestions(services, adapters?.pendingQuestions, args))
+          case 'session_answer': return toolSuccess(answerPendingQuestion(services, adapters?.pendingQuestions, args))
+          case 'session_request_permission': return toolSuccess(await requestPermission(services, adapters?.approval, permissions, pendingPermissionSessions, args, permissionLifetime))
           case 'session_permission_status': return toolSuccess(permissionStatus(services, permissions, args))
           case 'terminal_list': return toolSuccess(listTerminals(services, args))
           case 'terminal_read': return toolSuccess(await readTerminal(services, args, signal))
@@ -228,7 +225,7 @@ export function createWorkspaceMcpToolHandlers(services: CodingNsHostServices, a
       this.abortRequests()
       permissions.clear()
       pendingPermissionSessions.clear()
-      approval?.dispose?.()
+      adapters?.approval?.dispose?.()
     },
     abortRequests() {
       permissionLifetime.abort()
@@ -367,7 +364,7 @@ async function sessionSearch(services: CodingNsHostServices, capability: Workspa
   }, signal)
 }
 
-async function createSession(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, adapters?: { readonly getAdapterRegistry?: () => WorkspaceMcpAdapterRegistry | undefined; readonly queue?: WorkspaceMcpMessageQueue }): Promise<unknown> {
+async function createSession(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, adapters?: { readonly getAdapterRegistry?: () => WorkspaceMcpAdapterRegistry | undefined; readonly queue?: WorkspaceMcpMessageQueue | undefined }): Promise<unknown> {
   const workspaceId = requireId(args.workspaceId, 'workspaceId')
   requireWorkspace(services, workspaceId)
   const root = services.resolveManagedWorkspaceRoot?.(workspaceId)

@@ -73,9 +73,14 @@ export function attachWorkspaceMcpWebhookEvents(runtime: WorkspaceMcpWebhookEven
     disposers.push(dispose)
   }
   if (questionsAvailable) {
-    const listener = (...args: unknown[]): void => handleQuestionSignal(args)
+    const listener = (...args: unknown[]): unknown => {
+      const next = typeof args.at(-1) === 'function' ? args.at(-1) as () => unknown : undefined
+      const payloadArgs = next === undefined ? args : args.slice(0, -1)
+      if (!isApprovalQuestionRequest(payloadArgs)) handleQuestionSignal(payloadArgs)
+      return next?.()
+    }
     for (const name of ['user-questions/request', 'user_questions/request', 'user-question/request'] as const) {
-      const dispose = runtime.services.events!.on(name, listener)
+      const dispose = runtime.services.events!.on(name, listener, { global: true, prepend: true })
       if (typeof dispose === 'function') disposers.push(dispose as () => void)
     }
   }
@@ -193,6 +198,10 @@ export function attachWorkspaceMcpWebhookEvents(runtime: WorkspaceMcpWebhookEven
   }
 
   async function captureQuestionSnapshot(sessionId: string): Promise<void> {
+    // Allow the downstream waterfall handler (live question tracker or immediate
+    // NO_PROVIDER rejection) to run before the first snapshot read.
+    await Promise.resolve()
+    await Promise.resolve()
     for (const delay of [0, ...QUESTION_RETRIES]) {
       if (disposed) return
       if (delay > 0) await new Promise<void>((resolve) => {
@@ -205,9 +214,9 @@ export function attachWorkspaceMcpWebhookEvents(runtime: WorkspaceMcpWebhookEven
       if (disposed) return
       let pending: readonly WorkspacePendingQuestion[] | null = null
       try { pending = runtime.pendingQuestions?.list(sessionId) ?? null } catch { pending = null }
-      const open = pending?.filter((question) => question.state === 'open' && validId(question.callId)) ?? []
-      if (open.length === 0) continue
-      for (const question of open) {
+      const unresolved = pending?.filter((question) => (question.state === 'open' || question.state === 'continued') && validId(question.callId)) ?? []
+      if (unresolved.length === 0) continue
+      for (const question of unresolved) {
         const event: ClassifiedEvent = {
           eventId: stableEventId(sessionId, 'session.question_asked', question.callId),
           eventType: 'session.question_asked',
@@ -445,6 +454,12 @@ function approvalData(value: Record<string, unknown>): Extract<WorkspaceMcpWebho
 function readSessionId(value: Record<string, unknown> | null): string | null {
   const header = asRecord(value?.header)
   return readSafeId(value?.id ?? value?.sessionId ?? value?.session_id ?? header?.id)
+}
+
+function isApprovalQuestionRequest(args: readonly unknown[]): boolean {
+  const payload = asRecord(args[0])
+  if (!Array.isArray(payload?.questions)) return false
+  return payload.questions.some((raw) => asRecord(asRecord(raw)?.intent)?.kind === 'approval')
 }
 
 function readSessionIdFromEventArgs(args: readonly unknown[]): string | null {

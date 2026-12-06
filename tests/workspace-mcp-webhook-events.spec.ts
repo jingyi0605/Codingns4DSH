@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { attachWorkspaceMcpWebhookEvents } from '../src/host/workspace-mcp/webhook-events.ts'
+import { createLiveWorkspacePendingQuestions } from '../src/host/workspace-mcp/live-questions.ts'
 import { FileWorkspaceMcpWebhookStore, type WorkspaceMcpWebhookDestination } from '../src/host/workspace-mcp/webhook-store.ts'
 
 const timestamp = '2026-11-10T08:00:00.000Z'
@@ -194,5 +195,173 @@ test('unmanaged and archived sessions are ignored and disposal releases subscrip
     f.controller.dispose()
     await f.store.close()
     await rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('blocking and timed user-questions waterfalls pass global+prepend, preserve next(), track live state, and skip approvals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codingns-live-questions-'))
+  const store = new FileWorkspaceMcpWebhookStore(join(root, 'workspace-mcp-webhooks.json'), () => Date.parse(timestamp))
+  await store.createDestination(destination('all'))
+
+  type Hook = { readonly fn: (...args: unknown[]) => unknown; readonly options: unknown }
+  const hooks = new Map<string, Hook[]>()
+  const addHook = (name: string, fn: (...args: unknown[]) => unknown, options?: unknown) => {
+    const list = hooks.get(name) ?? []
+    const entry: Hook = { fn, options }
+    if ((options as { prepend?: boolean } | undefined)?.prepend === true) list.unshift(entry)
+    else list.push(entry)
+    hooks.set(name, list)
+    return () => {
+      const current = hooks.get(name)
+      if (!current) return
+      const idx = current.indexOf(entry)
+      if (idx >= 0) current.splice(idx, 1)
+    }
+  }
+  const runWaterfall = (name: string, request: unknown, inner: () => unknown): unknown => {
+    const list = [...(hooks.get(name) ?? [])]
+    let index = 0
+    const dispatch = (): unknown => {
+      const hook = list[index++]
+      if (hook === undefined) return inner()
+      return hook.fn(request, dispatch)
+    }
+    return dispatch()
+  }
+
+  let projected: readonly { callId: string; state: 'open' | 'continued'; questions: readonly { id: string; question: string }[] }[] = []
+  let baseAnswered: { sessionId: string; callId: string } | null = null
+  const sessionEvents: Record<string, unknown>[] = [
+    { type: 'tool/call', data: { name: 'ask_user_question', callId: 'call-blocking-1', arguments: '{}' } },
+  ]
+  const session = {
+    id: 'session-1',
+    header: { id: 'session-1' },
+    snapshotEvents: () => sessionEvents,
+  }
+  const services = {
+    nativeSessions: {
+      supportsEvents: true,
+      subscribe: () => () => undefined,
+      get: (id: string) => id === 'session-1' ? session : undefined,
+      list: () => [session],
+    },
+    events: { on: addHook },
+    resolveManagedWorkspaceRoot: () => '/private/project',
+    dshContext: {
+      get: (name: string) => name === 'workspaceRegistry'
+        ? { list: () => [{ id: 'workspace-1', title: 'Project', sessionIds: ['session-1'] }], archivedSessionIds: [] }
+        : undefined,
+    },
+  }
+
+  const live = createLiveWorkspacePendingQuestions(services as never, {
+    list: () => projected,
+    answer: (sessionId, callId) => { baseAnswered = { sessionId, callId }; return true },
+  })
+  let queuedCount = 0
+  const controller = attachWorkspaceMcpWebhookEvents({
+    services: services as never,
+    store,
+    pendingQuestions: live,
+    sessionList: async () => ({ items: [] }),
+    onQueued: () => { queuedCount += 1 },
+    now: () => Date.parse(timestamp),
+  })
+
+  try {
+    const registered = hooks.get('user-questions/request') ?? []
+    assert.equal(registered.length, 2)
+    for (const hook of registered) {
+      assert.deepEqual(hook.options, { global: true, prepend: true })
+    }
+
+    // 1. Blocking (legacy) mode with a live UI answerer pending, then answered via MCP session_answer.
+    let resolveUi!: (value: unknown) => void
+    const uiPromise = new Promise((resolve) => { resolveUi = resolve })
+    const blockingResultPromise = runWaterfall(
+      'user-questions/request',
+      {
+        agent: { session },
+        questions: [{ id: 'q1', question: 'Pick A or B?', options: [{ label: 'A' }, { label: 'B' }] }],
+      },
+      () => uiPromise,
+    ) as Promise<{ answers: { id: string; selected: string[] }[] }>
+
+    assert.deepEqual(live.list('session-1')?.map((q) => ({ callId: q.callId, state: q.state })), [
+      { callId: 'call-blocking-1', state: 'open' },
+    ])
+    await waitFor(() => queuedCount >= 1)
+    let deliveries = (await store.snapshot()).deliveries
+    assert.equal(deliveries.length, 1)
+    assert.equal(deliveries[0]!.eventType, 'session.question_asked')
+    assert.equal(JSON.parse(deliveries[0]!.body).data.callId, 'call-blocking-1')
+
+    assert.equal(live.answer('session-1', 'call-blocking-1', { answers: [{ id: 'q1', selected: ['A'] }] }), true)
+    assert.deepEqual(await blockingResultPromise, { answers: [{ id: 'q1', selected: ['A'] }] })
+    assert.deepEqual(live.list('session-1'), [])
+    resolveUi({ answers: [{ id: 'q1', selected: ['B'] }] })
+
+    // 2. Blocking mode with no UI connected (immediate NO_PROVIDER): preserves rejection, emits no webhook.
+    await assert.rejects(
+      () => Promise.resolve(runWaterfall(
+        'user-questions/request',
+        {
+          agent: { session },
+          questions: [{ id: 'q2', question: 'Unanswered headless?' }],
+        },
+        () => Promise.reject(Object.assign(new Error('no provider'), { code: 'NO_PROVIDER' })),
+      )),
+      /no provider/u,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(live.list('session-1'), [])
+    assert.equal((await store.snapshot()).deliveries.length, 1)
+
+    // 3. Approval-intent prompt is never tracked or emitted, and next() still returns its decision.
+    const approvalOutcome = await Promise.resolve(runWaterfall(
+      'user-questions/request',
+      {
+        agent: { session },
+        questions: [{
+          id: 'appr-1',
+          question: 'Allow tool?',
+          detail: 'Run command',
+          options: [{ label: 'Allow' }, { label: 'Deny' }],
+          intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' },
+        }],
+      },
+      () => Promise.resolve({ answers: [{ id: 'appr-1', selected: ['Allow'] }] }),
+    ))
+    assert.deepEqual(approvalOutcome, { answers: [{ id: 'appr-1', selected: ['Allow'] }] })
+    assert.deepEqual(live.list('session-1'), [])
+    assert.equal((await store.snapshot()).deliveries.length, 1)
+
+    // 4. Timed mode deduplicates live + projection by callId and supports 'continued' state webhooks + base answer.
+    projected = [{ callId: 'call-timed-1', state: 'continued', questions: [{ id: 'q3', question: 'Timed question?' }] }]
+    let resolveTimed!: (value: unknown) => void
+    const timedPromise = runWaterfall(
+      'user-questions/request',
+      {
+        agent: { session },
+        wait: { callId: 'call-timed-1', timed: true },
+        questions: [{ id: 'q3', question: 'Timed question?' }],
+      },
+      () => new Promise((resolve) => { resolveTimed = resolve }),
+    )
+    assert.equal(live.list('session-1')?.length, 1)
+    await waitFor(() => queuedCount >= 2)
+    deliveries = (await store.snapshot()).deliveries
+    assert.equal(deliveries.length, 2)
+    assert.equal(JSON.parse(deliveries[1]!.body).data.callId, 'call-timed-1')
+    resolveTimed({ answers: [{ id: 'q3', selected: ['Yes'] }] })
+    await timedPromise
+    assert.equal(live.answer('session-1', 'call-timed-1', { answers: [{ id: 'q3', selected: ['Yes'] }] }), true)
+    assert.deepEqual(baseAnswered, { sessionId: 'session-1', callId: 'call-timed-1' })
+  } finally {
+    controller.dispose()
+    live.dispose()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
   }
 })
