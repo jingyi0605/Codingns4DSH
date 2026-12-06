@@ -642,3 +642,129 @@ test('只有积分额度时入口显示剩余积分而不是 0% 空环', async (
   assert.match(textOf(trigger.props?.children), /223\.12/u, 'the remaining credits are shown instead')
 })
 
+test('非 Codex 供应商同厂商切换账号后，底部用量图标自动解析路由并显示当前活跃账号余量', async (t) => {
+  const { mount } = registerSlot(t)
+  const reads: boolean[] = []
+  const oldAccount = quota({
+    provider: 'agy-cli', name: 'Antigravity', user: 'old@gmail.com', active: false,
+    windows: [creditWindow({ name: 'Gemini · 5 hours', usedPercent: 100, remainingPercent: 0 })],
+  })
+  const nextAccount = quota({
+    provider: 'agy-cli', name: 'Antigravity', user: 'zhangjacksonus@gmail.com', active: true,
+    windows: [creditWindow({ name: 'Gemini · 5 hours', usedPercent: 15, remainingPercent: 85 })],
+  })
+  const rpc = {
+    call: async (_channel: string, method: string, payload: unknown) => {
+      if (method.endsWith('/session/get')) {
+        return { ok: true, value: { adapterId: 'antigravity', modelId: 'agy-cli/gemini-4-neon', providerSessionId: 'agy-session' } }
+      }
+      assert.ok(method.endsWith('/subscription'))
+      const includeRoute = (payload as { includeRoute?: boolean }).includeRoute === true
+      reads.push(includeRoute)
+      return {
+        ok: true,
+        value: {
+          providerUsage: null,
+          magpie: {
+            agent: 'agy', modelId: 'agy-cli/gemini-4-neon', capturedAt: new Date().toISOString(), usageStatus: 'available',
+            aggregate: { calls: 2, errors: 0, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+            sessionId: 'agy-session',
+            session: { id: 'agy-session', agent: 'agy', calls: 2, errors: 0, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+            routeStatus: includeRoute ? 'available' : 'not-requested',
+            route: includeRoute ? {
+              asked: 'agy-cli/gemini-4-neon', group: null, rule: null, model: 'agy-cli/gemini-4-neon', effort: 'high',
+              tries: [], done: true, status: '200', served: 'gemini-4-neon', providerAccount: 'zhangjacksonus@gmail.com',
+            } : null,
+            upstreamProvider: 'agy-cli',
+            upstreamProviders: ['agy-cli'],
+            quotaStatus: 'available',
+            // 旧账号在上游列表中排在前面，初始无路由快照不带 active 标记。
+            quotas: includeRoute
+              ? [oldAccount, nextAccount]
+              : [{ ...oldAccount, active: undefined }, { ...nextAccount, active: undefined }],
+          },
+        },
+      }
+    },
+  }
+  const view = mount(rpc)
+  const trigger = await waitForTrigger(view)
+  assert.deepEqual(reads, [false, true], 'multi-account non-Codex providers should resolve route automatically in folded state')
+  assert.match(textOf(trigger.props?.children), /85/u, 'trigger should show the active switched account instead of the older first account')
+  assert.doesNotMatch(textOf(trigger.props?.children), /^0%$/u)
+})
+
+test('多账号供应商在折叠态刷新时绕过旧缓存并跟随同厂商账号切换更新图标', async (t) => {
+  let component: ((props: unknown) => unknown) | undefined
+  const slots = {
+    inject: (_name: string, register: () => unknown) => register(),
+    register: (_options: unknown, render: (props: unknown) => unknown) => { component = render; return () => undefined },
+  }
+  let switched = false
+  let running = true
+  const reads: boolean[] = []
+  const rpc = {
+    call: async (_channel: string, method: string, payload: unknown) => {
+      if (method.endsWith('/session/get')) {
+        return { ok: true, value: { adapterId: 'antigravity', modelId: 'agy-cli/gemini-4-neon', providerSessionId: 'agy-session' } }
+      }
+      assert.ok(method.endsWith('/subscription'))
+      const includeRoute = (payload as { includeRoute?: boolean }).includeRoute === true
+      reads.push(includeRoute)
+      const oldQuota = quota({
+        provider: 'agy-cli', name: 'Antigravity', user: 'old@gmail.com', active: !switched,
+        windows: [creditWindow({ name: 'Gemini · 5 hours', usedPercent: 100, remainingPercent: 0 })],
+      })
+      const newQuota = quota({
+        provider: 'agy-cli', name: 'Antigravity', user: 'next@gmail.com', active: switched,
+        windows: [creditWindow({ name: 'Gemini · 5 hours', usedPercent: 15, remainingPercent: 85 })],
+      })
+      return {
+        ok: true,
+        value: {
+          providerUsage: null,
+          magpie: {
+            agent: 'agy', modelId: 'agy-cli/gemini-4-neon', capturedAt: new Date().toISOString(), usageStatus: 'available',
+            aggregate: { calls: switched ? 2 : 1, errors: 0, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+            sessionId: 'agy-session',
+            session: { id: 'agy-session', agent: 'agy', calls: switched ? 2 : 1, errors: 0, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 },
+            routeStatus: includeRoute ? 'available' : 'not-requested',
+            route: includeRoute ? {
+              asked: 'agy-cli/gemini-4-neon', group: null, rule: null, model: 'agy-cli/gemini-4-neon', effort: 'high',
+              tries: [], done: true, status: '200', served: 'gemini-4-neon', providerAccount: switched ? 'next@gmail.com' : 'old@gmail.com',
+            } : null,
+            upstreamProvider: 'agy-cli',
+            upstreamProviders: ['agy-cli'],
+            quotaStatus: 'available',
+            quotas: switched ? [oldQuota, newQuota] : [oldQuota],
+            ...(switched ? {} : { providerAccounts: [{ ...newQuota, active: false }] }),
+          },
+        },
+      }
+    },
+  }
+  registerSubscriptionSlot(slots as never, rpc as never)
+  assert.ok(component)
+  const useSession = <Selected,>(selector: (value: { readonly modelSelection: string; readonly running: boolean }) => Selected): Selected =>
+    selector({ modelSelection: 'agy-cli/gemini-4-neon', running })
+  const view = createHookRenderer(component!, { rpc, sessionId: 'dsh-session', useSession, getRefreshIntervalMins: () => 5 })
+  t.after(() => view.dispose())
+
+  const beforeSwitch = await waitForTrigger(view)
+  assert.match(textOf(beforeSwitch.props?.children), /0/u)
+
+  switched = true
+  running = false
+  view.render({ rpc, sessionId: 'dsh-session', useSession, getRefreshIntervalMins: () => 5 })
+  let afterSwitch: Element | null = null
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await setImmediate()
+    afterSwitch = findElement(view.render({ rpc, sessionId: 'dsh-session', useSession, getRefreshIntervalMins: () => 5 }),
+      (props) => props.className === 'codingns4dsh-subscription-trigger')
+    if (afterSwitch !== null && /85/u.test(textOf(afterSwitch.props?.children))) break
+  }
+  assert.ok(afterSwitch !== null)
+  assert.equal(reads.at(-1), true, 'folded refresh for a multi-account provider must still request route attribution')
+  assert.match(textOf(afterSwitch.props?.children), /85/u, 'trigger should update to the switched account quota without waiting for cache expiry')
+})
+

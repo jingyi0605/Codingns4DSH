@@ -310,7 +310,7 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
         // 否则本机与远端使用相同 Agent/Provider/模型时会互相复用上游结果。
         const magpieSnapshot = routeChanged ? undefined : snapshotRef.current?.magpie
         const includeRoute = magpieSnapshot !== null && magpieSnapshot !== undefined
-          && (openRef.current || shouldResolveMagpieQuota(magpieSnapshot) || hasMultipleCodexQuotaAccounts(magpieSnapshot))
+          && (openRef.current || shouldResolveMagpieQuota(magpieSnapshot) || hasMultipleUpstreamQuotaAccounts(magpieSnapshot))
         const cached = subscriptionUsageCache.get(cacheKey)
         // New-API 的余额和 Token 日志可能随 Key/钱包状态快速变化，且旧结果
         // 容易把历史日志投影到当前站点；每次刷新都重新读取，Sub2API 仍复用原缓存。
@@ -1936,12 +1936,42 @@ function shouldResolveMagpieQuota(usage: MagpieUsageSnapshot | null | undefined)
   if (usage === null || usage === undefined) return false
   if (usage.session === null) return true
   if (usage.quotaStatus !== 'available') return usage.upstreamProvider === null
-  if (usage.routeStatus === 'not-requested' && hasMultipleCodexQuotaAccounts(usage)) return true
+  if (usage.routeStatus === 'not-requested' && hasMultipleUpstreamQuotaAccounts(usage)) return true
   return usage.sessionId !== null && usage.session !== null && (usage.quotas?.length ?? 0) === 0
 }
 
+function countProviderQuotaAccounts(usage: MagpieUsageSnapshot, provider: string): number {
+  return [...(usage.quotas ?? []), ...(usage.providerAccounts ?? [])]
+    .filter((quota) => quota.provider === provider)
+    .length
+}
+
 function hasMultipleCodexQuotaAccounts(usage: MagpieUsageSnapshot): boolean {
-  return [...(usage.quotas ?? []), ...(usage.providerAccounts ?? [])].filter((quota) => quota.provider === 'codex').length > 1
+  return countProviderQuotaAccounts(usage, 'codex') > 1
+}
+
+function hasMultipleUpstreamQuotaAccounts(usage: MagpieUsageSnapshot): boolean {
+  if (usage.upstreamProvider !== null) return countProviderQuotaAccounts(usage, usage.upstreamProvider) > 1
+  const counts = new Map<string, number>()
+  for (const quota of [...(usage.quotas ?? []), ...(usage.providerAccounts ?? [])]) {
+    const next = (counts.get(quota.provider) ?? 0) + 1
+    if (next > 1) return true
+    counts.set(quota.provider, next)
+  }
+  return false
+}
+
+function selectMagpieTriggerQuotas(usage: MagpieUsageSnapshot): readonly MagpieQuota[] {
+  const allQuotas = usage.quotas ?? []
+  const upstreamProvider = usage.upstreamProvider
+  const scoped = upstreamProvider !== null
+    ? allQuotas.filter((quota) => quota.provider === upstreamProvider)
+    : allQuotas
+  const candidates = scoped.length > 0 ? scoped : allQuotas
+  const active = candidates.filter((quota) => quota.active === true)
+  if (active.length > 0) return active
+  if (hasMultipleUpstreamQuotaAccounts(usage)) return []
+  return candidates
 }
 
 function resolveMagpieQuotaRemaining(quotas: readonly MagpieQuota[]): number | null {
@@ -1968,9 +1998,7 @@ type MagpieTriggerReadout =
   | { readonly kind: 'credits'; readonly text: string }
   | { readonly kind: 'label' }
 function resolveMagpieTriggerReadout(usage: MagpieUsageSnapshot): MagpieTriggerReadout {
-  const quotas = usage.upstreamProvider === 'codex' && hasMultipleCodexQuotaAccounts(usage)
-    ? (usage.quotas ?? []).filter((quota) => quota.provider === 'codex' && quota.active === true)
-    : usage.quotas ?? []
+  const quotas = selectMagpieTriggerQuotas(usage)
   const remaining = resolveMagpieQuotaRemaining(quotas)
   if (remaining !== null) return { kind: 'ring', percent: remaining }
   const balance = resolveQuotaBalanceLabel(quotas)
