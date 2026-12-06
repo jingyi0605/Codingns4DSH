@@ -16,6 +16,8 @@ const MAX_IDENTITY = 512
 interface ParseOptions {
   readonly agents: readonly string[]
   readonly sessionIds: readonly string[]
+  /** Host-only evidence used when reconciling the separate request ledger. */
+  readonly onCacheKnown?: (point: MagpieContextPoint) => void
 }
 
 /** Reduce Magpie's internal context response to the metadata needed by the UI. */
@@ -38,12 +40,14 @@ export function parseMagpieContextResponse(value: unknown, options: ParseOptions
   if (latest === null || usedTokens <= 0) return null
   const parts = parseParts(latest.parts)
   if (parts.length === 0) return null
-  const points = parsePoints(selected.points)
+  const points = parsePoints(selected.points,
+    typeof selected.cache_unknown === 'boolean' ? selected.cache_unknown : undefined, options.onCacheKnown)
   const contextWindow = positiveInt(latest.window) ?? positiveInt(selected.window)
   if (contextWindow === null) return null
   const countedTokens = points.reduce((sum, point) => sum + point.tokens, 0)
-  const cacheTokens = points.reduce((sum, point) => sum + point.cacheTokens, 0)
-  const cacheRate = countedTokens > 0 ? Math.min(1, cacheTokens / countedTokens) : 0
+  const cacheTokens = points.length === 0 || points.some(point => point.cacheTokens === null)
+    ? null : points.reduce((sum, point) => sum + (point.cacheTokens ?? 0), 0)
+  const cacheRate = cacheTokens !== null && countedTokens > 0 ? Math.min(1, cacheTokens / countedTokens) : null
   const agent = cleanIdentity(selected.agent)
   const key = cleanIdentity(selected.key)
   const model = cleanText(selected.model)
@@ -88,19 +92,23 @@ function parseItems(value: unknown): readonly MagpieContextItem[] {
   })
 }
 
-function parsePoints(value: unknown): readonly MagpieContextPoint[] {
+function parsePoints(value: unknown, sessionCacheUnknown: boolean | undefined, onCacheKnown?: (point: MagpieContextPoint) => void): readonly MagpieContextPoint[] {
   if (!Array.isArray(value) || value.length > MAX_POINTS) return []
   return value.flatMap((item): MagpieContextPoint[] => {
     const record = asRecord(item)
     const id = positiveInt(record?.id)
     if (record === null || id === null) return []
-    return [{
+    const cacheUnknown = typeof record.cache_unknown === 'boolean' ? record.cache_unknown : sessionCacheUnknown
+    const point: MagpieContextPoint = {
       id,
       time: cleanTime(record.time),
       tokens: safeInt(record.tokens),
       window: positiveInt(record.window),
-      cacheTokens: safeInt(record.cache),
-    }]
+      cacheTokens: cacheUnknown !== true
+        && typeof record.cache === 'number' && Number.isSafeInteger(record.cache) && record.cache >= 0 ? record.cache : null,
+    }
+    if (record.cache_unknown === false) onCacheKnown?.(point)
+    return [point]
   })
 }
 

@@ -40,6 +40,167 @@ function createWebUsageService(options: ConstructorParameters<typeof MagpieUsage
   return new MagpieUsageService({ ...options, webApi: options.webApi ?? fakeMagpieWebApi(fetcher) })
 }
 
+function cacheContextReply(points: readonly Record<string, unknown>[], cacheUnknown = false) {
+  return { sessions: [{ agent: 'claude', key: 'cache-session', model: 'kiro/claude-opus-5.5', cache_unknown: cacheUnknown,
+    points, latestId: 36, latest: { tokens: 55_411, window: 1_000_000, turns: 2,
+      parts: [{ kind: 'chat', tokens: 55_411, items: [] }] } }] }
+}
+
+function cacheRequestRow(overrides: Record<string, unknown> = {}) {
+  return { route_id: 1_796_543_704_498, t: '2026-12-06T00:00:00.000Z', agent: 'claude', session: 'cache-session',
+    provider: 'kiro', req: 'kiro/claude-opus-5.5', served: 'claude-opus-5.5', status: 200,
+    in: 55_411, out: 469, cache_read: 0, cache_write: 0, ...overrides }
+}
+
+for (const [name, marker, expected] of [
+  ['unknown session ledger evidence across different ID spaces', { cache_unknown: true }, null],
+  ['known zero without an unknown marker across different ID spaces', {}, 0],
+  ['known zero with an explicit false marker', { cache_unknown: false }, 0],
+] as const) test(`Magpie context reconciles ${name}`, async () => {
+  const paths: string[] = []
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    paths.push(path)
+    if (path.startsWith('/api/context?')) return cacheContextReply([{ id: 36, tokens: 55_411, cache: 0 }])
+    assert.equal(path, '/api/usage/requests?period=all&offset=0&limit=100&q=cache-session')
+    return { rows: [cacheRequestRow(marker)] }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.points[0]?.cacheTokens, expected)
+  assert.equal(result.cacheTokens, expected)
+  assert.equal(result.cacheRate, expected)
+  assert.equal(paths.length, 2)
+})
+
+test('Magpie context honors explicit session-level unknown cache without requiring ledger evidence', async () => {
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    assert.ok(path.startsWith('/api/context?'), 'explicit context evidence needs no request lookup')
+    return cacheContextReply([{ id: 36, tokens: 55_411, cache: 0 }], true)
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.cacheTokens, null)
+  assert.equal(result.cacheRate, null)
+})
+
+test('Magpie context exact timestamps distinguish known zero from unknown cache with unrelated route IDs', async () => {
+  const knownTime = '2026-12-06T00:00:00.000Z', unknownTime = '2026-12-06T00:01:00.000Z'
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/context?')) return cacheContextReply([
+      { id: 35, time: knownTime, tokens: 100, cache: 0 }, { id: 36, time: unknownTime, tokens: 200, cache: 0 },
+    ])
+    return { rows: [cacheRequestRow({ t: knownTime }), cacheRequestRow({ route_id: 1_796_543_704_499, t: unknownTime, cache_unknown: true })] }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.deepEqual(result.points.map(point => point.cacheTokens), [0, null])
+  assert.equal(result.cacheTokens, null)
+  assert.equal(result.cacheRate, null)
+})
+
+test('Magpie context prefers the matching timestamp over a colliding route ID at a different time', async () => {
+  const time = '2026-12-06T00:00:00.000Z'
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/context?')) return cacheContextReply([{ id: 36, time, tokens: 100, cache: 0 }])
+    return { rows: [
+      cacheRequestRow({ route_id: 36, t: '2026-12-06T00:01:00.000Z', cache_unknown: true }),
+      cacheRequestRow({ route_id: 999, t: time, cache_read: 0 }),
+    ] }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.points[0]?.cacheTokens, 0)
+  assert.equal(result.cacheTokens, 0)
+  assert.equal(result.cacheRate, 0)
+})
+
+for (const unknownFirst of [true, false]) test(`Magpie context keeps conflicting timestamp evidence ambiguous in either row order (unknown first: ${unknownFirst})`, async () => {
+  const time = '2026-12-06T00:00:00.000Z'
+  const rows = [cacheRequestRow({ route_id: 998, t: time, cache_unknown: true }), cacheRequestRow({ route_id: 999, t: time })]
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/context?')) return cacheContextReply([{ id: 36, time, tokens: 100, cache: 0 }])
+    return { rows: unknownFirst ? rows : [...rows].reverse() }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.points[0]?.cacheTokens, 0)
+  assert.equal(result.cacheTokens, 0)
+  assert.equal(result.cacheRate, 0)
+})
+
+for (const wrapped of [false, true]) for (const boundary of ['hasMore', 'total', 'full-page'] as const) {
+  test(`Magpie context limits unknown-cache evidence to directly matched points on a ${wrapped ? 'wrapped' : 'root'} ${boundary} request page`, async () => {
+    const currentTime = '2026-12-06T00:00:00.000Z'
+    const rows = Array.from({ length: boundary === 'full-page' ? 100 : 1 }, (_, index) =>
+      cacheRequestRow({ route_id: 999 + index, t: currentTime, cache_unknown: true }))
+    const payload = { rows, ...(boundary === 'hasMore' ? { hasMore: true } : boundary === 'total' ? { total: rows.length + 1 } : {}) }
+    const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+      if (path.startsWith('/api/context?')) return cacheContextReply([
+        { id: 35, time: '2026-12-05T00:00:00.000Z', tokens: 100, cache: 0 },
+        { id: 36, time: currentTime, tokens: 100, cache: 0 },
+      ])
+      return wrapped ? { data: payload } : payload
+    } } })
+    const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+    assert.ok(result)
+    assert.deepEqual(result.points.map(point => point.cacheTokens), [0, null], 'a partial page cannot mark unmatched history unknown; direct timestamp evidence still applies')
+    assert.equal(result.cacheTokens, null)
+    assert.equal(result.cacheRate, null)
+  })
+}
+
+for (const sessionUnknown of [true, false]) test(`Magpie context preserves point-level cache_unknown=false against ledger evidence (session unknown: ${sessionUnknown})`, async () => {
+  const time = '2026-12-06T00:00:00.000Z'
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/context?')) return cacheContextReply([
+      { id: 36, time, tokens: 100, cache: 0, cache_unknown: false },
+    ], sessionUnknown)
+    return { rows: [cacheRequestRow({ route_id: 36, t: time, cache_unknown: true })] }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.points[0]?.cacheTokens, 0)
+  assert.equal(result.cacheTokens, 0)
+  assert.equal(result.cacheRate, 0)
+})
+
+for (const mode of ['failed', 'empty', 'unrelated'] as const) test(`Magpie context preserves genuine zero when request evidence is ${mode}`, async () => {
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/context?')) return cacheContextReply([{ id: 36, time: '2026-12-06T00:00:00.000Z', tokens: 55_411, cache: 0 }])
+    if (mode === 'failed') throw new Error('fixture ledger unavailable')
+    return { rows: mode === 'empty' ? [] : [
+      cacheRequestRow({ session: 'cache-session-suffix', cache_unknown: true }),
+      cacheRequestRow({ agent: 'codex', cache_unknown: true }),
+      cacheRequestRow({ source: 'log', cache_unknown: true }),
+      cacheRequestRow({ provider: 'session-unknown', cache_unknown: true }),
+    ] }
+  } } })
+  const result = await service.readContext({ agents: ['claude'], sessionIds: ['cache-session'] })
+  assert.ok(result)
+  assert.equal(result.points[0]?.cacheTokens, 0)
+  assert.equal(result.cacheTokens, 0)
+  assert.equal(result.cacheRate, 0)
+})
+
+for (const cacheUnknown of [true, false, undefined]) test(`Magpie request-row session fallback preserves cache_unknown=${cacheUnknown}`, async () => {
+  const marker = cacheUnknown === undefined ? {} : { cache_unknown: cacheUnknown }
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/usage?')) return { calls: 1, input: 55_411, output: 469, sessions: [] }
+    if (path === '/api/usage/quotas') return []
+    if (path.startsWith('/api/usage/requests?')) return { rows: [cacheRequestRow({ agent: 'agy', ...marker }),
+      cacheRequestRow({ agent: 'agy', session: 'different-session', in: 999, cache_unknown: true }),
+      cacheRequestRow({ agent: 'agy', source: 'log', in: 999, cache_unknown: true }),
+    ] }
+    throw new Error(`unexpected path ${path}`)
+  } } })
+  const result = await service.read({ adapterId: 'antigravity', modelId: 'magpie/kiro/claude-opus-5.5', providerSessionId: 'cache-session' })
+  assert.ok(result?.session)
+  assert.equal(result.session.calls, 1)
+  assert.equal(result.session.inputTokens, 55_411)
+  assert.equal(result.session.cacheReadTokens, cacheUnknown === true ? null : 0)
+  assert.equal(result.session.cacheWriteTokens, cacheUnknown === true ? null : 0)
+})
+
 test('Magpie usage popover stays within viewport and shifts left of an open right sidebar', () => {
   assert.deepEqual(calculateMagpiePopoverPlacement(800, 1200, null), { left: -12, width: 400 })
   assert.deepEqual(calculateMagpiePopoverPlacement(800, 1200, 900), { left: -312, width: 400 })

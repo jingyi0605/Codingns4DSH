@@ -129,6 +129,31 @@ function contextLocale(language: 'en' | 'zh'): CodingNsLocale {
   }
 }
 
+for (const cacheRate of [null, 0] as const) test(`Magpie context panel renders cacheRate=${cacheRate} with the correct cache track`, async t => {
+  const { dock, anchor, restore } = setupDom()
+  const trigger = nativeContext(dock)
+  const value = { ...contextValue(), cacheTokens: cacheRate, cacheRate }
+  const rpc = { call: async () => ({ ok: true as const, value }) }
+  const view = createHookRenderer(() => {
+    const output = MagpieContextMeter({ rpc, sessionId: 'cache-render-session', locale: contextLocale('en') })!
+    ;(output as unknown as { ref: { current: ContextElement } }).ref.current = anchor
+    return output
+  }, {})
+  t.after(() => { view.dispose(); restore() })
+  view.render()
+  await setImmediate()
+  view.render()
+  trigger.dispatchEvent(new Event('click', { cancelable: true, bubbles: true }))
+  const markup = renderToStaticMarkup(portalOf(view.render()).children as ReactElement)
+  if (cacheRate === null) {
+    assert.match(markup, /class="codingns4dsh-magpie-context-cache-value">—<\/strong>/u)
+    assert.doesNotMatch(markup, /class="codingns4dsh-magpie-context-cache-track"/u)
+  } else {
+    assert.match(markup, /class="codingns4dsh-magpie-context-cache-value">0%<\/strong>/u)
+    assert.match(markup, /class="codingns4dsh-magpie-context-cache-track"><span style="width:0%"/u)
+  }
+})
+
 test('Antigravity shows context details in the Desktop rc.5 panel over the Fetch route', t =>
   assertAntigravityNativePanel(t, 'A6Bq1a', true))
 test('Antigravity shows context details in the Stage0 rc.5 panel over the native channel', t =>

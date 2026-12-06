@@ -224,7 +224,8 @@ export interface MagpieContextPoint {
   readonly time: string | null
   readonly tokens: number
   readonly window: number | null
-  readonly cacheTokens: number
+  /** Null when the upstream cache count is absent or unmeasured. */
+  readonly cacheTokens: number | null
 }
 
 /** Sanitized metadata for one exact Magpie context session. Prompt text never crosses this contract. */
@@ -237,8 +238,9 @@ export interface MagpieContextSession {
   readonly turns: number
   readonly usedTokens: number
   readonly contextWindow: number
-  readonly cacheTokens: number
-  readonly cacheRate: number
+  /** Null when any included request's cache count is unavailable. */
+  readonly cacheTokens: number | null
+  readonly cacheRate: number | null
   readonly compacts: number
   readonly latestId: number | null
   readonly parts: readonly MagpieContextPart[]

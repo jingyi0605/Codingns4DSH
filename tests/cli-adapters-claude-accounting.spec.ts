@@ -174,6 +174,126 @@ test('Claude parallel tool results and duplicate assistant snapshots settle each
     const result = await settle(registry)
     assert.equal(result.steps, 2)
     assert.deepEqual(result.usages.map(usage => usage.outputTokens), [114, 57])
+    assert.deepEqual(result.usages.map(usage => usage.inputTokens), [100, 200])
+    assert.deepEqual(result.usages.map(usage => usage.totalTokens), [259, 327])
+    assert.equal(replay.spawns(), 1)
+  } finally { await registry.dispose() }
+})
+
+const kiroModel = 'kiro/claude-opus-5.5'
+const noCacheUsage = (input: number, output = 0) => ({
+  input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+})
+const messageStart = (id: string, usage: object): RecordValue => ({
+  type: 'stream_event', event: { type: 'message_start', message: { id, type: 'message', role: 'assistant', model: kiroModel, content: [], usage } },
+})
+const messageDelta = (usage: object, stopReason = 'tool_use'): RecordValue => ({
+  type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage },
+})
+
+test('Claude interleaved tools keep the final request billable after a higher start estimate was settled', async () => {
+  // Protocol order from session-47cb219b-92b6-44a0-bee9-1eb3e835a45b (Magpie/Kiro).
+  const replay = replayDriver([[
+    messageStart('msg-1', noCacheUsage(77_924)),
+    assistant('msg-1', noCacheUsage(77_924), ['read-1'], kiroModel), toolResult('read-1'),
+    assistant('msg-1', noCacheUsage(77_924), ['read-2'], kiroModel),
+    messageDelta({ input_tokens: 54_655, output_tokens: 263 }), toolResult('read-2'),
+    messageStart('msg-2', noCacheUsage(86_507)),
+    messageDelta({ input_tokens: 55_411, output_tokens: 469 }, 'end_turn'),
+    { type: 'assistant', message: { id: 'msg-2', model: kiroModel, stop_reason: 'end_turn', content: [{ type: 'text', text: 'Finished' }] } },
+    { type: 'result', usage: noCacheUsage(110_066, 732), modelUsage: { [kiroModel]: { contextWindow: 1_000_000 } } },
+  ]])
+  const registry = new CodingNsCliAdapterRegistry([replay.driver])
+  try {
+    const result = await settle(registry)
+    assert.equal(result.steps, 3)
+    assert.deepEqual(result.settlements.map(({ step, usage }) => ({ step, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens })), [
+      { step: 1, inputTokens: 77_924, outputTokens: 0 },
+      { step: 2, inputTokens: 0, outputTokens: 263 },
+      { step: 3, inputTokens: 55_411, outputTokens: 469 },
+    ])
+    assert.equal(result.lastSample?.contextTokens, 55_411)
+    assert.equal(result.lastSample?.contextWindow, 1_000_000)
+    assert.equal(replay.spawns(), 1)
+  } finally { await registry.dispose() }
+})
+
+test('Claude interleaved tools settle only the positive input revision for the same message', async () => {
+  const replay = replayDriver([[
+    messageStart('msg-1', noCacheUsage(27_298)),
+    assistant('msg-1', noCacheUsage(27_298), ['read-1'], kiroModel), toolResult('read-1'),
+    assistant('msg-1', noCacheUsage(27_298), ['read-2'], kiroModel),
+    messageDelta({ input_tokens: 48_762, output_tokens: 32 }), toolResult('read-2'),
+    { type: 'result', usage: noCacheUsage(48_762, 32) },
+  ]])
+  const registry = new CodingNsCliAdapterRegistry([replay.driver])
+  try {
+    const result = await settle(registry)
+    assert.deepEqual(result.usages.map(usage => [usage.inputTokens, usage.outputTokens]), [[27_298, 0], [21_464, 32], [0, 0]])
+    assert.equal(result.usages.reduce((sum, usage) => sum + usage.inputTokens, 0), 48_762)
+    assert.equal(result.lastSample?.contextTokens, 48_762)
+  } finally { await registry.dispose() }
+})
+
+test('Claude output-only Anthropic deltas retain input and cache context for the final split step', async () => {
+  const replay = replayDriver([[
+    assistant('msg-1', firstUsage, ['read-1']), toolResult('read-1'),
+    messageStart('msg-2', { ...lastUsage, output_tokens: 0 }),
+    messageDelta({ output_tokens: 57 }, 'end_turn'),
+    { type: 'assistant', message: { id: 'msg-2', model: kiroModel, stop_reason: 'end_turn', content: [{ type: 'text', text: 'Finished' }] } },
+    { type: 'result', usage: totalUsage, modelUsage: { [kiroModel]: { contextWindow: 1_000_000 } } },
+  ]])
+  const registry = new CodingNsCliAdapterRegistry([replay.driver])
+  try {
+    const result = await settle(registry)
+    assert.deepEqual(result.usages.map(usage => [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens]), [[100, 114, 40, 5], [200, 57, 60, 10]])
+    assert.equal(result.lastSample?.contextTokens, 270)
+    assert.equal(result.lastSample?.contextWindow, 1_000_000)
+  } finally { await registry.dispose() }
+})
+
+for (const boundary of ['tool_use', 'end_turn', 'end_turn-after-split'] as const) {
+  test(`Claude output-only delta retains every usage bucket without aggregate result usage at ${boundary}`, async () => {
+    const startUsage = { input_tokens: 100, cache_read_input_tokens: 40, cache_creation_input_tokens: 5, output_tokens: 0 }
+    const prefix = boundary === 'end_turn-after-split'
+      ? [assistant('previous-msg', noCacheUsage(30, 1), ['previous-tool'], kiroModel), toolResult('previous-tool')] : []
+    const replay = replayDriver([[
+      ...prefix,
+      messageStart('output-only-msg', startUsage),
+      ...(boundary === 'tool_use' ? [assistant('output-only-msg', startUsage, ['read-output-only'], kiroModel)] : []),
+      messageDelta({ output_tokens: 20 }, boundary === 'tool_use' ? 'tool_use' : 'end_turn'),
+      ...(boundary === 'tool_use' ? [toolResult('read-output-only')] : []),
+      { type: 'result', subtype: 'success' },
+    ]])
+    const registry = new CodingNsCliAdapterRegistry([replay.driver])
+    try {
+      const result = await settle(registry)
+      const targetIndex = boundary === 'end_turn-after-split' ? 1 : 0
+      assert.equal(result.steps, boundary === 'end_turn' ? 1 : 2)
+      assert.equal(result.usages.length, targetIndex + 1, 'a usage-less result must not duplicate a settled request')
+      assert.deepEqual(result.usages[targetIndex], {
+        inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 5, outputTokens: 20, totalTokens: 165,
+      })
+      assert.equal(result.lastSample?.cacheHitRate, 27.5862)
+      assert.equal(result.lastSample?.contextTokens, 145)
+      assert.equal(replay.spawns(), 1)
+    } finally { await registry.dispose() }
+  })
+}
+
+test('Claude parallel batch waits for every tool before settling a revised usage snapshot once', async () => {
+  const replay = replayDriver([[
+    messageStart('msg-1', noCacheUsage(100)),
+    assistant('msg-1', noCacheUsage(100), ['read-1', 'read-2'], kiroModel),
+    toolResult('read-1'), messageDelta({ input_tokens: 150, output_tokens: 32 }), toolResult('read-2'),
+    assistant('msg-2', noCacheUsage(200, 10), [], kiroModel),
+    { type: 'result', usage: noCacheUsage(350, 42) },
+  ]])
+  const registry = new CodingNsCliAdapterRegistry([replay.driver])
+  try {
+    const result = await settle(registry)
+    assert.equal(result.steps, 2)
+    assert.deepEqual(result.usages.map(usage => [usage.inputTokens, usage.outputTokens]), [[150, 32], [200, 10]])
     assert.equal(replay.spawns(), 1)
   } finally { await registry.dispose() }
 })

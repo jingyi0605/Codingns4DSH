@@ -422,13 +422,28 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
   /** Registry 在工具结果后分步时，把已结算的用量从最终累计结果里扣掉一次。 */
   private async *settleSplitUsage(input: CodingNsCliTurnInput, usageState: ClaudeUsageState, events: AsyncIterable<CodingNsAgentEvent>): AsyncIterable<CodingNsAgentEvent> {
     let pendingStepUsage: ClaudeUsageEvent | undefined
+    let pendingMessageId: string | undefined
+    const pendingTools = new Set<string>()
     for await (const event of events) {
       if (input.splitToolSteps) {
-        if (event.type === 'usage') pendingStepUsage = event
-        if (event.type === 'tool-event' && (event.status === 'completed' || event.status === 'failed') && pendingStepUsage !== undefined) {
-          // Registry settles this step after the tool result. Its latest usage
-          // must be deducted from the eventual cumulative SDK result exactly once.
+        if (event.type === 'usage') {
+          pendingStepUsage = event
+          pendingMessageId = usageState.messageId
+        }
+        if (event.type === 'tool-event' && event.callId !== undefined) {
+          if (event.status === 'completed' || event.status === 'failed') pendingTools.delete(event.callId)
+          else if (event.status === 'started' || event.status === 'running') pendingTools.add(event.callId)
+        }
+        if (event.type === 'tool-event' && pendingTools.size === 0
+          && (event.status === 'completed' || event.status === 'failed') && pendingStepUsage !== undefined) {
+          // Match Registry's actual boundary, including parallel tool batches.
           settleClaudeUsage(usageState, pendingStepUsage)
+          if (pendingMessageId !== undefined) {
+            const messages = usageState.settledMessages ??= new Map()
+            const previous = messages.get(pendingMessageId)
+            const messageState: ClaudeUsageState = previous === undefined ? {} : { settled: previous }
+            messages.set(pendingMessageId, settleClaudeUsage(messageState, pendingStepUsage))
+          }
           pendingStepUsage = undefined
         }
       }
@@ -795,6 +810,10 @@ interface ClaudeUsageState {
   contextTokens?: number
   contextWindow?: number
   settled?: ClaudeSettledUsage
+  messageId?: string
+  anonymousMessage?: number
+  requestUsage?: ClaudeUsageEvent
+  settledMessages?: Map<string, ClaudeSettledUsage>
 }
 
 interface ClaudeSettledUsage {
@@ -805,7 +824,7 @@ interface ClaudeSettledUsage {
   readonly totalTokens: number
 }
 
-function settleClaudeUsage(state: ClaudeUsageState, usage: ClaudeUsageEvent): void {
+function settleClaudeUsage(state: ClaudeUsageState, usage: ClaudeUsageEvent): ClaudeSettledUsage {
   const previous = state.settled
   const uncachedInputTokens = usage.uncachedInputTokens ?? usage.inputTokens
   const cacheReadTokens = usage.cacheReadTokens ?? 0
@@ -817,25 +836,27 @@ function settleClaudeUsage(state: ClaudeUsageState, usage: ClaudeUsageEvent): vo
     cacheWriteTokens: (previous?.cacheWriteTokens ?? 0) + cacheWriteTokens,
     totalTokens: (previous?.totalTokens ?? 0) + (usage.totalTokens ?? uncachedInputTokens + cacheReadTokens + cacheWriteTokens + usage.outputTokens),
   }
+  return state.settled
 }
 
 /** Subtract only earlier DSH settlements, using disjoint input/cache buckets. */
-function remainingClaudeUsage(usage: ClaudeUsageEvent, settled: ClaudeSettledUsage): ClaudeUsageEvent {
-  const inputTokens = Math.max(0, (usage.uncachedInputTokens ?? usage.inputTokens) - settled.uncachedInputTokens)
-  const outputTokens = Math.max(0, usage.outputTokens - settled.outputTokens)
-  const cacheReadTokens = Math.max(0, (usage.cacheReadTokens ?? 0) - settled.cacheReadTokens)
-  const cacheWriteTokens = Math.max(0, (usage.cacheWriteTokens ?? 0) - settled.cacheWriteTokens)
+function remainingClaudeUsage(usage: ClaudeUsageEvent, settled: ClaudeSettledUsage, minimum?: ClaudeUsageEvent): ClaudeUsageEvent {
+  const inputTokens = Math.max(minimum?.uncachedInputTokens ?? minimum?.inputTokens ?? 0, (usage.uncachedInputTokens ?? usage.inputTokens) - settled.uncachedInputTokens)
+  const outputTokens = Math.max(minimum?.outputTokens ?? 0, usage.outputTokens - settled.outputTokens)
+  const cacheReadTokens = Math.max(minimum?.cacheReadTokens ?? 0, (usage.cacheReadTokens ?? 0) - settled.cacheReadTokens)
+  const cacheWriteTokens = Math.max(minimum?.cacheWriteTokens ?? 0, (usage.cacheWriteTokens ?? 0) - settled.cacheWriteTokens)
   const fullInputTokens = inputTokens + cacheReadTokens + cacheWriteTokens
   const hasCacheBreakdown = usage.cacheReadTokens !== undefined || usage.cacheWriteTokens !== undefined
-  const totalTokens = hasCacheBreakdown ? fullInputTokens + outputTokens
+    || minimum?.cacheReadTokens !== undefined || minimum?.cacheWriteTokens !== undefined
+  const totalTokens = hasCacheBreakdown || (minimum !== undefined && usage.totalTokens !== undefined) ? fullInputTokens + outputTokens
     : usage.totalTokens === undefined ? undefined : Math.max(0, usage.totalTokens - settled.totalTokens)
   const { cacheHitRate: _aggregateHitRate, ...rest } = usage
   return {
     ...rest, inputTokens, uncachedInputTokens: inputTokens, outputTokens,
-    ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens }),
-    ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+    ...(usage.cacheReadTokens === undefined && minimum?.cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(usage.cacheWriteTokens === undefined && minimum?.cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
     ...(totalTokens === undefined ? {} : { totalTokens }),
-    ...(usage.cacheReadTokens === undefined || fullInputTokens === 0 ? {} : {
+    ...((usage.cacheReadTokens === undefined && minimum?.cacheReadTokens === undefined) || fullInputTokens === 0 ? {} : {
       cacheHitRate: Number((cacheReadTokens / fullInputTokens * 100).toFixed(4)),
     }),
   }
@@ -849,6 +870,11 @@ function readClaudeUsage(
   state: ClaudeUsageState,
 ): ClaudeUsageEvent | null {
   const message = isRecord(event.message) ? event.message : null
+  if (value.type === 'assistant' || event.type === 'message_start') {
+    const messageId = typeof message?.id === 'string' ? message.id : `anonymous-${state.anonymousMessage = (state.anonymousMessage ?? 0) + 1}`
+    if (messageId !== state.messageId) delete state.requestUsage
+    state.messageId = messageId
+  }
   const rawUsage = message !== null && isRecord(message.usage)
     ? message.usage
     : isRecord(value.usage)
@@ -875,13 +901,43 @@ function readClaudeUsage(
   if (parsed?.type !== 'usage') return null
   if (contextWindow !== undefined) state.contextWindow = contextWindow
   if (parsed.contextTokens !== undefined) state.contextTokens = parsed.contextTokens
-  else if ((value.type === 'assistant' || event.type === 'message_start')
+  else if ((value.type === 'assistant' || event.type === 'message_start' || event.type === 'message_delta')
     && (typeof usageInput.input_tokens === 'number' || typeof usageInput.inputTokens === 'number'
       || parsed.cacheReadTokens !== undefined || parsed.cacheWriteTokens !== undefined)) {
     // Anthropic input tokens exclude both cache buckets. Result usage sums requests.
-    state.contextTokens = parsed.inputTokens + (parsed.cacheReadTokens ?? 0) + (parsed.cacheWriteTokens ?? 0)
+    const previous = state.requestUsage
+    state.contextTokens = (firstNumber(usageInput.input_tokens, usageInput.inputTokens) ?? previous?.inputTokens ?? 0)
+      + (parsed.cacheReadTokens ?? previous?.cacheReadTokens ?? 0) + (parsed.cacheWriteTokens ?? previous?.cacheWriteTokens ?? 0)
   }
-  const usage = value.type === 'result' && state.settled !== undefined ? remainingClaudeUsage(parsed, state.settled) : parsed
+  if (value.type !== 'result') {
+    const previous = state.requestUsage
+    const inputTokens = firstNumber(usageInput.input_tokens, usageInput.inputTokens) ?? previous?.inputTokens ?? parsed.inputTokens
+    const merged = {
+      ...previous, ...parsed,
+      inputTokens,
+      ...(parsed.uncachedInputTokens === undefined && previous?.uncachedInputTokens === undefined ? {} : { uncachedInputTokens: inputTokens }),
+      outputTokens: firstNumber(usageInput.output_tokens, usageInput.outputTokens) ?? previous?.outputTokens ?? parsed.outputTokens,
+    }
+    const { totalTokens, cacheHitRate: _cacheHitRate, ...buckets } = merged
+    const fullInputTokens = inputTokens + (merged.cacheReadTokens ?? 0) + (merged.cacheWriteTokens ?? 0)
+    const normalized = usageChunk({
+      ...buckets,
+      ...(totalTokens === undefined ? {} : { totalTokens: fullInputTokens + merged.outputTokens }),
+    })
+    state.requestUsage = normalized?.type === 'usage' ? normalized : merged
+  }
+  const messageSettled = state.messageId === undefined ? undefined : state.settledMessages?.get(state.messageId)
+  const requestUsage = value.type === 'result' ? parsed : state.requestUsage ?? parsed
+  let usage = input.splitToolSteps && messageSettled !== undefined ? remainingClaudeUsage(requestUsage, messageSettled) : requestUsage
+  if (value.type === 'result' && state.settled !== undefined) {
+    usage = remainingClaudeUsage(parsed, state.settled)
+    // Already-published estimates cannot be retracted. Keep the latest request's
+    // uncharged buckets as a floor, without dropping aggregate subagent billing.
+    if (state.requestUsage !== undefined) {
+      const request = messageSettled === undefined ? state.requestUsage : remainingClaudeUsage(state.requestUsage, messageSettled)
+      usage = remainingClaudeUsage(parsed, state.settled, request)
+    }
+  }
   return enrichClaudeUsage(usage, state)
 }
 

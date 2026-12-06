@@ -250,7 +250,7 @@ function createContextPanel(
 ): ReactElement {
   const used = formatTokens(value.usedTokens)
   const windowSize = formatTokens(value.contextWindow)
-  const cache = `${Math.round(value.cacheRate * 100)}%`
+  const cache = value.cacheRate === null ? '—' : `${Math.round(value.cacheRate * 100)}%`
   const parts = PART_ORDER.map(kind => value.parts.find(part => part.kind === kind) ?? emptyPart(kind))
   const total = Math.max(1, parts.reduce((sum, part) => sum + part.tokens, 0))
   const visibleParts = activeKind === 'all' ? parts : parts.filter(part => part.kind === activeKind)
@@ -275,7 +275,7 @@ function createContextPanel(
         createElement('div', { className: 'codingns4dsh-magpie-context-heading-label' }, t('magpie.context.cache')),
         createElement('strong', { className: 'codingns4dsh-magpie-context-cache-value' }, cache),
         createElement('div', { className: 'codingns4dsh-magpie-context-caption' }, t('magpie.context.hit')),
-        createElement('div', { className: 'codingns4dsh-magpie-context-cache-track' }, createElement('span', { style: { width: `${Math.round(value.cacheRate * 100)}%` } }))),
+        value.cacheRate !== null && createElement('div', { className: 'codingns4dsh-magpie-context-cache-track' }, createElement('span', { style: { width: `${Math.round(value.cacheRate * 100)}%` } }))),
       createElement('div', { className: 'codingns4dsh-magpie-context-model' },
         createElement('span', undefined, value.model),
         createElement('button', { type: 'button', onClick: close, 'aria-label': t('magpie.context.close') }, '×'))),

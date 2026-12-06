@@ -72,6 +72,24 @@ test('Magpie context parser fails closed for oversized or incomplete context res
   assert.equal(parseMagpieContextResponse(missingWindow, { agents: ['dsh'], sessionIds: ['session-1'] }), null)
 })
 
+for (const [name, point, sessionUnknown, expected] of [
+  ['point explicitly unknown', { cache: 0, cache_unknown: true }, false, null],
+  ['session explicitly unknown', { cache: 0 }, true, null],
+  ['missing point cache', {}, false, null],
+  ['null point cache', { cache: null }, false, null],
+  ['known zero', { cache: 0 }, false, 0],
+  ['point explicitly known despite an unknown session', { cache: 0, cache_unknown: false }, true, 0],
+] as const) test(`Magpie context parser distinguishes ${name} from measured cache`, () => {
+  const value = response() as { sessions: Array<Record<string, unknown>> }
+  value.sessions[0]!.cache_unknown = sessionUnknown
+  value.sessions[0]!.points = [{ id: 36, tokens: 18_000, window: 270_000, ...point }]
+  const parsed = parseMagpieContextResponse(value, { agents: ['dsh'], sessionIds: ['session-1'] })
+  assert.ok(parsed)
+  assert.equal(parsed.points[0]?.cacheTokens, expected)
+  assert.equal(parsed.cacheTokens, expected)
+  assert.equal(parsed.cacheRate, expected)
+})
+
 test('Magpie context polling keeps the last good snapshot and deduplicates unchanged content', async () => {
   const value = parseMagpieContextResponse(response(), { agents: ['dsh'], sessionIds: ['session-1'] })!
   let calls = 0
