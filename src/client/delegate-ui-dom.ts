@@ -125,6 +125,11 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
   let disposed = false
   let scanQueued = false
   let observer: MutationObserver | undefined
+  let fullScan = true
+  let needsMenu = false
+  let needsChips = false
+  const timelineRows = new Set<Element>()
+  let activeProxies: Element[] = []
 
   const observe = (): void => {
     if (disposed || dom === undefined || observer === undefined) return
@@ -138,15 +143,21 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
 
   const runScan = (): void => {
     if (disposed || dom === undefined) return
-    // 菜单只在存在 listbox 时扫描；输入 chip 则始终检查，因为它可能在菜单关闭后
-    // 才完成 Decorator 渲染。观察器挂在 documentElement 且带 subtree，扫描必须保持幂等。
-    const listboxes = [...dom.querySelectorAll(MENU_LISTBOX_SELECTOR)]
-    if (listboxes.length > 0) {
-      relocateMenuRow(listboxes, options.menuLabel())
-      decoratePopupRows(listboxes, options.popupPlaceholder(), iconUrl)
+    // 菜单、输入 chip 与时间线分别按变更扫描；显式刷新仍覆盖整个文档。
+    if (fullScan || needsMenu) {
+      const listboxes = [...dom.querySelectorAll(MENU_LISTBOX_SELECTOR)]
+      if (listboxes.length > 0) {
+        relocateMenuRow(listboxes, options.menuLabel())
+        decoratePopupRows(listboxes, options.popupPlaceholder(), iconUrl)
+      }
+      activeProxies = listboxes.flatMap((listbox) => [...listbox.querySelectorAll(`[${DELEGATE_MENU_PROXY_ATTRIBUTE}]`)])
     }
-    decorateReferenceChips(dom, iconUrl)
-    decorateTimelineMessages(dom, iconUrl, options)
+    if (fullScan || needsChips) decorateReferenceChips(dom, iconUrl)
+    decorateTimelineMessages(dom, iconUrl, options, fullScan ? undefined : timelineRows)
+    fullScan = false
+    needsMenu = false
+    needsChips = false
+    timelineRows.clear()
   }
 
   const scan = (): void => {
@@ -171,25 +182,84 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
       scan()
     })
   }
-  requestRefresh = scheduleScan
+  const scheduleFullScan = (): void => {
+    fullScan = true
+    scheduleScan()
+  }
+  requestRefresh = scheduleFullScan
+
+  const onMutations = (records: MutationRecord[]): void => {
+    if (disposed) return
+    if (records.length === 0) return scheduleFullScan()
+    const menuSelectors = [MENU_LISTBOX_SELECTOR, MENU_OPTION_SELECTOR]
+    const chipSelectors = ['[data-composer-chip="codingns-delegate"]']
+    const rowSelectors = ['[class*="userRow"]', '[data-submission-echo]']
+    if (activeProxies.some((proxy) => proxy.isConnected === false || proxy.parentNode === null)) needsMenu = true
+    for (const record of records) {
+      if (record.type === 'attributes' && record.attributeName === 'aria-selected') needsMenu = true
+      if (closestDelegateNode(record.target, menuSelectors) !== null) needsMenu = true
+      if (closestDelegateNode(record.target, chipSelectors) !== null) needsChips = true
+      const row = closestDelegateNode(record.target, rowSelectors)
+      if (row !== null) timelineRows.add(row)
+      for (const node of record.addedNodes ?? []) {
+        if (delegateSubtreeTouches(node, menuSelectors)) needsMenu = true
+        if (delegateSubtreeTouches(node, chipSelectors)) needsChips = true
+        const element = node as Element
+        for (const selector of rowSelectors) {
+          if (typeof element.matches === 'function' && element.matches(selector)) timelineRows.add(element)
+          if (typeof element.querySelectorAll === 'function') {
+            for (const addedRow of element.querySelectorAll(selector)) timelineRows.add(addedRow)
+          }
+        }
+      }
+      for (const node of record.removedNodes ?? []) {
+        if (delegateSubtreeTouches(node, menuSelectors)) needsMenu = true
+      }
+    }
+    if (needsMenu || needsChips || timelineRows.size > 0) scheduleScan()
+  }
 
   if (dom !== undefined) installDelegateUiStyles(dom)
   // 菜单行只在悬停/方向键变化时改写 aria-selected（结构不变），因此必须观察属性才能
   // 把高亮同步到克隆行；扫描期间的自我触发由 scan() 里的断开-重连兜住。
-  observer = dom === undefined || Observer === undefined ? undefined : new Observer(scheduleScan)
+  observer = dom === undefined || Observer === undefined ? undefined : new Observer(onMutations)
   observe()
   scan()
 
   return {
-    refresh: scheduleScan,
+    refresh: scheduleFullScan,
     dispose() {
       if (disposed) return
       disposed = true
       observer?.disconnect()
-      if (requestRefresh === scheduleScan) requestRefresh = undefined
+      timelineRows.clear()
+      activeProxies = []
+      if (requestRefresh === scheduleFullScan) requestRefresh = undefined
       if (dom !== undefined) removeDelegateNodes(dom)
     },
   }
+}
+
+function closestDelegateNode(node: Node, selectors: readonly string[]): Element | null {
+  let element = node as Element | null
+  while (element !== null) {
+    for (const selector of selectors) {
+      if (typeof element.matches === 'function' && element.matches(selector)) return element
+      if (typeof element.closest === 'function') {
+        const match = element.closest(selector)
+        if (match !== null) return match
+      }
+    }
+    if (typeof element.closest === 'function') return null
+    element = element.parentElement ?? (element.parentNode as Element | null) ?? null
+  }
+  return null
+}
+
+function delegateSubtreeTouches(node: Node, selectors: readonly string[]): boolean {
+  const element = node as Element
+  return selectors.some((selector) => (typeof element.matches === 'function' && element.matches(selector))
+    || (typeof element.querySelector === 'function' && element.querySelector(selector) !== null))
 }
 
 /** 把插件自己的 `/` 菜单行搬进「添加」分类。 */
@@ -402,12 +472,14 @@ function decorateReferenceChips(dom: Document, iconUrl: (adapterId: string) => s
  * `user/message` 也会携带这段传输文本。这里仅处理 DSH 的 userRow/bubble，
  * 不触碰 assistant、代码块和普通页面文本，避免把模型内容中的 carrier 改写。
  */
-function decorateTimelineMessages(dom: Document, iconUrl: (adapterId: string) => string | undefined, options: DelegateUiDomOptions): void {
-  const rows = [...dom.querySelectorAll('[class*="userRow"]')]
+function decorateTimelineMessages(dom: Document, iconUrl: (adapterId: string) => string | undefined, options: DelegateUiDomOptions, changedRows?: ReadonlySet<Element>): void {
+  const rows = changedRows === undefined ? [...dom.querySelectorAll('[class*="userRow"]')] : [...changedRows]
   // 发送尚未落成 durable user/message 时，DSH 的队列预览只有
   // data-submission-echo + preview 类名；也要同步清理，避免用户在短暂回显阶段看到 carrier。
-  for (const row of dom.querySelectorAll('[data-submission-echo]')) {
-    if (!rows.includes(row)) rows.push(row)
+  if (changedRows === undefined) {
+    for (const row of dom.querySelectorAll('[data-submission-echo]')) {
+      if (!rows.includes(row)) rows.push(row)
+    }
   }
   for (const row of rows) {
     const bubble = row.querySelector('[class*="bubble"]') ?? row.querySelector('[class*="preview"]')

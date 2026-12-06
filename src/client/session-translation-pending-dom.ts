@@ -14,7 +14,10 @@ export function watchPendingTranslationTargets(
   if (root === null || Observer === undefined) return () => undefined
   const targets = new Map<HTMLElement, PendingTranslationTarget>()
   let nextKey = 0
+  let disposed = false
+  let scanQueued = false
   const scan = (): void => {
+    if (disposed) return
     observer.disconnect()
     let changed = false
     const rows = new Set(root.querySelectorAll<HTMLElement>('[data-submission-echo]'))
@@ -47,13 +50,39 @@ export function watchPendingTranslationTargets(
       changed = true
     }
     if (changed) onChange([...targets.values()])
-    observer.observe(root, { childList: true, subtree: true, characterData: true })
+    if (!disposed) observer.observe(root, { childList: true, subtree: true, characterData: true })
   }
-  const observer = new Observer(scan)
+  const observer = new Observer((records) => {
+    if (disposed || scanQueued) return
+    if (records.length > 0 && !records.some((record) =>
+      touchesPendingTranslationRow(record.target, true)
+      || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => touchesPendingTranslationRow(node, false)))
+      && ![...targets].some(([row, target]) => !root.contains(row) || !root.contains(target.container))) return
+    scanQueued = true
+    queueMicrotask(() => {
+      scanQueued = false
+      if (!disposed) scan()
+    })
+  })
   scan()
   return () => {
+    if (disposed) return
+    disposed = true
     observer.disconnect()
     for (const target of targets.values()) target.container.remove()
     targets.clear()
   }
+}
+
+function touchesPendingTranslationRow(node: Node, ancestors: boolean): boolean {
+  const selector = '[data-submission-echo]'
+  let element = node as Element | null
+  while (element !== null) {
+    if (typeof element.matches === 'function' && element.matches(selector)) return true
+    if (typeof element.closest === 'function' && element.closest(selector) !== null) return true
+    if (!ancestors) return typeof element.querySelector === 'function' && element.querySelector(selector) !== null
+    if (typeof element.closest === 'function') return false
+    element = element.parentElement ?? (element.parentNode as Element | null) ?? null
+  }
+  return false
 }

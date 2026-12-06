@@ -48,8 +48,12 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
     const target = event.target
     if (target instanceof Element) sanitizeCredentialSearchInput(target, options.popupPlaceholder())
   }
-  const observer = new Observer(() => {
+  const observer = new Observer((records) => {
     if (queued || disposed) return
+    if (records.length > 0 && !records.some((record) =>
+      (record.type === 'attributes' && record.attributeName === 'aria-selected')
+      || credentialMutationTouches(record.target, true)
+      || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => credentialMutationTouches(node, false)))) return
     queued = true
     queueMicrotask(() => {
       queued = false
@@ -72,6 +76,21 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
     }
     removeCredentialNodes(dom)
   }
+}
+
+function credentialMutationTouches(node: Node, ancestors: boolean): boolean {
+  const selectors = ['input', MENU_LISTBOX_SELECTOR, MENU_OPTION_SELECTOR]
+  let element = node as Element | null
+  while (element !== null) {
+    for (const selector of selectors) {
+      if (typeof element.matches === 'function' && element.matches(selector)) return true
+      if (ancestors && typeof element.closest === 'function' && element.closest(selector) !== null) return true
+      if (!ancestors && typeof element.querySelector === 'function' && element.querySelector(selector) !== null) return true
+    }
+    if (!ancestors || typeof element.closest === 'function') return false
+    element = element.parentElement ?? (element.parentNode as Element | null) ?? null
+  }
+  return false
 }
 
 function scan(dom: Document, label: string, popupPlaceholder: string): void {
@@ -110,7 +129,8 @@ function scan(dom: Document, label: string, popupPlaceholder: string): void {
   const anchor = listbox.querySelector(DELEGATE_PROXY_SELECTOR)
   const addLast = lastAddOption(section)
   const insertionAnchor = anchor ?? addLast ?? section
-  if (proxy.parentNode !== insertionAnchor.parentNode || proxy.previousElementSibling !== insertionAnchor) {
+  if (proxy !== insertionAnchor
+    && (proxy.parentNode !== insertionAnchor.parentNode || proxy.previousElementSibling !== insertionAnchor)) {
     insertionAnchor.parentNode?.insertBefore(proxy, insertionAnchor.nextSibling)
   }
   row.setAttribute(CREDENTIAL_MENU_ROW_ATTRIBUTE, '')
@@ -152,7 +172,7 @@ function lastAddOption(section: Element): Element | undefined {
   let last: Element | undefined
   let sibling = section.nextElementSibling
   while (sibling !== null && sibling.matches(MENU_OPTION_SELECTOR)) {
-    last = sibling
+    if (!sibling.hasAttribute(CREDENTIAL_MENU_PROXY_ATTRIBUTE)) last = sibling
     sibling = sibling.nextElementSibling
   }
   return last

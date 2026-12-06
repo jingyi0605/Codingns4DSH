@@ -105,7 +105,6 @@ function QuickPhraseSlot(props: QuickPhraseSlotProps): ReactElement | null {
     if (addButton === null) return
     // 顺序、尺寸和间距都取自添加附件按钮所在的工具栏行，三者共用一个 flex 布局。
     const order = applyQuickPhraseOrder({ trigger: root, addButton })
-    const positioningParent = findPositioningParent(root)
     const update = (): void => {
       const addRect = addButton.getBoundingClientRect()
       const nextSize = addRect.width > 0 && addRect.height > 0
@@ -117,9 +116,6 @@ function QuickPhraseSlot(props: QuickPhraseSlotProps): ReactElement | null {
       setIconSize((current) => (current === nextIconSize ? current : nextIconSize))
       const nextMargin = readQuickPhraseMargin(order.container)
       setTriggerMargin((current) => (current === nextMargin ? current : nextMargin))
-      const parentRect = positioningParent?.getBoundingClientRect()
-      const nextBounds = { left: parentRect?.left ?? 0, width: parentRect?.width ?? window.innerWidth }
-      setMessageAreaBounds((current) => (current !== null && current.left === nextBounds.left && current.width === nextBounds.width ? current : nextBounds))
     }
     update()
     const observer = typeof globalThis.ResizeObserver === 'function'
@@ -129,14 +125,45 @@ function QuickPhraseSlot(props: QuickPhraseSlotProps): ReactElement | null {
     // 工具栏宽度变化会切换宿主的容器查询 gap，间距要跟着重算。
     if (order.container !== null) observer?.observe(order.container)
     window.addEventListener('resize', update)
-    document.addEventListener('scroll', update, true)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', update)
-      document.removeEventListener('scroll', update, true)
       order.dispose()
     }
   }, [draft.length === 0])
+
+  useLayoutEffect(() => {
+    const root = quickPhraseRootRef.current
+    if ((!open && !addOpen) || root === null || typeof document === 'undefined') return
+    const positioningParent = findPositioningParent(root)
+    let frame: number | undefined
+    const update = (): void => {
+      frame = undefined
+      const parentRect = positioningParent?.getBoundingClientRect()
+      const nextBounds = { left: parentRect?.left ?? 0, width: parentRect?.width ?? window.innerWidth }
+      setMessageAreaBounds((current) => (current !== null && current.left === nextBounds.left && current.width === nextBounds.width ? current : nextBounds))
+    }
+    const scheduleUpdate = (): void => {
+      if (frame === undefined) frame = window.requestAnimationFrame(update)
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target === document || (target instanceof Element && target.contains(root))) scheduleUpdate()
+    }
+    update()
+    const observer = typeof globalThis.ResizeObserver === 'function'
+      ? new globalThis.ResizeObserver(scheduleUpdate)
+      : undefined
+    if (positioningParent !== null) observer?.observe(positioningParent)
+    window.addEventListener('resize', scheduleUpdate)
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', scheduleUpdate)
+      document.removeEventListener('scroll', onScroll, true)
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
+    }
+  }, [open, addOpen, draft.length === 0])
 
   const persistPhrases = (next: readonly QuickPhrase[]): void => {
     setPhrases(next)

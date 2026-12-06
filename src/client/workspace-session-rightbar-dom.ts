@@ -2,6 +2,7 @@
 export const WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY = 'codingns4dsh.workspace.rightbar-ratio.v1'
 
 const RIGHTBAR_HANDLE_SELECTOR = '[data-side="rightbar"], .workbench-side-resizer[data-side="right"]'
+const RIGHTBAR_LAYOUT_SELECTOR = `${RIGHTBAR_HANDLE_SELECTOR}, .workbench-shell, .workbench-auxiliary, [data-sidebar-right-open]`
 const MIN_RIGHTBAR_SHARE = 0.12
 const MAX_RIGHTBAR_SHARE = 0.8
 
@@ -42,6 +43,7 @@ export function startWorkspaceSessionRightbarDom(
   let disposed = false
   let scanQueued = false
   let desiredShare = readStoredShare(storage)
+  let lastWrittenShare = desiredShare
   let userInteracting = false
   let userCommitPending = false
   let applying = false
@@ -59,7 +61,7 @@ export function startWorkspaceSessionRightbarDom(
       userCommitPending = false
       desiredShare = share
       lastRestore = undefined
-      writeStoredShare(storage, share)
+      persistShare(share)
       return
     }
     // DSH may clamp the requested width. Restore once per handle/container size;
@@ -70,7 +72,13 @@ export function startWorkspaceSessionRightbarDom(
     }
     if (userInteracting) return
     desiredShare = share
+    persistShare(share)
+  }
+
+  const persistShare = (share: number): void => {
+    if (lastWrittenShare !== undefined && sharesMatch(share, lastWrittenShare)) return
     writeStoredShare(storage, share)
+    lastWrittenShare = share
   }
 
   const scheduleScan = (): void => {
@@ -84,9 +92,11 @@ export function startWorkspaceSessionRightbarDom(
 
   const observer = dom === undefined || Observer === undefined
     ? undefined
-    : new Observer(scheduleScan)
+    : new Observer((records = []) => {
+      if (records.length === 0 || records.some(isRightbarMutationRelevant)) scheduleScan()
+    })
   if (observer !== undefined && dom !== undefined) {
-    observer.observe(dom.documentElement ?? dom, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
+    observer.observe(dom.documentElement ?? dom, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'data-sidebar-right-open'], attributeOldValue: true })
   }
 
   const onPointerStart = (): void => {
@@ -150,6 +160,24 @@ export function startWorkspaceSessionRightbarDom(
       applying = false
     }
   }
+}
+
+/** 只检查布局节点和变动的子树；消息正文与左侧树内的样式变化不读取布局。 */
+function isRightbarMutationRelevant(record: MutationRecord): boolean {
+  const target = record.target as Element
+  if (record.attributeName === 'data-sidebar-right-open' || target.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
+  if (record.type === 'childList') {
+    return [...record.addedNodes, ...record.removedNodes].some((node) => {
+      const element = node as Element
+      return element.matches?.(RIGHTBAR_LAYOUT_SELECTOR) === true
+        || element.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
+    })
+  }
+  // class 被移除后，仍需识别原先参与布局的节点。
+  if (record.attributeName === 'class' && /(?:^|\s)workbench-(?:shell|auxiliary|side-resizer)(?:\s|$)/u.test(record.oldValue ?? '')) return true
+  if (target.closest?.('[data-conversation-session], [role="tree"]') != null) return false
+  // body 或工作台外层的 class/style 也可能改变容器宽度。
+  return target.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
 }
 
 function dispatchNativeResize(handle: HTMLElement, targetWindow: Window, targetClientX: number): boolean {

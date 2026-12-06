@@ -228,6 +228,75 @@ test('断线 DOM 行被复用后移除按钮指向新的工作区', async () => 
   controller.dispose()
 })
 
+test('空聚合直接返回，有远端标签时过滤流式更新并保留行复用和移除清理', async () => {
+  let callback: (records: unknown[]) => void = () => undefined
+  const row = workspaceRow(createVirtualWorkspaceId('peer-1', 'workspace-1'))
+  const document = new FakeDocument([row])
+  let scans = 0
+  const query = document.querySelectorAll.bind(document)
+  document.querySelectorAll = (selector) => { scans++; return query(selector) }
+  const controller = startPeerHostWorkspaceTag({ document: document as never, MutationObserver: class {
+    constructor(cb: typeof callback) { callback = cb }
+    observe() {}
+    disconnect() {}
+  } as never })
+  callback([])
+  await settle()
+  assert.equal(scans, 0, 'no aggregate or injected tags needs no scan')
+  const host = { hostId: 'local', targetHostId: 'peer-1', hostLabel: 'Mac', availability: 'ready', errorCode: null,
+    workspaces: [workspace('workspace-1', 'One'), workspace('workspace-2', 'Two')] }
+  controller.setAggregate([host])
+  await settle()
+  assert.equal(row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)?.textContent, 'Mac')
+  scans = 0
+  const assistant = new FakeElement('div')
+  const stream = [{ type: 'childList', target: assistant, addedNodes: [new FakeElement('span')], removedNodes: [] }]
+  callback(stream)
+  callback([{ type: 'childList', target: document.body, addedNodes: [assistant], removedNodes: [] }])
+  await settle()
+  assert.equal(scans, 0)
+  row.setAttribute('data-row-key', `workspace:${createVirtualWorkspaceId('peer-1', 'workspace-2')}`)
+  callback([{ type: 'attributes', attributeName: 'data-row-key', target: row }])
+  callback([{ type: 'attributes', attributeName: 'aria-expanded', target: row }])
+  await settle()
+  assert.equal(scans, 2, 'one coalesced scan queries rows and stale tags')
+  assert.equal(row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)?.dataset.codingnsPeerHostWorkspace,
+    createVirtualWorkspaceId('peer-1', 'workspace-2'))
+  scans = 0
+  const title = row.children[0]!.children[0]!
+  callback([{ type: 'childList', target: title, addedNodes: [], removedNodes: [] }])
+  await settle()
+  assert.equal(scans, 2, 'descendants of workspace rows remain relevant without closest/matches')
+  controller.setAggregate([{ ...host, availability: 'unreachable' }])
+  await settle()
+  assert.equal(row.getAttribute(PEER_HOST_DISCONNECTED_ATTRIBUTE), '')
+  Object.defineProperty(row, 'isConnected', { value: false, configurable: true })
+  row.remove()
+  scans = 0
+  callback([{ type: 'childList', target: document.body, addedNodes: [], removedNodes: [row] }])
+  await settle()
+  assert.equal(scans, 2)
+  assert.equal(row.getAttribute(PEER_HOST_DISCONNECTED_ATTRIBUTE), null)
+
+  Object.defineProperty(row, 'isConnected', { value: true, configurable: true })
+  const wrapper = new FakeElement('div')
+  wrapper.append(row)
+  document.body.append(wrapper)
+  callback([{ type: 'childList', target: document.body, addedNodes: [wrapper], removedNodes: [] }])
+  await settle()
+  assert.equal(row.getAttribute(PEER_HOST_DISCONNECTED_ATTRIBUTE), '')
+  controller.setAggregate([])
+  await settle()
+  assert.equal(row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`), null)
+  assert.equal(row.getAttribute(PEER_HOST_DISCONNECTED_ATTRIBUTE), null)
+  scans = 0
+  callback([])
+  callback(stream)
+  await settle()
+  assert.equal(scans, 0, 'cleared tags restore the empty fast path')
+  controller.dispose()
+})
+
 /** 注入器按微任务批量扫描；测试必须等它跑完再断言。 */
 function settle(): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, 0) })
@@ -304,6 +373,7 @@ class FakeElement extends EventTarget {
     if (selector === '[role="treeitem"][aria-expanded]') {
       return nodes.filter((node) => node.getAttribute('role') === 'treeitem' && node.getAttribute('aria-expanded') !== null)
     }
+    if (selector === '[role="treeitem"]') return nodes.filter((node) => node.getAttribute('role') === 'treeitem')
     if (selector === `[${PEER_HOST_DISMISS_ATTRIBUTE}]`) return nodes.filter((node) => node.getAttribute(PEER_HOST_DISMISS_ATTRIBUTE) !== null)
     return []
   }

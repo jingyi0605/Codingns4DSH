@@ -68,6 +68,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   let scanQueued = false
   /** 虚拟工作区 ID -> 标签样式；聚合变化时整体替换。 */
   let tags = new Map<string, HostTagStyle>()
+  let hasInjectedTags = false
   const t = resolveCodingNsTranslator(options.locale)
   // 记录原样式供重连、DOM 行复用和模块停用时恢复，不覆盖宿主已有的视觉状态。
   const disconnectedRows = new Map<HTMLElement, { opacity: string; filter: string; workspaceId: string }>()
@@ -80,7 +81,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   }
 
   const scan = (): void => {
-    if (disposed) return
+    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags)) return
     for (const [row, previous] of disconnectedRows) {
       const workspaceId = resolveWorkspaceIdFromRow(row)
       if (workspaceId !== previous.workspaceId || tags.get(workspaceId)?.disconnected !== true || row.isConnected === false) restoreRow(row)
@@ -121,9 +122,11 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       row.append(button)
     }
     // 聚合里已经没有的工作区标签可能在折叠/重建过程中残留，统一清理一次。
+    hasInjectedTags = false
     for (const node of dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)) {
       const workspaceId = node.dataset.codingnsPeerHostWorkspace
       if (workspaceId === undefined || !tags.has(workspaceId)) node.remove()
+      else hasInjectedTags = true
     }
   }
 
@@ -136,7 +139,14 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
     })
   }
 
-  const observer = Observer === undefined ? undefined : new Observer(scheduleScan)
+  const observer = Observer === undefined ? undefined : new Observer((records) => {
+    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags)) return
+    if (records.length === 0 || records.some((record) =>
+      (record.type === 'attributes' && (record.attributeName === 'aria-expanded' || record.attributeName === 'data-row-key'))
+      || touchesWorkspaceRow(record.target, true)
+      || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => touchesWorkspaceRow(node, false)))
+      || [...disconnectedRows.keys()].some((row) => row.isConnected === false)) scheduleScan()
+  })
   if (observer !== undefined && dom.documentElement !== null) {
     observer.observe(dom.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-row-key'] })
   }
@@ -166,6 +176,18 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`).forEach((node) => node.remove())
     },
   }
+}
+
+function touchesWorkspaceRow(node: Node, ancestors: boolean): boolean {
+  let element = node as Element | null
+  while (element !== null) {
+    if (typeof element.getAttribute === 'function' && element.getAttribute('role') === 'treeitem') return true
+    if (ancestors && typeof element.closest === 'function' && element.closest('[role="treeitem"]') !== null) return true
+    if (!ancestors) return typeof element.querySelector === 'function' && element.querySelector('[role="treeitem"]') !== null
+    if (typeof element.closest === 'function') return false
+    element = element.parentElement ?? (element.parentNode as Element | null) ?? null
+  }
+  return false
 }
 
 /**

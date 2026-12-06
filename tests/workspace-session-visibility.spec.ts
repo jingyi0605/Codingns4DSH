@@ -363,6 +363,101 @@ test('设置菜单不继承上一次工作区菜单上下文', async () => {
   assert.match(source, /if \(!allowUnidentified\) return \[\]/u)
 })
 
+test('对话流无关变动不触发隐藏工作区扫描，重复扫描也不翻转已隐藏工作区的 display', async () => {
+  const root = new FakeElement('div')
+  const tree = new FakeElement('div')
+  tree.setAttribute('role', 'tree')
+  const filterTrigger = new FakeElement('button')
+  filterTrigger.setAttribute('aria-label', '视图选项')
+  const workspaceA = workspaceRow('workspace-a', '项目 A')
+  const workspaceB = workspaceRow('workspace-b', '项目 B')
+  tree.append(workspaceA.container, workspaceB.container)
+
+  const conversation = new FakeElement('div')
+  conversation.setAttribute('data-conversation-session', 'session-live')
+  let conversationTextReads = 0
+  Object.defineProperty(conversation, 'textContent', {
+    get() {
+      conversationTextReads += 1
+      return 'long streaming response '.repeat(50)
+    },
+    set() {},
+  })
+  // 在对话区里放超过 3 个按钮（例如消息操作栏），验证不会落入旧版 fallback 读对话区 textContent。
+  for (let i = 0; i < 4; i += 1) conversation.appendChild(new FakeElement('button'))
+
+  root.append(filterTrigger, tree, conversation)
+  const dom = new FakeDocument(root)
+  let observerCallback
+  class SpyObserver {
+    constructor(callback) { observerCallback = callback }
+    observe() {}
+    disconnect() {}
+  }
+
+  let hiddenDisplayWrites = 0
+  let currentDisplay = ''
+  Object.defineProperty(workspaceA.container.style, 'display', {
+    get() { return currentDisplay },
+    set(value) {
+      hiddenDisplayWrites += 1
+      currentDisplay = value
+    },
+  })
+
+  const controller = startWorkspaceSessionVisibilityDom({
+    document: dom,
+    MutationObserver: SpyObserver,
+    hiddenWorkspaceIds: ['workspace-a'],
+    readNativeWorkspaceSnapshot: () => ({
+      items: [
+        { workspaceId: 'workspace-a', title: '项目 A', path: '/repo/a', sessionIds: [] },
+        { workspaceId: 'workspace-b', title: '项目 B', path: '/repo/b', sessionIds: [] },
+      ],
+      archivedSessionIds: [],
+    }),
+  })
+  await nextTurn()
+  assert.equal(workspaceA.container.style.display, 'none')
+  assert.equal(conversationTextReads, 0, '未打开菜单时不应扫描读取对话区 textContent')
+  const baselineDisplayWrites = hiddenDisplayWrites
+
+  // 对话区流式追加节点：必须被忽略。
+  const streamingChunk = new FakeElement('div')
+  conversation.appendChild(streamingChunk)
+  observerCallback([{
+    type: 'childList',
+    target: conversation,
+    addedNodes: [streamingChunk],
+    removedNodes: [],
+  }])
+  await nextTurn()
+  assert.equal(conversationTextReads, 0)
+  assert.equal(hiddenDisplayWrites, baselineDisplayWrites)
+
+  // 即使侧栏树发生有效变化触发重扫，已隐藏的工作区也不应被临时恢复再重新隐藏。
+  const sessionRow = new FakeElement('div')
+  sessionRow.setAttribute('role', 'treeitem')
+  workspaceB.container.appendChild(sessionRow)
+  observerCallback([{
+    type: 'childList',
+    target: workspaceB.container,
+    addedNodes: [sessionRow],
+    removedNodes: [],
+  }])
+  await nextTurn()
+  assert.equal(workspaceA.container.style.display, 'none')
+  assert.equal(hiddenDisplayWrites, baselineDisplayWrites, '已隐藏工作区在重扫时不应发生显隐翻转')
+  assert.equal(conversationTextReads, 0)
+
+  // 取消隐藏时正确恢复显示。
+  controller.setHiddenWorkspaceIds([])
+  await nextTurn()
+  assert.equal(workspaceA.container.style.display, '')
+  assert.equal(workspaceA.container.hidden, false)
+  controller.dispose()
+})
+
 function workspaceRow(id, title) {
   const container = new FakeElement('section')
   const header = new FakeElement('div')

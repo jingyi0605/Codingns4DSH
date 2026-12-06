@@ -202,8 +202,10 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
       .find((element) => element.closest('[hidden]') === null && element.getBoundingClientRect().width > 0)
     let observedSidebar: HTMLElement | undefined
     let resizeObserver: ResizeObserver | undefined
+    let placementFrame: number | undefined
 
     const updatePlacement = (): void => {
+      placementFrame = undefined
       const sidebar = getOpenSidebar()
       if (sidebar !== observedSidebar) {
         if (observedSidebar !== undefined) resizeObserver?.unobserve(observedSidebar)
@@ -219,19 +221,61 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
       setMagpiePlacement((current) => current.left === next.left && current.width === next.width ? current : next)
     }
 
-    resizeObserver = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(updatePlacement) : undefined
+    const schedulePlacement = (): void => {
+      if (placementFrame !== undefined) return
+      if (typeof window.requestAnimationFrame === 'function') {
+        placementFrame = window.requestAnimationFrame(updatePlacement)
+      } else {
+        updatePlacement()
+      }
+    }
+
+    const onScroll = (event: Event): void => {
+      const eventTarget = event.target
+      if (eventTarget === document
+        || (typeof Element !== 'undefined' && eventTarget instanceof Element
+          && (eventTarget.contains(root) || eventTarget.contains(popover)))) {
+        schedulePlacement()
+      }
+    }
+
+    const isRightSidebarMutation = (records: readonly MutationRecord[]): boolean => {
+      if (records.length === 0) return true
+      return records.some((record) => {
+        if (record.type === 'attributes') return true
+        const target = record.target
+        if (typeof Element !== 'undefined' && target instanceof Element) {
+          if (target.closest('[data-sidebar-right-session]') !== null) return true
+          if (target.closest('[data-conversation-session], [role="tree"]') !== null) return false
+        }
+        for (const node of [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)]) {
+          if (typeof Element !== 'undefined' && node instanceof Element
+            && (node.matches('[data-sidebar-right-session]') || node.querySelector('[data-sidebar-right-session]') !== null)) {
+            return true
+          }
+        }
+        return false
+      })
+    }
+
+    resizeObserver = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(schedulePlacement) : undefined
     resizeObserver?.observe(root)
     resizeObserver?.observe(popover)
     updatePlacement()
-    const mutationObserver = typeof globalThis.MutationObserver === 'function' ? new globalThis.MutationObserver(updatePlacement) : undefined
+    const mutationObserver = typeof globalThis.MutationObserver === 'function'
+      ? new globalThis.MutationObserver((records) => { if (isRightSidebarMutation(records)) schedulePlacement() })
+      : undefined
     mutationObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-sidebar-right-open', 'hidden'], childList: true, subtree: true })
-    window.addEventListener('resize', updatePlacement)
-    document.addEventListener('scroll', updatePlacement, true)
+    window.addEventListener('resize', schedulePlacement)
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
     return () => {
+      if (placementFrame !== undefined && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(placementFrame)
+      }
       resizeObserver?.disconnect()
       mutationObserver?.disconnect()
-      window.removeEventListener('resize', updatePlacement)
-      document.removeEventListener('scroll', updatePlacement, true)
+      window.removeEventListener('resize', schedulePlacement)
+      document.removeEventListener('scroll', onScroll, true)
     }
   }, [open, hasMagpieSnapshot])
 

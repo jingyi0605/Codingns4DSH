@@ -10,6 +10,9 @@ export const WORKSPACE_SESSION_ARCHIVE_MODAL_ATTRIBUTE = 'data-codingns-session-
 /** 模态框内每个会话行上的 Agent 彩色标签标记。 */
 export const WORKSPACE_SESSION_ARCHIVE_AGENT_ATTRIBUTE = 'data-codingns-session-archive-agent'
 export const WORKSPACE_SESSION_ARCHIVE_PENDING_DELETE_ATTRIBUTE = 'data-codingns-session-archive-pending-delete'
+const WORKSPACE_SESSION_ARCHIVE_WORKSPACE_ATTRIBUTE = 'data-codingns-archive-workspace'
+const WORKSPACE_SESSION_ARCHIVE_COUNT_ATTRIBUTE = 'data-codingns-archive-count'
+const WORKSPACE_SESSION_ARCHIVE_EXPANDED_ATTRIBUTE = 'data-codingns-archive-expanded'
 
 const MORE_SESSION_PATTERN = /(?:展开|显示|expand|show).*(?:其余|更多|remaining|more).*(?:会话|sessions?)/iu
 
@@ -121,22 +124,45 @@ export function startWorkspaceSessionArchiveDom(
 
   const scan = (): void => {
     if (disposed || dom === undefined) return
-    // 扫描会移除并重建入口；暂时断开观察器，避免自身 DOM 变更触发无限重扫。
-    observer?.disconnect()
+    let observerPaused = false
+    const mutateDom = (action: () => void): void => {
+      if (!observerPaused) {
+        observer?.disconnect()
+        observerPaused = true
+      }
+      action()
+    }
     try {
-      removeArchiveEntries(dom)
+      const existingNodes = [...dom.querySelectorAll<HTMLElement>(`[${WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE}]`)]
+      if (snapshot.byWorkspace.size === 0) {
+        if (existingNodes.length > 0) mutateDom(() => { for (const node of existingNodes) node.remove() })
+        return
+      }
+      const reusableByWorkspace = new Map<string, HTMLElement>()
+      const staleEntries = new Set<HTMLElement>(existingNodes)
+      for (const node of existingNodes) {
+        const id = node.getAttribute(WORKSPACE_SESSION_ARCHIVE_WORKSPACE_ATTRIBUTE)
+        if (id !== null && id !== '' && !reusableByWorkspace.has(id)) reusableByWorkspace.set(id, node)
+      }
+      const workspaceIdCache = new Map<Element, string | undefined>()
+      const resolveCachedWorkspaceId = (element: Element): string | undefined => {
+        if (workspaceIdCache.has(element)) return workspaceIdCache.get(element)
+        const id = resolveWorkspaceId(element)
+        workspaceIdCache.set(element, id)
+        return id
+      }
       const onlyWorkspaceId = snapshot.workspaceIds.length === 1
         ? snapshot.workspaceIds[0]
         : undefined
+      const headers = findWorkspaceHeaders(dom)
       const buttons = findMoreSessionButtons(dom)
       const useWorkspaceOrder = buttons.length === snapshot.workspaceIds.length
-      const insertedWorkspaceIds = new Set<string>()
-      const expandedByWorkspace = new Map(
-        findWorkspaceHeaders(dom).flatMap((header) => {
-          const workspaceId = resolveWorkspaceId(header)
-          return workspaceId === undefined ? [] : [[workspaceId, header.getAttribute('aria-expanded') !== 'false'] as const]
-        }),
-      )
+      const syncedWorkspaceIds = new Set<string>()
+      const expandedByWorkspace = new Map<string, boolean>()
+      for (const header of headers) {
+        const workspaceId = resolveCachedWorkspaceId(header)
+        if (workspaceId !== undefined) expandedByWorkspace.set(workspaceId, header.getAttribute('aria-expanded') !== 'false')
+      }
       const openModalFor = (workspaceId: string): (() => void) => () => {
         void refreshData().then(() => openArchiveModal(snapshot.byWorkspace.get(workspaceId) ?? [], {
           dom,
@@ -150,42 +176,67 @@ export function startWorkspaceSessionArchiveDom(
         }))
       }
       for (const [index, button] of buttons.entries()) {
-        const workspaceId = resolveWorkspaceId(button)
+        const workspaceId = resolveCachedWorkspaceId(button)
           ?? onlyWorkspaceId
           ?? (useWorkspaceOrder ? snapshot.workspaceIds[index] : undefined)
-        if (workspaceId === undefined) continue
+        if (workspaceId === undefined || syncedWorkspaceIds.has(workspaceId)) continue
         const items = snapshot.byWorkspace.get(workspaceId) ?? []
-        if (insertArchiveEntry(
-          button,
-          items,
-          dom,
-          remote,
+        if (items.length === 0) continue
+        const container = findWorkspaceContainer(button, workspaceId, resolveCachedWorkspaceId)
+        if (container === null) continue
+        const anchor = directChildFor(container, button)
+        if (anchor === null) continue
+        reconcileArchiveEntry({
+          existing: reusableByWorkspace.get(workspaceId),
+          staleEntries,
+          container,
+          beforeNode: anchor,
           workspaceId,
-          expandedByWorkspace.get(workspaceId) ?? true,
-          openModalFor(workspaceId),
+          items,
+          expanded: expandedByWorkspace.get(workspaceId) ?? true,
+          onOpen: openModalFor(workspaceId),
+          dom,
           t,
-        )) insertedWorkspaceIds.add(workspaceId)
+          mutateDom,
+        })
+        syncedWorkspaceIds.add(workspaceId)
       }
 
       // 某些窗口高度下 DSH 不渲染“展开其余会话”按钮。归档入口仍必须
       // 按工作区显示，此时放到该工作区会话列表的最底部。
-      for (const header of findWorkspaceHeaders(dom)) {
-        const workspaceId = resolveWorkspaceId(header)
-        if (workspaceId === undefined || insertedWorkspaceIds.has(workspaceId)) continue
+      for (const header of headers) {
+        const workspaceId = resolveCachedWorkspaceId(header)
+        if (workspaceId === undefined || syncedWorkspaceIds.has(workspaceId)) continue
         const items = snapshot.byWorkspace.get(workspaceId) ?? []
-        if (insertArchiveEntryAfterHeader(
-          header,
-          items,
-          dom,
-          remote,
+        if (items.length === 0) continue
+        const container = findWorkspaceContainer(header, workspaceId, resolveCachedWorkspaceId)
+        if (container === null) continue
+        const moreButton = [...container.querySelectorAll<HTMLElement>('button')].find(isMoreSessionButton)
+        const anchor = moreButton === undefined ? null : directChildFor(container, moreButton)
+        if (moreButton !== undefined && anchor === null) continue
+        reconcileArchiveEntry({
+          existing: reusableByWorkspace.get(workspaceId),
+          staleEntries,
+          container,
+          beforeNode: anchor,
           workspaceId,
-          header.getAttribute('aria-expanded') !== 'false',
-          openModalFor(workspaceId),
+          items,
+          expanded: header.getAttribute('aria-expanded') !== 'false',
+          onOpen: openModalFor(workspaceId),
+          dom,
           t,
-        )) insertedWorkspaceIds.add(workspaceId)
+          mutateDom,
+        })
+        syncedWorkspaceIds.add(workspaceId)
+      }
+
+      if (staleEntries.size > 0) {
+        mutateDom(() => {
+          for (const node of staleEntries) node.remove()
+        })
       }
     } finally {
-      if (!disposed && observer !== undefined && dom.documentElement !== null) {
+      if (observerPaused && !disposed && observer !== undefined && dom.documentElement !== null) {
         observer.observe(dom.documentElement, {
           childList: true,
           subtree: true,
@@ -196,8 +247,9 @@ export function startWorkspaceSessionArchiveDom(
     }
   }
 
-  const scheduleScan = (): void => {
+  const scheduleScan = (mutations: readonly MutationRecord[] = []): void => {
     if (disposed || scanQueued) return
+    if (mutations.length > 0 && !hasRelevantArchiveMutation(mutations)) return
     scanQueued = true
     queueMicrotask(() => {
       scanQueued = false
@@ -207,7 +259,7 @@ export function startWorkspaceSessionArchiveDom(
 
   const observer = dom === undefined || Observer === undefined
     ? undefined
-    : new Observer(scheduleScan)
+    : new Observer((mutations) => { scheduleScan(mutations) })
   if (observer !== undefined && dom !== undefined) {
     observer.observe(dom.documentElement, {
       childList: true,
@@ -394,6 +446,11 @@ export function findWorkspaceHeaders(dom: Pick<Document, 'querySelectorAll'>): H
 export function resolveWorkspaceId(element: Element): string | undefined {
   let current: Element | null = element
   for (let depth = 0; depth < 8 && current !== null; depth += 1) {
+    const rowKey = current.getAttribute('data-row-key')
+    if (rowKey !== null && rowKey.startsWith('workspace:')) {
+      const value = rowKey.slice('workspace:'.length).trim()
+      if (value !== '') return value
+    }
     for (const key of ['data-workspace-id', 'data-workspaceid', 'data-workspace']) {
       const value = current.getAttribute(key)
       if (value?.trim()) return value.trim()
@@ -433,62 +490,135 @@ function findWorkspaceIdInProps(value: unknown): string | undefined {
   return undefined
 }
 
-function insertArchiveEntry(
-  moreButton: HTMLElement,
-  items: readonly ArchivedSessionItem[],
-  dom: Pick<Document, 'body' | 'createElement' | 'querySelector'>,
-  remote: CodingNsRemote,
-  workspaceId: string,
-  expanded: boolean,
-  onOpen: () => void,
-  t: CodingNsTranslator,
-): boolean {
-  if (items.length === 0) return false
-  const container = findWorkspaceContainer(moreButton, workspaceId)
-  if (container === null) return false
-  const entry = createArchiveEntry(items, dom, expanded, onOpen, t)
-  const anchor = directChildFor(container, moreButton)
-  if (anchor === null) return false
-  container.insertBefore(entry, anchor)
-  return true
+interface ReconcileArchiveEntryInput {
+  readonly existing: HTMLElement | undefined
+  readonly staleEntries: Set<HTMLElement>
+  readonly container: HTMLElement
+  readonly beforeNode: HTMLElement | null
+  readonly workspaceId: string
+  readonly items: readonly ArchivedSessionItem[]
+  readonly expanded: boolean
+  readonly onOpen: () => void
+  readonly dom: Pick<Document, 'body' | 'createElement' | 'querySelector'>
+  readonly t: CodingNsTranslator
+  readonly mutateDom: (action: () => void) => void
 }
 
-function insertArchiveEntryAfterHeader(
-  header: HTMLElement,
-  items: readonly ArchivedSessionItem[],
-  dom: Pick<Document, 'body' | 'createElement' | 'querySelector'>,
-  remote: CodingNsRemote,
-  workspaceId: string,
-  expanded: boolean,
-  onOpen: () => void,
-  t: CodingNsTranslator,
-): boolean {
-  if (items.length === 0) return false
-  const container = findWorkspaceContainer(header, workspaceId)
-  if (container === null) return false
-  const entry = createArchiveEntry(items, dom, expanded, onOpen, t)
-  const moreButton = [...container.querySelectorAll<HTMLElement>('button')].find(isMoreSessionButton)
-  if (moreButton !== undefined) {
-    const anchor = directChildFor(container, moreButton)
-    if (anchor !== null) container.insertBefore(entry, anchor)
-    else return false
-  } else container.appendChild(entry)
-  return true
+/**
+ * 就地复用已有归档入口，只在位置或内容实际变化时写入 DOM。
+ * 避免流式输出或侧栏微调期间反复删除并重建左侧工作区节点，引起滚动容器抖动。
+ */
+function reconcileArchiveEntry(input: ReconcileArchiveEntryInput): void {
+  const { existing, staleEntries, container, beforeNode, workspaceId, items, expanded, onOpen, dom, t, mutateDom } = input
+  const expectedCount = String(items.length)
+  const expectedExpanded = expanded ? 'true' : 'false'
+  const expectedText = t('archive.entryCount', { count: items.length })
+  if (existing !== undefined) {
+    staleEntries.delete(existing)
+    if (!isArchiveEntryPositioned(container, existing, beforeNode)) {
+      mutateDom(() => {
+        if (beforeNode !== null) container.insertBefore(existing, beforeNode)
+        else container.appendChild(existing)
+      })
+    }
+    if (existing.getAttribute(WORKSPACE_SESSION_ARCHIVE_COUNT_ATTRIBUTE) !== expectedCount
+      || existing.getAttribute(WORKSPACE_SESSION_ARCHIVE_EXPANDED_ATTRIBUTE) !== expectedExpanded
+      || existing.textContent !== expectedText) {
+      mutateDom(() => {
+        applyArchiveEntryState(existing, items.length, expanded, expectedText, t)
+      })
+    }
+    return
+  }
+  const entry = createArchiveEntry(workspaceId, items, dom, expanded, onOpen, t)
+  mutateDom(() => {
+    if (beforeNode !== null) container.insertBefore(entry, beforeNode)
+    else container.appendChild(entry)
+  })
 }
 
-export function findWorkspaceContainer(anchor: HTMLElement, workspaceId: string): HTMLElement | null {
+function isArchiveEntryPositioned(container: HTMLElement, entry: HTMLElement, beforeNode: HTMLElement | null): boolean {
+  if (entry.parentElement !== container) return false
+  const children = Array.from(container.children)
+  if (beforeNode !== null) {
+    const entryIndex = children.indexOf(entry)
+    const beforeIndex = children.indexOf(beforeNode)
+    return entryIndex >= 0 && beforeIndex === entryIndex + 1
+  }
+  return children.length > 0 && children[children.length - 1] === entry
+}
+
+function hasRelevantArchiveMutation(mutations: readonly MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    if (mutation.type === 'attributes') {
+      const target = mutation.target
+      if (isElementLike(target) && typeof target.getAttribute === 'function') {
+        if (target.getAttribute('role') === 'treeitem') return true
+        continue
+      }
+      return true
+    }
+    if (mutation.type !== 'childList') continue
+    const target = isElementLike(mutation.target) ? mutation.target : (mutation.target as { parentElement?: Element | null } | null)?.parentElement ?? null
+    if (target !== null && isInsideNonWorkspacePane(target)) continue
+    if (target !== null && isWorkspaceTreeContext(target)) return true
+    if (hasArchiveRelevantNodes(mutation.addedNodes) || hasArchiveRelevantNodes(mutation.removedNodes)) return true
+  }
+  return false
+}
+
+function isElementLike(node: unknown): node is Element {
+  return typeof node === 'object' && node !== null && (
+    (node as { nodeType?: unknown }).nodeType === 1
+    || typeof (node as { tagName?: unknown }).tagName === 'string'
+  )
+}
+
+function isInsideNonWorkspacePane(element: Element): boolean {
+  if (typeof element.closest !== 'function') return false
+  if (element.closest('[role="tree"]') !== null) return false
+  return element.closest('[data-conversation-session], [data-sidebar-right-panel]') !== null
+}
+
+function isWorkspaceTreeContext(element: Element): boolean {
+  if (typeof element.closest !== 'function') return true
+  return element.closest('[role="tree"], [role="treeitem"]') !== null
+}
+
+function hasArchiveRelevantNodes(nodes: NodeList | readonly Node[] | undefined): boolean {
+  if (nodes === undefined || nodes.length === 0) return false
+  for (const node of Array.from(nodes)) {
+    if (!isElementLike(node)) continue
+    if (typeof node.getAttribute === 'function') {
+      const role = node.getAttribute('role')
+      if (role === 'tree' || role === 'treeitem' || node.getAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE) !== null) return true
+    }
+    if (node.tagName === 'BUTTON' && isMoreSessionButton(node)) return true
+    if (typeof node.querySelector === 'function'
+      && node.querySelector(`[role="tree"], [role="treeitem"], [${WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE}]`) !== null) {
+      return true
+    }
+  }
+  return false
+}
+
+export function findWorkspaceContainer(
+  anchor: HTMLElement,
+  workspaceId: string,
+  resolveId: (element: Element) => string | undefined = resolveWorkspaceId,
+): HTMLElement | null {
   let current = anchor.parentElement
   let fallback: HTMLElement | null = null
   for (let depth = 0; depth < 8 && current !== null; depth += 1) {
     // 找不到明确的工作区边界时不能继续向上回退到整个侧栏；否则归档入口
     // 会被追加到所有工作区之后，变成截图中的独立底部条目。
-    if (containsForeignWorkspaceHeader(current, anchor, workspaceId)) {
+    if (containsForeignWorkspaceHeader(current, anchor, workspaceId, resolveId)) {
       current = current.parentElement
       continue
     }
     fallback = current
     const hasMoreButton = [...current.querySelectorAll<HTMLElement>('button')].some((button) => {
-      return isMoreSessionButton(button) && (resolveWorkspaceId(button) === workspaceId || button === anchor)
+      return isMoreSessionButton(button) && (resolveId(button) === workspaceId || button === anchor)
     })
     const hasSessionRow = [...current.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => {
       return row !== anchor && row.getAttribute('aria-expanded') === null
@@ -499,10 +629,15 @@ export function findWorkspaceContainer(anchor: HTMLElement, workspaceId: string)
   return fallback
 }
 
-function containsForeignWorkspaceHeader(container: HTMLElement, anchor: HTMLElement, workspaceId: string): boolean {
+function containsForeignWorkspaceHeader(
+  container: HTMLElement,
+  anchor: HTMLElement,
+  workspaceId: string,
+  resolveId: (element: Element) => string | undefined,
+): boolean {
   return [...container.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => {
     if (row === anchor || row.getAttribute('aria-expanded') === null) return false
-    const rowWorkspaceId = resolveWorkspaceId(row)
+    const rowWorkspaceId = resolveId(row)
     // 未能解析的另一个工作区也不能被当成当前工作区的容器处理。
     return rowWorkspaceId === undefined || rowWorkspaceId !== workspaceId
   })
@@ -516,7 +651,24 @@ function directChildFor(container: HTMLElement, descendant: HTMLElement): HTMLEl
   return current.parentElement === container ? current : null
 }
 
+function applyArchiveEntryState(
+  entry: HTMLElement,
+  count: number,
+  expanded: boolean,
+  label: string,
+  t: CodingNsTranslator,
+): void {
+  entry.setAttribute('aria-label', t('archive.title'))
+  entry.setAttribute(WORKSPACE_SESSION_ARCHIVE_COUNT_ATTRIBUTE, String(count))
+  entry.setAttribute(WORKSPACE_SESSION_ARCHIVE_EXPANDED_ATTRIBUTE, expanded ? 'true' : 'false')
+  entry.hidden = !expanded
+  entry.setAttribute('aria-hidden', expanded ? 'false' : 'true')
+  entry.textContent = label
+  entry.style.display = expanded ? 'block' : 'none'
+}
+
 function createArchiveEntry(
+  workspaceId: string,
   items: readonly ArchivedSessionItem[],
   dom: Pick<Document, 'body' | 'createElement' | 'querySelector'>,
   expanded: boolean,
@@ -526,12 +678,8 @@ function createArchiveEntry(
   const entry = dom.createElement('button')
   entry.type = 'button'
   entry.setAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE, '')
-  entry.setAttribute('aria-label', t('archive.title'))
-  entry.hidden = !expanded
-  entry.setAttribute('aria-hidden', expanded ? 'false' : 'true')
-  entry.textContent = t('archive.entryCount', { count: items.length })
+  entry.setAttribute(WORKSPACE_SESSION_ARCHIVE_WORKSPACE_ATTRIBUTE, workspaceId)
   Object.assign(entry.style, {
-    display: expanded ? 'block' : 'none',
     width: '100%',
     margin: '2px 0',
     padding: '7px 12px 7px 42px',
@@ -543,6 +691,7 @@ function createArchiveEntry(
     font: 'inherit',
     fontSize: '12px',
   })
+  applyArchiveEntryState(entry, items.length, expanded, t('archive.entryCount', { count: items.length }), t)
   entry.addEventListener('click', onOpen)
   return entry
 }
