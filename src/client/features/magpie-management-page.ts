@@ -936,7 +936,7 @@ function sumSessions(sessions: readonly MagpieUsageSession[]): {
   readonly cacheReadTokens: number | null; readonly cacheWriteTokens: number | null
   readonly reasoningTokens: number | null; readonly cost: number | null; readonly unpriced: number | null
 } {
-  const total = { calls: 0, errors: 0, retried: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cost: 0, unpriced: 0 }
+  const total = { calls: 0, errors: 0, retried: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: null as number | null, cacheWriteTokens: null as number | null, reasoningTokens: 0, cost: 0, unpriced: 0 }
   let any = false
   for (const session of sessions) {
     any = true
@@ -945,8 +945,8 @@ function sumSessions(sessions: readonly MagpieUsageSession[]): {
     total.retried += session.retried ?? 0
     total.inputTokens += session.inputTokens ?? 0
     total.outputTokens += session.outputTokens ?? 0
-    total.cacheReadTokens += session.cacheReadTokens ?? 0
-    total.cacheWriteTokens += session.cacheWriteTokens ?? 0
+    total.cacheReadTokens = sumNullable(total.cacheReadTokens, session.cacheReadTokens)
+    total.cacheWriteTokens = sumNullable(total.cacheWriteTokens, session.cacheWriteTokens)
     total.reasoningTokens += session.reasoningTokens ?? 0
     total.cost += session.cost ?? 0
     total.unpriced += session.unpriced ?? 0

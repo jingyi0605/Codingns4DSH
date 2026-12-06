@@ -22,6 +22,7 @@ import type {
   MagpieDashboardStreamChunk,
   MagpieDashboardStreamPart,
   MagpieDashboardQuota,
+  MagpieContextPoint,
   MagpieContextSession,
   MagpieQuotaHistory,
   MagpieUsageDashboard,
@@ -388,7 +389,44 @@ export class MagpieUsageService {
     const days = options.days === undefined ? 7 : Math.max(1, Math.min(30, Math.trunc(options.days)))
     const response = await this.readWebJson(`/api/context?days=${days}`, signal)
     if (!response.ok) return null
-    return parseMagpieContextResponse(response.value, options)
+    const knownCachePoints = new Set<MagpieContextPoint>()
+    const context = parseMagpieContextResponse(response.value, { ...options, onCacheKnown: point => knownCachePoints.add(point) })
+    if (context === null || !context.points.some(point => point.cacheTokens === 0)) return context
+    // Context and ledger IDs can belong to different sequences. Only hide zero
+    // cache values when an exact request or the session supplies unknown evidence.
+    const requests = await this.readWebJson(`/api/usage/requests?period=all&offset=0&limit=100&q=${encodeURIComponent(context.key)}`, signal)
+    const rows = requests.ok ? readMagpieRequestRows(requests.value) : null
+    const root = requests.ok ? asRecord(requests.value) : null
+    const data = asRecord(root?.data)
+    const total = safeCount(root?.total) ?? safeCount(data?.total)
+    const complete = rows !== null && rows.length < 100 && root?.hasMore !== true && data?.hasMore !== true
+      && (total === null || total <= rows.length)
+    const gatewayRows = (rows ?? []).filter(row => {
+      const record = asRecord(row)
+      return record !== null && isGatewayRequestRow(record)
+    })
+    const matching = gatewayRows.flatMap(row => {
+      const record = asRecord(row)
+      const request = parseMagpieRequestRows([row], context.key, context.agent)[0]
+      return record === null || request === undefined ? [] : [{
+        request, cacheUnknown: requestCacheUnknown(record), cacheReadTokens: safeCount(record.cache_read),
+      }]
+    })
+    const zeroCacheRows = matching.filter(row => row.cacheReadTokens === 0)
+    const sessionCacheUnknown = complete && matching.some(row => row.cacheUnknown)
+      && (matching.every(row => row.cacheUnknown) || (zeroCacheRows.length > 0 && zeroCacheRows.every(row => row.cacheUnknown)))
+    const points = context.points.map(point => {
+      if (point.cacheTokens !== 0 || knownCachePoints.has(point)) return point
+      const byTime = point.time === null ? [] : matching.filter(row => row.request.time === point.time)
+      const candidates = byTime.length > 0 ? byTime : matching.filter(row => row.request.routeId === point.id
+        && (row.request.time === null || point.time === null || row.request.time === point.time))
+      // Conflicting rows at the same timestamp are ambiguous; keep the original zero.
+      const cacheUnknown = candidates.length === 0 ? sessionCacheUnknown : candidates.every(row => row.cacheUnknown)
+      return cacheUnknown ? { ...point, cacheTokens: null } : point
+    })
+    const cacheTokens = points.some(point => point.cacheTokens === null) ? null : points.reduce((sum, point) => sum + (point.cacheTokens ?? 0), 0)
+    const tokens = points.reduce((sum, point) => sum + point.tokens, 0)
+    return { ...context, points, cacheTokens, cacheRate: cacheTokens === null || tokens === 0 ? null : Math.min(1, cacheTokens / tokens) }
   }
 
   /** Read bounded, graph-ready usage and quota data through authenticated Magpie Web. */
@@ -1548,6 +1586,7 @@ function readSessionUsageFromRequestRows(value: unknown, agent: MagpieAgent, ses
   if (matching.length === 0) return null
   const usageAgent = cleanText(matching[0]?.agent)
   if (usageAgent === null) return null
+  const unknownCacheRows = matching.filter(requestCacheUnknown)
   return {
     id: sessionId,
     agent: usageAgent,
@@ -1555,8 +1594,12 @@ function readSessionUsageFromRequestRows(value: unknown, agent: MagpieAgent, ses
     errors: countRequestErrors(matching),
     inputTokens: sumRequestNumbers(matching, ['in', 'input', 'input_tokens'], safeCount),
     outputTokens: sumRequestNumbers(matching, ['out', 'output', 'output_tokens'], safeCount),
-    cacheReadTokens: sumRequestNumbers(matching, ['cache_read', 'cacheReadTokens', 'cache_read_tokens'], safeCount),
-    cacheWriteTokens: sumRequestNumbers(matching, ['cache_write', 'cacheWriteTokens', 'cache_write_tokens'], safeCount),
+    cacheReadTokens: sumRequestCacheBucket(matching, ['cache_read', 'cacheReadTokens', 'cache_read_tokens']),
+    cacheWriteTokens: sumRequestCacheBucket(matching, ['cache_write', 'cacheWriteTokens', 'cache_write_tokens']),
+    ...(unknownCacheRows.length === 0 ? {} : {
+      cacheUnknownTokens: sumRequestNumbers(unknownCacheRows, ['cache_unknown', 'in', 'input', 'input_tokens'], safeCount),
+      cacheUnknownCalls: unknownCacheRows.length,
+    }),
     costUsd: sumRequestNumbers(matching, ['cost'], safeCost),
   }
 }
@@ -1671,13 +1714,19 @@ function readSessionCacheFromRequests(
 }
 
 function sumRequestCacheBucket(rows: readonly Record<string, unknown>[], keys: readonly string[]): number | null {
-  let total = 0
+  let total: number | null = null
   for (const row of rows) {
+    if (requestCacheUnknown(row)) continue
     const value = keys.map((key) => safeCount(row[key])).find((item): item is number => item !== null)
     if (value === undefined) return null
-    total += value
+    total = (total ?? 0) + value
   }
   return total
+}
+
+function requestCacheUnknown(record: Record<string, unknown>): boolean {
+  return record.cache_unknown === true || (safeCount(record.cache_unknown) ?? 0) > 0
+    || (safeCount(record.cache_unknown_calls) ?? 0) > 0
 }
 
 /** Magpie 0.1.14xx can wrap usage payloads in `data`; older versions do not. */
@@ -2121,14 +2170,15 @@ export function parseMagpieQuotaHistory(value: unknown): readonly MagpieQuotaHis
 }
 
 function readMagpieUsageMetrics(record: Record<string, unknown>): MagpieUsageMetrics {
+  const totals = readTotals(record)
   return {
     calls: safeCount(record.calls),
     errors: safeCount(record.errors),
     retried: safeCount(record.retried),
     inputTokens: safeCount(record.input),
     outputTokens: safeCount(record.output),
-    cacheReadTokens: safeCount(record.cache_read),
-    cacheWriteTokens: safeCount(record.cache_write),
+    cacheReadTokens: totals?.cacheReadTokens ?? null,
+    cacheWriteTokens: totals?.cacheWriteTokens ?? null,
     reasoningTokens: safeCount(record.reasoning),
     cost: safeDecimal(record.cost),
     unpriced: safeDecimal(record.unpriced),
@@ -2269,8 +2319,8 @@ function parseMagpieRequest(record: Record<string, unknown>, providerRecords: re
     effort: routeText(record.effort),
     inputTokens: safeCount(record.in),
     outputTokens: safeCount(record.out),
-    cacheReadTokens: safeCount(record.cache_read),
-    cacheWriteTokens: safeCount(record.cache_write),
+    cacheReadTokens: requestCacheUnknown(record) ? null : safeCount(record.cache_read),
+    cacheWriteTokens: requestCacheUnknown(record) ? null : safeCount(record.cache_write),
     reasoningTokens: safeCount(record.reasoning),
     cost: safeDecimal(record.cost),
     priced: typeof record.priced === 'boolean' ? record.priced : null,

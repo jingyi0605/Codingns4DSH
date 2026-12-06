@@ -9,7 +9,9 @@ import { createCodingNsSettingsRpcHandler, registerCodingNsRpc } from '../src/ho
 import { CodingNsCliSessionStore } from '../src/host/cli-adapters/session-store.js'
 import { DEFAULT_CODINGNS_SETTINGS } from '../src/shared/contracts/config.js'
 import { magpieManagementFeature } from '../src/client/features/magpie-management.js'
-import { callMagpieRpc, magpieDashboardIssueForRpcError, magpieManagementIssueForRpcError } from '../src/client/features/magpie-management-page.js'
+import { callMagpieRpc, magpieDashboardIssueForRpcError, magpieManagementIssueForRpcError, SessionsPage } from '../src/client/features/magpie-management-page.js'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createHookRenderer } from './fixtures/react-hook-renderer.js'
 import {
   MagpieManagementService,
   parseMagpieWebAccounts,
@@ -20,6 +22,77 @@ import {
   readProviderUpdate,
 } from '../src/host/cli-adapters/magpie-management.js'
 import { MagpieWebService } from '../src/host/cli-adapters/magpie-web.js'
+
+for (const cacheUnknown of [true, false, undefined]) test(`Magpie dashboard and request page preserve cache_unknown=${cacheUnknown} across metric surfaces`, async () => {
+  const marker = cacheUnknown === undefined ? {} : { cache_unknown: cacheUnknown }
+  const metrics = { calls: 1, input: 100, output: 10, cache_read: 0, cache_write: 0, ...marker }
+  const usage = { ...metrics, series: [],
+    agents: [{ id: 'claude', ...metrics }], providerKeys: [{ id: 'kiro', ...metrics }],
+    models: [{ model: 'kiro/claude-opus-5.5', ...metrics }], accounts: [{ account: 'work', ...metrics }],
+    sessions: [{ id: 'cache-session', agent: 'claude', ...metrics }] }
+  const service = new MagpieUsageService({ webApi: { async requestJson(path) {
+    if (path.startsWith('/api/usage?')) return usage
+    if (path.startsWith('/api/usage/requests?')) return { total: 1, rows: [{
+      route_id: 36, agent: 'claude', session: 'cache-session', provider: 'kiro', req: 'kiro/claude-opus-5.5',
+      in: 100, out: 10, cache_read: 0, cache_write: 0, status: 200, ...marker,
+    }] }
+    if (path === '/api/providers') return []
+    if (path === '/api/settings') return {}
+    return []
+  } } })
+  const dashboard = await service.readDashboard('today')
+  assert.equal(dashboard.usageStatus, 'available')
+  const expected = cacheUnknown === true ? null : 0
+  for (const [surface, row] of [
+    ['aggregate', dashboard.aggregate], ['agent', dashboard.agents[0]], ['provider', dashboard.providers[0]],
+    ['model', dashboard.models[0]], ['account', dashboard.accounts[0]], ['session', dashboard.sessions[0]],
+  ] as const) {
+    assert.ok(row, `${surface} metrics must exist`)
+    assert.equal(row.cacheReadTokens, expected, `${surface} cache read`)
+    assert.equal(row.cacheWriteTokens, expected, `${surface} cache write`)
+  }
+  const page = await service.readRequestPage({ period: 'all', offset: 0, limit: 50, sessionId: 'cache-session', sessionAgent: 'claude' })
+  assert.ok(page)
+  assert.equal(page.items.length, 1)
+  assert.equal(page.items[0]?.cacheReadTokens, expected)
+  assert.equal(page.items[0]?.cacheWriteTokens, expected)
+  assert.equal(page.aggregate?.cacheReadTokens, expected)
+  assert.equal(page.aggregate?.cacheWriteTokens, expected)
+})
+
+for (const cacheTokens of [null, 0] as const) test(`Magpie sessions page aggregates cache ${cacheTokens} into the matching visible value`, () => {
+  const parsed = parseMagpieDashboardUsage({ calls: 2, sessions: ['one', 'two'].map(id => ({
+    id, agent: 'claude', calls: 1, input: 100, output: 10, cache_read: cacheTokens, cache_write: cacheTokens,
+  })) })
+  assert.ok(parsed)
+  const view = createHookRenderer(SessionsPage, { dashboard: null, sessions: parsed.sessions, search: '',
+    onSearch: () => undefined, onOpenSession: () => undefined, t: (key: string) => key })
+  try {
+    const markup = renderToStaticMarkup(view.render())
+    const cacheStat = markup.match(/magpie\.metricCacheRead<\/span><strong[^>]*>([^<]*)<\/strong>.*?magpie\.metricCacheWrite ([^<]*)/u)
+    assert.ok(cacheStat, 'cache totals must appear in the rendered stat strip')
+    assert.equal(cacheStat[1], cacheTokens === null ? '—' : '0')
+    assert.equal(cacheStat[2], cacheTokens === null ? '—' : '0')
+  } finally { view.dispose() }
+})
+
+test('Magpie sessions page retains measured cache totals when other sessions have unknown cache', () => {
+  const parsed = parseMagpieDashboardUsage({ calls: 3, sessions: [
+    { id: 'unknown', agent: 'claude', calls: 1, cache_read: null, cache_write: null },
+    { id: 'known', agent: 'claude', calls: 1, cache_read: 20, cache_write: 0 },
+    { id: 'zero', agent: 'claude', calls: 1, cache_read: 0, cache_write: 0 },
+  ] })
+  assert.ok(parsed)
+  const view = createHookRenderer(SessionsPage, { dashboard: null, sessions: parsed.sessions, search: '',
+    onSearch: () => undefined, onOpenSession: () => undefined, t: (key: string) => key })
+  try {
+    const markup = renderToStaticMarkup(view.render())
+    const cacheStat = markup.match(/magpie\.metricCacheRead<\/span><strong[^>]*>([^<]*)<\/strong>.*?magpie\.metricCacheWrite ([^<]*)/u)
+    assert.ok(cacheStat)
+    assert.equal(cacheStat[1], '20')
+    assert.equal(cacheStat[2], '0')
+  } finally { view.dispose() }
+})
 
 test('Magpie dashboard parsers preserve verified usage fields and omit unknown/raw fields', () => {
   const usage = parseMagpieDashboardUsage({
