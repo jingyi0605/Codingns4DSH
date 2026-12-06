@@ -4,8 +4,16 @@ interface ReactFiberLike {
   readonly return?: unknown
 }
 
-/** 从 DSH 侧栏会话行对应的 React Fiber 向上查找会话身份。 */
+/** 从 DSH 侧栏会话行读取会话身份；优先走零成本的 data-row-key，缺失时回落到 React Fiber。 */
 export function resolveDshSessionId(row: object): string | undefined {
+  const getAttribute = (row as { readonly getAttribute?: (name: string) => string | null }).getAttribute
+  if (typeof getAttribute === 'function') {
+    const rowKey = getAttribute.call(row, 'data-row-key')
+    if (rowKey !== null && rowKey.startsWith('session:')) {
+      const value = rowKey.slice('session:'.length).trim()
+      if (value !== '') return value
+    }
+  }
   const carrier = row as Record<string, unknown>
   const fiberKey = Object.getOwnPropertyNames(row).find((key) => key.startsWith('__reactFiber$'))
   if (fiberKey === undefined) return undefined

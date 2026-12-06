@@ -516,6 +516,101 @@ test('已排队等待重启删除的归档会话显示“下次重启后彻底�
   controller.dispose()
 })
 
+test('归档入口在重复扫描时原地复用节点且忽略对话流无关 DOM 变动', async () => {
+  const header = workspaceHeader('workspace-a')
+  const more = new FakeArchiveElement('button')
+  more.textContent = '展开其余 3 个会话'
+  const group = new FakeArchiveElement('section')
+  group.setAttribute('role', 'tree')
+  group.append(header, more)
+  const conversation = new FakeArchiveElement('div')
+  conversation.setAttribute('data-conversation-session', 'session-live')
+  const streamChunk = new FakeArchiveElement('p')
+  conversation.appendChild(streamChunk)
+
+  const root = new FakeArchiveElement('div')
+  root.append(group, conversation)
+  const document = new FakeArchiveDocument(root)
+  let observerCallback
+  let disconnectCount = 0
+  class SpyObserver {
+    constructor(callback) { observerCallback = callback }
+    observe() {}
+    disconnect() { disconnectCount += 1 }
+  }
+
+  let queryButtonsCalls = 0
+  const originalQueryAll = document.querySelectorAll.bind(document)
+  document.querySelectorAll = (selector) => {
+    if (selector === 'button') queryButtonsCalls += 1
+    return originalQueryAll(selector)
+  }
+
+  const controller = startWorkspaceSessionArchiveDom({
+    document,
+    MutationObserver: SpyObserver,
+    remote: {
+      workspace: {
+        async *follow() {
+          yield { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', path: '/work', sessionIds: ['s1'] }], archivedSessionIds: ['s1'] } }
+        },
+        async unarchiveSession() {},
+      },
+      session: {
+        async list() {
+          return { items: [{ sessionId: 's1', updatedAt: 1_800_000_000_000, cwd: '/work', projections: { values: { title: '归档会话' } } }] }
+        },
+      },
+    },
+  })
+
+  await nextArchiveTurn()
+  const initialEntry = group.children.find((child) => child.getAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE) !== null)
+  assert.ok(initialEntry)
+  const baselineQueryCalls = queryButtonsCalls
+  const baselineDisconnects = disconnectCount
+
+  // 模拟任务流式输出期间对话区高频追加节点：必须被完全忽略。
+  const addedTextContainer = new FakeArchiveElement('span')
+  conversation.appendChild(addedTextContainer)
+  observerCallback([{
+    type: 'childList',
+    target: conversation,
+    addedNodes: [addedTextContainer],
+    removedNodes: [],
+  }])
+  await nextArchiveTurn()
+  assert.equal(queryButtonsCalls, baselineQueryCalls, '对话区流式变更不应触发归档入口扫描')
+  assert.equal(disconnectCount, baselineDisconnects, '未发生 DOM 写入时不应断开重连观察器')
+
+  // 即使侧栏树发生有效变动并触发重扫，只要位置与数量未变，归档节点必须原地复用且零 DOM 写入。
+  observerCallback([{
+    type: 'childList',
+    target: group,
+    addedNodes: [new FakeArchiveElement('div')],
+    removedNodes: [],
+  }])
+  await nextArchiveTurn()
+  const entryAfterRescan = group.children.find((child) => child.getAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE) !== null)
+  assert.equal(entryAfterRescan, initialEntry, '归档入口应原地复用而不是销毁重建')
+  assert.equal(disconnectCount, baselineDisconnects, '内容和位置未变化时不应改写 DOM')
+
+  // 工作区折叠后原地更新状态而不重建节点。
+  header.setAttribute('aria-expanded', 'false')
+  observerCallback([{
+    type: 'attributes',
+    attributeName: 'aria-expanded',
+    target: header,
+    addedNodes: [],
+    removedNodes: [],
+  }])
+  await nextArchiveTurn()
+  assert.equal(group.children.find((child) => child.getAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE) !== null), initialEntry)
+  assert.equal(initialEntry.hidden, true)
+  assert.equal(initialEntry.style.display, 'none')
+  controller.dispose()
+})
+
 function workspaceHeader(workspaceId) {
   const header = new FakeArchiveElement('div')
   header.setAttribute('role', 'treeitem')
@@ -541,6 +636,20 @@ class FakeArchiveElement {
 
   setAttribute(name, value) { this.attributes.set(name, value) }
   getAttribute(name) { return this.attributes.get(name) ?? null }
+  closest(selector) {
+    let current = this
+    while (current !== null) {
+      if (selector.split(',').some((part) => {
+        const value = part.trim()
+        const match = /^\[([^=\]]+)(?:="([^"]*)")?\]$/u.exec(value)
+        if (match === null) return false
+        const actual = current.getAttribute(match[1])
+        return actual !== null && (match[2] === undefined || actual === match[2])
+      })) return current
+      current = current.parentElement
+    }
+    return null
+  }
   querySelectorAll(selector) {
     const nodes = collectArchiveNodes(this)
     if (selector === 'button') return nodes.filter((node) => node.tagName === 'BUTTON')

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import React from 'react'
+import { registerQuickPhraseSlot } from '../data/build/dist/client/quick-phrase-slot.js'
+import { createHookRenderer } from './fixtures/react-hook-renderer.js'
 import {
   applyQuickPhraseOrder,
   matchesDshCssModuleClass,
@@ -129,3 +132,152 @@ class FakeElement {
     return node === this || this.children.some((child) => child.contains(node))
   }
 }
+
+test('快捷短语关闭时不监听滚动；打开时只合并相关滚动的弹层测量，并在关闭/卸载时取消', (t) => {
+  // 本机也支持旧 React 18 依赖树，复用既有 Hook renderer 的 dispatcher 接口。
+  const internalsKey = '__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE'
+  if (!React[internalsKey]) {
+    const dispatcher = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher
+    React[internalsKey] = { get H() { return dispatcher.current }, set H(value) { dispatcher.current = value } }
+    t.after(() => { delete React[internalsKey] })
+  }
+  const { tools, addButton, trigger: root } = createToolbar()
+  const sidebar = new FakeElement('div')
+  const icon = new FakeElement('svg')
+  addButton.className = 'hash_add'
+  addButton.append(icon)
+  let sizeReads = 0
+  let boundsReads = 0
+  let styleReads = 0
+  let left = 100
+  tools.getBoundingClientRect = () => { boundsReads++; return { left, width: 900, height: 40 } }
+  addButton.getBoundingClientRect = () => { sizeReads++; return { width: 30, height: 30 } }
+  icon.getBoundingClientRect = () => { sizeReads++; return { width: 16, height: 16 } }
+  addButton.querySelector = () => icon
+  tools.querySelectorAll = () => [addButton]
+  root.parentElement.querySelectorAll = () => []
+  const documentListeners = new Map()
+  const windowListeners = new Map()
+  const frames = new Map()
+  const observers = new Set()
+  let nextFrame = 0
+  const dom = {
+    querySelector: () => ({}), // 样式已安装。
+    body: { nodeType: 1 },
+    addEventListener(name, callback, options) { documentListeners.set(name, { callback, options }) },
+    removeEventListener(name) { documentListeners.delete(name) },
+  }
+  const win = {
+    innerWidth: 1200,
+    addEventListener(name, callback) {
+      if (!windowListeners.has(name)) windowListeners.set(name, new Set())
+      windowListeners.get(name).add(callback)
+    },
+    removeEventListener(name, callback) { windowListeners.get(name)?.delete(callback) },
+    requestAnimationFrame(callback) { frames.set(++nextFrame, callback); return nextFrame },
+    cancelAnimationFrame(frame) { frames.delete(frame) },
+  }
+  const globals = {
+    document: dom, window: win, Element: FakeElement,
+    getComputedStyle(element) {
+      styleReads++
+      return { ...fakeComputedStyle(element), position: element === tools ? 'relative' : 'static', visibility: 'visible' }
+    },
+    ResizeObserver: class {
+      targets = new Set()
+      constructor(callback) { this.callback = callback; observers.add(this) }
+      observe(target) { this.targets.add(target) }
+      disconnect() { observers.delete(this) }
+    },
+  }
+  const previous = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
+  let renderer
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  t.after(() => {
+    renderer?.dispose()
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+  let component
+  const slots = { inject: (_name, callback) => callback(), register: (_options, value) => { component = value; return () => undefined } }
+  const settings = { getSnapshot: () => ({ value: { workspaceSessionEnhancement: { quickPhrases: [], quickPhrasesSeeded: true } } }), subscribe: () => () => undefined }
+  const locale = { bind: () => (key) => key, getSnapshot: () => ({ revision: 0 }), subscribe: () => () => undefined }
+  registerQuickPhraseSlot(slots as never, settings as never, locale as never)
+  renderer = createHookRenderer((props) => {
+    const tree = component(props)
+    if (tree) (React.version.startsWith('18.') ? tree.ref : tree.props.ref).current = root
+    return tree
+  }, { useInput: (selector) => selector({ draft: '' }), inputActions: {}, settings, locale })
+  const flushFrames = () => { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback() }
+  const scroll = (target) => documentListeners.get('scroll')?.callback({ target })
+  let tree = renderer.render()
+  assert.equal(documentListeners.has('scroll'), false)
+  assert.equal(boundsReads, 0, '关闭时不测量消息区')
+  let before = [sizeReads, boundsReads, styleReads]
+  scroll(sidebar)
+  scroll(tools)
+  flushFrames()
+  assert.deepEqual([sizeReads, boundsReads, styleReads], before)
+
+  tree.props.children[0].props.onClick()
+  tree = renderer.render()
+  assert.equal(boundsReads, 1)
+  assert.deepEqual(documentListeners.get('scroll').options, { capture: true, passive: true })
+  before = [sizeReads, boundsReads, styleReads]
+  scroll(sidebar)
+  flushFrames()
+  assert.deepEqual([sizeReads, boundsReads, styleReads], before)
+  left = 200
+  scroll(tools)
+  scroll(dom)
+  scroll(tools)
+  assert.deepEqual([sizeReads, boundsReads, styleReads], before, '滚动事件内不读取布局')
+  assert.equal(frames.size, 1)
+  flushFrames()
+  tree = renderer.render()
+  assert.equal(boundsReads, before[1] + 1)
+  assert.equal(sizeReads, before[0], '滚动不重测按钮/图标尺寸')
+  assert.equal(styleReads, before[2], '滚动不读取计算样式')
+  assert.equal(tree.props.children[1].children.props.style.left, 200)
+
+  // ResizeObserver 与窗口 resize 继续同步工具栏大小和弹层宽度。
+  addButton.getBoundingClientRect = () => { sizeReads++; return { width: 34, height: 34 } }
+  for (const observer of observers) if (observer.targets.has(addButton)) observer.callback()
+  tree = renderer.render()
+  assert.equal(tree.props.children[0].props.style.width, 34)
+  for (const callback of windowListeners.get('resize')) callback()
+  assert.equal(frames.size, 1)
+  flushFrames()
+
+  scroll(tools)
+  tree.props.children[0].props.onClick()
+  tree = renderer.render()
+  assert.equal(documentListeners.has('scroll'), false)
+  assert.equal(frames.size, 0)
+  const afterClose = boundsReads
+  flushFrames()
+  assert.equal(boundsReads, afterClose)
+
+  // 添加弹窗单独打开时仍测量；两个弹窗均关闭才移除监听。
+  tree.props.children[0].props.onClick()
+  tree = renderer.render()
+  const findAction = (node, label) => {
+    if (!node || typeof node !== 'object') return undefined
+    if (node.props?.['aria-label'] === label) return node
+    const children = node.props?.children ?? node.children
+    return (Array.isArray(children) ? children : [children]).map((child) => findAction(child, label)).find(Boolean)
+  }
+  findAction(tree, 'workspace.quickPhrasesAdd').props.onClick()
+  tree = renderer.render()
+  tree.props.children[0].props.onClick()
+  tree = renderer.render()
+  assert.equal(tree.props.children[1], false)
+  assert.equal(documentListeners.has('scroll'), true)
+  scroll(tools)
+  renderer.dispose()
+  assert.equal(frames.size, 0)
+  assert.equal(documentListeners.has('scroll'), false)
+  assert.equal(observers.size, 0)
+})

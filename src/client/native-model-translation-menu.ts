@@ -25,6 +25,8 @@ export function watchNativeModelMenu(
   const modelTriggerSelector = `${composerSlotSelector('conversation.input.model')} button[aria-haspopup="menu"]`
   let target: HTMLElement | null = null
   let trigger: HTMLButtonElement | null = null
+  let disposed = false
+  let scanQueued = false
   const resize = (): void => {
     if (view !== null) view.dispatchEvent(new view.Event('resize'))
   }
@@ -36,6 +38,7 @@ export function watchNativeModelMenu(
     trigger?.click()
   }
   const scan = (): void => {
+    if (disposed) return
     trigger = anchor.closest('[data-composer-card]')?.querySelector<HTMLButtonElement>(modelTriggerSelector) ?? null
     const menuId = trigger?.getAttribute('aria-controls')
     const menu = menuId === undefined || menuId === null ? null : document.getElementById(menuId)
@@ -64,15 +67,48 @@ export function watchNativeModelMenu(
     }
     onTarget(target)
   }
-  const observer = new Observer(scan)
+  const observer = new Observer((records) => {
+    if (disposed || scanQueued) return
+    if (records.length > 0) {
+      const targetDetached = target !== null && target.isConnected === false
+      const relevant = targetDetached || records.some((record) => (
+        record.type === 'attributes'
+        || touchesNativeModelMenu(record.target, true)
+        || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => touchesNativeModelMenu(node, false))
+      ))
+      if (!relevant) return
+    }
+    scanQueued = true
+    queueMicrotask(() => {
+      scanQueued = false
+      if (!disposed) scan()
+    })
+  })
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-controls', 'aria-expanded', 'role'] })
   scan()
   return () => {
+    if (disposed) return
+    disposed = true
     observer.disconnect()
     sizeObserver?.disconnect()
     target?.remove()
     resize()
   }
+}
+
+function touchesNativeModelMenu(node: Node, ancestors: boolean): boolean {
+  const selectors = ['[data-composer-card]', 'button[aria-haspopup="menu"]', '[role="menu"]', '[role="menuitem"]', '[role="menuitemradio"]', '[role="option"]']
+  let element = node as Element | null
+  while (element !== null) {
+    for (const selector of selectors) {
+      if (typeof element.matches === 'function' && element.matches(selector)) return true
+      if (ancestors && typeof element.closest === 'function' && element.closest(selector) !== null) return true
+      if (!ancestors && typeof element.querySelector === 'function' && element.querySelector(selector) !== null) return true
+    }
+    if (!ancestors || typeof element.closest === 'function') return false
+    element = element.parentElement ?? (element.parentNode as Element | null) ?? null
+  }
+  return false
 }
 
 /** Decorate only exact model identities; display-name fallback requires an unambiguous label. */

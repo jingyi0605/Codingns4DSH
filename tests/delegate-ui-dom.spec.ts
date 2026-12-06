@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { registerDelegateCommand } from '../data/build/dist/client/delegate-command.js'
 import {
   DELEGATE_MENU_PROXY_ATTRIBUTE,
   DELEGATE_MENU_ROW_ATTRIBUTE,
@@ -14,7 +13,6 @@ import {
   setDelegatePopupOptions,
   startDelegateUiDom,
 } from '../data/build/dist/client/delegate-ui-dom.js'
-import { createPresentationSlots } from './fixtures/presentation-slots.ts'
 
 /**
  * `/委派` 界面增强的 DOM 测试。
@@ -49,8 +47,8 @@ class FakeObserver {
     if (this.document !== null && this.document.observer === this) this.document.observer = null
   }
 
-  trigger(): void {
-    this.callback([], this)
+  trigger(records: unknown[] = []): void {
+    this.callback(records, this)
   }
 }
 
@@ -222,11 +220,12 @@ class FakeDocument {
    * 记录，最终表现为无限循环。这里同步回调即可复现同一失效模式，并让死循环以计数
    * 上限直接失败而不是挂住测试。
    */
-  notifyMutation(_target: FakeElement, _name: string): void {
+  notifyMutation(target: FakeElement, name: string): void {
+    if (name !== 'aria-selected') return
     if (this.observer === null || this.observer.disconnected) return
     this.mutations += 1
     if (this.mutations > 500) throw new Error('观察器自激循环：属性写入触发了过多回调')
-    this.observer.callback([], this.observer)
+    this.observer.callback([{ type: 'attributes', attributeName: name, target }], this.observer)
   }
 
   createElement(tagName: string): FakeElement {
@@ -369,6 +368,8 @@ test('委派菜单行被搬进「添加」分类，真实行隐藏且不被移�
 })
 
 test('委派使用原生输入提示插槽并保留 DSH 管理的节点', async (testContext) => {
+  const { registerDelegateCommand } = await import('../data/build/dist/client/delegate-command.js')
+  const { createPresentationSlots } = await import('./fixtures/presentation-slots.ts')
   const placeholderSlot = 'conversation.input.placeholder'
   const dom = new FakeDocument()
   const placeholder = element(dom, 'div', { 'data-composer-placeholder': 'true' })
@@ -745,23 +746,85 @@ test('鼠标移到菜单行不会触发观察器自激循环（回归：/ 菜单
   }
 })
 
-test('菜单与弹层都不存在时，文档改动不会触发全树查询', async () => {
+test('流式更新不查询文档，菜单和时间线变更按需批量扫描，refresh 保留全量扫描', async () => {
   const dom = new FakeDocument()
+  const { listbox, delegateRow } = slashMenu(dom)
+  const history = element(dom, 'div', { class: 'x_userRow' })
+  history.appendChild(element(dom, 'div', { class: 'x_bubble' }))
+  dom.body.appendChild(history)
   const controller = startDelegateUiDom({
     document: dom as never,
     MutationObserver: FakeObserver as never,
     menuLabel: () => '委派',
     popupPlaceholder: () => '搜索外部 Agent',
+    iconUrlForAdapter: (adapterId) => ICONS[adapterId],
   })
   await nextTurn()
   try {
-    // 流式输出期间文档改动频繁；没有菜单时必须直接返回，不做任何属性写入。
-    // 计数器同时统计测试自身的写入，因此按「总数 == 测试自己写的次数」判定插件贡献为 0。
+    const queries: string[] = []
+    const queryAll = dom.querySelectorAll.bind(dom)
+    dom.querySelectorAll = (selector) => { queries.push(selector); return queryAll(selector) }
+    let historyReads = 0
+    const historyQuery = history.querySelector.bind(history)
+    history.querySelector = (selector) => { historyReads++; return historyQuery(selector) }
     const unrelated = element(dom, 'div')
     dom.body.appendChild(unrelated)
-    const writes = 3
-    for (let index = 0; index < writes; index += 1) unrelated.setAttribute('data-stream', `chunk-${index}`)
-    assert.equal(dom.mutations, writes, '没有菜单时插件不得产生任何属性写入')
+    for (let index = 0; index < 3; index++) {
+      dom.observer!.trigger([{ type: 'childList', target: unrelated, addedNodes: [element(dom, 'span')], removedNodes: [] }])
+    }
+    await nextTurn()
+    assert.deepEqual(queries, [], 'assistant streaming must not schedule a document scan even with an active proxy')
+    assert.equal(historyReads, 0)
+
+    delegateRow.setAttribute('aria-selected', 'true')
+    delegateRow.setAttribute('aria-selected', 'true')
+    await nextTurn()
+    assert.deepEqual(queries, ['[role="listbox"]'], 'menu updates coalesce without scanning chips or history')
+    assert.equal(listbox.querySelector(`[${DELEGATE_MENU_PROXY_ATTRIBUTE}]`)?.getAttribute('data-active'), 'true')
+    queries.length = 0
+
+    const newRow = element(dom, 'div', { 'data-submission-echo': '' })
+    const bubble = element(dom, 'div', { class: 'x_preview' })
+    newRow.appendChild(bubble)
+    let newReads = 0
+    const newQuery = newRow.querySelector.bind(newRow)
+    newRow.querySelector = (selector) => { newReads++; return newQuery(selector) }
+    const wrapper = element(dom, 'div')
+    wrapper.appendChild(newRow)
+    dom.body.appendChild(wrapper)
+    dom.observer!.trigger([{ type: 'childList', target: dom.body, addedNodes: [wrapper], removedNodes: [] }])
+    dom.observer!.trigger([{ type: 'childList', target: bubble, addedNodes: [], removedNodes: [] }])
+    await nextTurn()
+    assert.deepEqual(queries, [])
+    assert.equal(historyReads, 0, 'new rows must not re-read historical bubbles')
+    assert.equal(newReads, 2, 'one coalesced decoration checks bubble then preview')
+
+    setDelegatePopupOptions([{ id: 'codex', label: 'Codex' }])
+    await nextTurn()
+    queries.length = 0
+    const chip = element(dom, 'span', { 'data-composer-chip': 'codingns-delegate' })
+    chip.textContent = 'Codex'
+    dom.body.appendChild(chip)
+    dom.observer!.trigger([{ type: 'childList', target: dom.body, addedNodes: [chip], removedNodes: [] }])
+    await nextTurn()
+    assert.deepEqual(queries, ['[data-composer-chip="codingns-delegate"]'])
+    assert.equal(chip.querySelector(`[${DELEGATE_CHIP_LOGO_ATTRIBUTE}]`)?.getAttribute('src'), ICONS.codex)
+    queries.length = 0
+
+    controller.refresh()
+    await nextTurn()
+    assert.ok(queries.includes('[class*="userRow"]'))
+    assert.ok(historyReads > 0)
+    queries.length = 0
+    dom.observer!.trigger()
+    await nextTurn()
+    assert.ok(queries.includes('[data-submission-echo]'), 'empty fake records retain full scans')
+    queries.length = 0
+    dom.observer!.trigger()
+    controller.dispose()
+    queries.length = 0
+    await nextTurn()
+    assert.deepEqual(queries, [], 'dispose cancels a queued scan')
   } finally {
     controller.dispose()
   }

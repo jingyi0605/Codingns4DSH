@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { watchPendingTranslationTargets, type PendingTranslationTarget } from '../src/client/session-translation-pending-dom.js'
-import { registerSessionTranslationChatUi } from '../src/client/session-translation-chat.js'
 import { setNativeTranslationDefaultReader } from '../src/client/native-translation-default.js'
 import { resolveCodingNsTranslator } from '../src/client/locale.js'
 import { createHookRenderer } from './fixtures/react-hook-renderer.js'
@@ -11,11 +10,13 @@ import type { CodingNsClientServices } from '../src/client/features/types.js'
 class FakeObserver {
   static current: FakeObserver
   connected = false
-  readonly callback: () => void
-  constructor(callback: () => void) { this.callback = callback; FakeObserver.current = this }
-  observe() { this.connected = true }
-  disconnect() { this.connected = false }
-  flush() { if (this.connected) this.callback() }
+  disconnects = 0
+  observes = 0
+  readonly callback: (records: unknown[]) => void
+  constructor(callback: (records: unknown[]) => void) { this.callback = callback; FakeObserver.current = this }
+  observe() { this.connected = true; this.observes++ }
+  disconnect() { this.connected = false; this.disconnects++ }
+  flush(records: unknown[] = []) { if (this.connected) this.callback(records) }
 }
 
 class Element {
@@ -64,7 +65,7 @@ function pending(text = 'Translate this message') {
   return { row, bubble, actions, tooltip }
 }
 
-test('pending action attaches immediately before copy, survives updates, and retires with its message', () => {
+test('pending action attaches immediately before copy, survives updates, and retires with its message', async () => {
   const root = new Element('[data-conversation-session]')
   const anchor = new Element('anchor')
   root.append(anchor)
@@ -79,19 +80,23 @@ test('pending action attaches immediately before copy, survives updates, and ret
   assert.equal(first.actions.children[1], first.tooltip)
   const originalContainer = targets[0]!.container
   FakeObserver.current.flush()
+  await Promise.resolve()
   assert.equal(changes, 1, 'rendering the portal must not create an observer loop')
   first.bubble.textContent = 'Updated input'
   FakeObserver.current.flush()
+  await Promise.resolve()
   assert.equal(targets[0]!.container, originalContainer)
   assert.equal(targets[0]!.original, 'Updated input')
 
   const second = pending('Second input')
   root.append(second.row)
   FakeObserver.current.flush()
+  await Promise.resolve()
   assert.equal(targets.length, 2)
   const secondKey = targets[1]!.key
   first.row.remove()
   FakeObserver.current.flush()
+  await Promise.resolve()
   assert.equal(targets.length, 1)
   assert.equal(targets[0]!.key, secondKey)
   assert.equal(first.actions.children.length, 1, 'completed or canceled messages release their pending action')
@@ -100,7 +105,7 @@ test('pending action attaches immediately before copy, survives updates, and ret
   assert.equal(FakeObserver.current.connected, false)
 })
 
-test('pending actions stay in their session and ignore historical, nested, and attachment-only messages', () => {
+test('pending actions stay in their session and ignore historical, nested, and attachment-only messages', async () => {
   const root = new Element('[data-conversation-session]')
   const anchor = new Element('anchor')
   root.append(anchor)
@@ -122,6 +127,7 @@ test('pending actions stay in their session and ignore historical, nested, and a
   const current = pending('New input')
   root.append(current.row)
   FakeObserver.current.flush()
+  await Promise.resolve()
   assert.equal(targets.length, 1)
   assert.equal(targets[0]!.original, 'New input')
   stop()
@@ -146,7 +152,68 @@ test('queue submission previews support an attached action with or without a nat
   stopWithActions()
 })
 
+test('pending observer ignores assistant text, batches relevant mutations and cancels disposed scans', async () => {
+  const root = new Element('[data-conversation-session]')
+  const anchor = new Element('anchor')
+  const assistant = new Element('assistant')
+  root.append(anchor)
+  root.append(assistant)
+  let scans = 0
+  const query = root.querySelectorAll.bind(root)
+  root.querySelectorAll = (selector) => { scans++; return query(selector) }
+  let targets: readonly PendingTranslationTarget[] = []
+  const stop = watchPendingTranslationTargets(anchor as never, next => { targets = next })
+  const observer = FakeObserver.current
+  assert.equal(scans, 1, 'initial scan runs synchronously')
+  const disconnects = observer.disconnects
+  const observes = observer.observes
+  const stream = [{ type: 'characterData', target: { nodeType: 3, parentElement: assistant }, addedNodes: [], removedNodes: [] }]
+  observer.flush(stream)
+  observer.flush([{ type: 'childList', target: root, addedNodes: [assistant], removedNodes: [] }])
+  await Promise.resolve()
+  assert.equal(scans, 1)
+  assert.equal(observer.disconnects, disconnects)
+  assert.equal(observer.observes, observes)
+
+  const first = pending('First')
+  const wrapper = new Element('wrapper')
+  wrapper.append(first.row)
+  root.append(wrapper)
+  observer.flush([{ type: 'childList', target: root, addedNodes: [wrapper], removedNodes: [] }])
+  observer.flush([{ type: 'characterData', target: { parentElement: first.bubble }, addedNodes: [], removedNodes: [] }])
+  assert.equal(scans, 1, 'relevant observer callbacks defer work')
+  await Promise.resolve()
+  assert.equal(scans, 2)
+  assert.equal(targets[0]?.original, 'First')
+  observer.flush(stream)
+  await Promise.resolve()
+  assert.equal(scans, 2, 'tracked targets do not make assistant streaming relevant')
+
+  ;(targets[0]!.container as unknown as Element).remove()
+  observer.flush(stream)
+  await Promise.resolve()
+  assert.equal(scans, 3, 'detached portal containers are replaced')
+  assert.equal(root.contains(targets[0]!.container as unknown as Element), true)
+  first.bubble.textContent = 'Updated'
+  observer.flush([{ type: 'characterData', target: { parentElement: first.bubble }, addedNodes: [], removedNodes: [] }])
+  await Promise.resolve()
+  assert.equal(targets[0]?.original, 'Updated')
+  first.row.remove()
+  observer.flush([{ type: 'childList', target: wrapper, addedNodes: [], removedNodes: [first.row] }])
+  await Promise.resolve()
+  assert.equal(targets.length, 0)
+  observer.flush()
+  await Promise.resolve()
+  const beforeDispose = scans
+  observer.flush()
+  stop()
+  await Promise.resolve()
+  assert.equal(scans, beforeDispose)
+  assert.equal(observer.connected, false)
+})
+
 test('failure polling attaches the prompt to the matching pending user message and refreshes after a choice', async () => {
+  const { registerSessionTranslationChatUi } = await import('../src/client/session-translation-chat.js')
   const registered = new Map<string, (props: any) => ReactElement>()
   let failures = [{ id: 'failed-second-message', sessionId: 'failure-attachment', record: {
     original: 'Second message', translated: 'Second message', targetLanguage: 'en', bilingual: false, failed: true,
@@ -188,6 +255,7 @@ test('failure polling attaches the prompt to the matching pending user message a
 })
 
 test('the registered pending slot renders portals only for enabled sessions and releases them on disable or unmount', async () => {
+  const { registerSessionTranslationChatUi } = await import('../src/client/session-translation-chat.js')
   const registered = new Map<string, (props: any) => ReactElement>()
   let inputEnabled = true
   const services = {

@@ -43,13 +43,13 @@ export function startWorkspaceSessionLogoDom(
   const visualForAdapter = options.visualForAdapter ?? ((adapterId: string | undefined): ProviderVisual => providerVisual(adapterId, t))
   let disposed = false
   let scanQueued = false
+  let fullScanPending = false
+  const pendingRows = new Set<HTMLElement>()
 
-  const scan = (): void => {
+  const scanRows = (rows: Iterable<HTMLElement>): void => {
     if (disposed || dom === undefined) return
-    // DSH 原生工作区会话行和搜索结果都声明为 treeitem。只读这个稳定语义
-    // 标记，禁止把对话区里的按钮、复制按钮或适配器选择按钮当成会话行。
-    const rows = dom.querySelectorAll<HTMLElement>(WORKSPACE_SESSION_ROW_SELECTOR)
     for (const row of rows) {
+      if (row.isConnected === false) continue
       const sessionId = resolveDshSessionId(row)
       if (sessionId === undefined) continue
       const adapterId = adapterIdForSession(sessionId)
@@ -58,18 +58,66 @@ export function startWorkspaceSessionLogoDom(
     }
   }
 
-  const scheduleScan = (): void => {
+  const scan = (): void => {
+    if (disposed || dom === undefined) return
+    // DSH 原生工作区会话行和搜索结果都声明为 treeitem。只读这个稳定语义
+    // 标记，禁止把对话区里的按钮、复制按钮或适配器选择按钮当成会话行。
+    scanRows(dom.querySelectorAll<HTMLElement>(WORKSPACE_SESSION_ROW_SELECTOR))
+  }
+
+  const flushScan = (): void => {
+    scanQueued = false
+    if (disposed || dom === undefined) {
+      fullScanPending = false
+      pendingRows.clear()
+      return
+    }
+    if (fullScanPending) {
+      fullScanPending = false
+      pendingRows.clear()
+      scan()
+      return
+    }
+    if (pendingRows.size === 0) return
+    const rows = [...pendingRows]
+    pendingRows.clear()
+    scanRows(rows)
+  }
+
+  const enqueueFlush = (): void => {
     if (disposed || scanQueued) return
     scanQueued = true
-    queueMicrotask(() => {
-      scanQueued = false
-      scan()
-    })
+    queueMicrotask(flushScan)
+  }
+
+  const scheduleScan = (): void => {
+    if (disposed) return
+    fullScanPending = true
+    pendingRows.clear()
+    enqueueFlush()
+  }
+
+  const onMutations = (mutations: readonly MutationRecord[]): void => {
+    if (disposed) return
+    if (mutations.length === 0) {
+      scheduleScan()
+      return
+    }
+    const collected = collectAffectedSessionRows(mutations)
+    if (collected === 'full') {
+      scheduleScan()
+      return
+    }
+    if (collected.size === 0) return
+    if (!fullScanPending) {
+      for (const row of collected) pendingRows.add(row)
+    }
+    enqueueFlush()
   }
 
   const observer = dom === undefined || Observer === undefined
     ? undefined
-    : new Observer(scheduleScan)
+    : new Observer(onMutations)
   if (observer !== undefined && dom !== undefined) {
     observer.observe(dom.documentElement, { childList: true, subtree: true })
   }
@@ -81,11 +129,77 @@ export function startWorkspaceSessionLogoDom(
     dispose() {
       if (disposed) return
       disposed = true
+      fullScanPending = false
+      pendingRows.clear()
       observer?.disconnect()
       unsubscribe()
       if (dom !== undefined) removeWorkspaceSessionLogos(dom)
     },
   }
+}
+
+function collectAffectedSessionRows(mutations: readonly MutationRecord[]): Set<HTMLElement> | 'full' {
+  const rows = new Set<HTMLElement>()
+  for (const mutation of mutations) {
+    if (mutation.type !== 'childList') continue
+    if (isLogoOnlyMutation(mutation)) continue
+    const target = asElement(mutation.target)
+    if (target !== null && isInsideNonTreePane(target)) continue
+    if (target !== null) {
+      if (typeof target.closest === 'function') {
+        const closestRow = target.closest<HTMLElement>(WORKSPACE_SESSION_ROW_SELECTOR)
+        if (closestRow !== null) rows.add(closestRow)
+      } else if (typeof target.getAttribute === 'function') {
+        if (target.getAttribute('role') === 'treeitem') rows.add(target as HTMLElement)
+        else return 'full'
+      } else {
+        return 'full'
+      }
+    }
+    for (const node of Array.from(mutation.addedNodes ?? [])) {
+      const element = asElement(node)
+      if (element === null || isLogoNode(element)) continue
+      if (typeof element.getAttribute === 'function' && element.getAttribute('role') === 'treeitem') {
+        rows.add(element as HTMLElement)
+      }
+      if (typeof element.querySelectorAll === 'function') {
+        for (const nested of element.querySelectorAll<HTMLElement>(WORKSPACE_SESSION_ROW_SELECTOR)) rows.add(nested)
+      } else if (typeof element.getAttribute !== 'function') {
+        return 'full'
+      }
+    }
+  }
+  return rows
+}
+
+function asElement(node: unknown): Element | null {
+  if (typeof node !== 'object' || node === null) return null
+  if ((node as { nodeType?: unknown }).nodeType === 1 || typeof (node as { tagName?: unknown }).tagName === 'string') {
+    return node as Element
+  }
+  const parent = (node as { parentElement?: unknown }).parentElement
+  return typeof parent === 'object' && parent !== null ? parent as Element : null
+}
+
+function isLogoNode(element: Element): boolean {
+  return typeof element.getAttribute === 'function' && element.getAttribute(WORKSPACE_SESSION_LOGO_ATTRIBUTE) !== null
+}
+
+function isLogoOnlyMutation(mutation: MutationRecord): boolean {
+  const added = Array.from(mutation.addedNodes ?? [])
+  const removed = Array.from(mutation.removedNodes ?? [])
+  // 只忽略纯新增插件 Logo 的自身写入；外部移除了已注入 Logo 时必须重新扫描补回。
+  if (added.length === 0 || removed.length > 0) return false
+  return added.every((node) => {
+    const element = asElement(node)
+    return element !== null && isLogoNode(element)
+  })
+}
+
+function isInsideNonTreePane(element: Element): boolean {
+  if (typeof element.closest !== 'function') return false
+  if (element.closest('[role="tree"], [role="treeitem"]') !== null) return false
+  return element.closest('[data-conversation-session], [data-sidebar-right-panel]') !== null
 }
 
 /** 移除当前文档中全部由本模块插入的节点。 */

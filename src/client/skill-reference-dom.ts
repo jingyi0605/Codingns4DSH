@@ -9,6 +9,7 @@
 export const SKILL_REFERENCE_ATTRIBUTE = 'data-codingns-skill-reference'
 export const SKILL_REFERENCE_RAW_ATTRIBUTE = 'data-codingns-skill-reference-raw'
 export const SKILL_REFERENCE_STYLE_ID = 'codingns4dsh-skill-reference-style'
+const SKILL_ROW_SELECTOR = '[class*="userRow"], [data-submission-echo]'
 
 const sessionSkillNames = new Map<string, ReadonlySet<string>>()
 const catalogListeners = new Set<() => void>()
@@ -75,6 +76,8 @@ export function startSkillReferenceDom(options: SkillReferenceDomOptions = {}): 
   const getNames = options.getSkillNames ?? getSkillNames
   let disposed = false
   let scanQueued = false
+  let fullScanPending = false
+  const pendingRows = new Set<Element>()
   let observer: MutationObserver | undefined
 
   const observe = (): void => {
@@ -85,8 +88,11 @@ export function startSkillReferenceDom(options: SkillReferenceDomOptions = {}): 
     if (disposed || dom === undefined) return
     observer?.disconnect()
     try {
-      decorateTimelineMessages(dom, getNames())
+      const names = getNames()
+      if (names.size > 0) decorateTimelineMessages(dom, names, fullScanPending ? undefined : pendingRows)
     } finally {
+      fullScanPending = false
+      pendingRows.clear()
       observe()
     }
   }
@@ -99,17 +105,41 @@ export function startSkillReferenceDom(options: SkillReferenceDomOptions = {}): 
     })
   }
 
+  const scheduleFullScan = (): void => {
+    fullScanPending = true
+    scheduleScan()
+  }
+  const onMutations = (records: MutationRecord[] = []): void => {
+    if (disposed) return
+    if (records.length === 0) { scheduleFullScan(); return }
+    if (getNames().size === 0) return
+    for (const record of records) {
+      const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement
+      const row = target?.closest(SKILL_ROW_SELECTOR)
+      if (row != null) pendingRows.add(row)
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue
+        const element = node as Element
+        if (element.matches(SKILL_ROW_SELECTOR)) pendingRows.add(element)
+        for (const addedRow of element.querySelectorAll(SKILL_ROW_SELECTOR)) pendingRows.add(addedRow)
+      }
+    }
+    if (pendingRows.size > 0) scheduleScan()
+  }
+
   if (dom !== undefined) installSkillReferenceStyles(dom)
-  observer = dom === undefined || Observer === undefined ? undefined : new Observer(scheduleScan)
+  observer = dom === undefined || Observer === undefined ? undefined : new Observer(onMutations)
   observe()
-  const unsubscribeCatalog = subscribeSkillCatalog(scheduleScan)
+  const unsubscribeCatalog = subscribeSkillCatalog(scheduleFullScan)
+  fullScanPending = true
   scan()
 
   return {
-    refresh: scheduleScan,
+    refresh: scheduleFullScan,
     dispose() {
       if (disposed) return
       disposed = true
+      pendingRows.clear()
       observer?.disconnect()
       unsubscribeCatalog()
       if (dom !== undefined) removeSkillReferenceNodes(dom)
@@ -118,13 +148,10 @@ export function startSkillReferenceDom(options: SkillReferenceDomOptions = {}): 
   }
 }
 
-function decorateTimelineMessages(dom: Document, names: ReadonlySet<string>): void {
-  const rows = [...dom.querySelectorAll('[class*="userRow"]')]
-  for (const row of dom.querySelectorAll('[data-submission-echo]')) {
-    if (!rows.includes(row)) rows.push(row)
-  }
+function decorateTimelineMessages(dom: Document, names: ReadonlySet<string>, candidates?: ReadonlySet<Element>): void {
+  if (names.size === 0) return
+  const rows = candidates ?? dom.querySelectorAll(SKILL_ROW_SELECTOR)
   const byLowerName = new Map([...names].map((name) => [name.toLocaleLowerCase(), name]))
-  if (byLowerName.size === 0) return
   for (const row of rows) {
     const bubble = row.querySelector('[class*="bubble"]') ?? row.querySelector('[class*="preview"]')
     if (bubble !== null) decorateTimelineNode(bubble, dom, byLowerName)

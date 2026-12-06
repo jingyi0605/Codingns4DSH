@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { decorateMagpieModels, type NativeModelCatalogEntry } from '../src/client/native-model-translation-menu.js'
+import { decorateMagpieModels, watchNativeModelMenu, type NativeModelCatalogEntry } from '../src/client/native-model-translation-menu.js'
 import { createMagpieModelTagNode, MagpieModelTag, magpieModelLogoUrl } from '../src/client/magpie-model-tag.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -181,4 +181,73 @@ test('Magpie provider text is shared by React, native DSH and imperative model t
   assert.equal(row.children[1]!.textContent, 'renamed-provider', 'existing tags refresh when provider data changes')
   decorateMagpieModels(menu as never, [{ id: 'tlp/shared-model', name: 'Shared Model', source: 'magpie' }], document as never)
   assert.equal(row.children[1]!.textContent, '', 'older Hosts without provider fields retain logo-only tags')
+})
+
+test('native menu observer ignores closed-menu streaming, batches open-menu scans and stops on dispose', async () => {
+  let callback: (records: unknown[]) => void = () => undefined
+  let scans = 0
+  let expanded = false
+  const trigger = { getAttribute: (name: string) => name === 'aria-expanded' ? String(expanded) : 'models' }
+  const menu = new FakeElement('div')
+  menu.append(modelRow('auto/model', 'Model'))
+  const document = {
+    body: new FakeElement('body'),
+    defaultView: {
+      MutationObserver: class {
+        constructor(cb: typeof callback) { callback = cb }
+        observe() {}
+        disconnect() {}
+      },
+      Event,
+      dispatchEvent() {},
+    },
+    getElementById: () => menu,
+    createElement: (tag: string) => new FakeElement(tag),
+  }
+  const anchor = {
+    ownerDocument: document,
+    closest: () => { scans++; return { querySelector: () => trigger } },
+  }
+  const stop = watchNativeModelMenu(anchor as never, () => undefined,
+    () => [{ id: 'auto/model', name: 'Model', source: 'magpie' }], false)
+  assert.equal(scans, 1)
+  const assistant = new FakeElement('div')
+  const stream = [{ type: 'childList', target: assistant, addedNodes: [new FakeElement('span')], removedNodes: [] }]
+  callback(stream)
+  callback([{ type: 'childList', target: document.body, addedNodes: [assistant], removedNodes: [] }])
+  await Promise.resolve()
+  assert.equal(scans, 1)
+  const wrapper = new FakeElement('div')
+  wrapper.append(menu)
+  menu.setAttribute('role', 'menu')
+  callback([{ type: 'childList', target: document.body, addedNodes: [wrapper], removedNodes: [] }])
+  callback([])
+  assert.equal(scans, 1)
+  await Promise.resolve()
+  assert.equal(scans, 2)
+  expanded = true
+  callback([{ type: 'attributes', target: trigger, attributeName: 'aria-expanded' }])
+  callback(stream)
+  await Promise.resolve()
+  assert.equal(scans, 3)
+  assert.equal(menu.querySelectorAll('[data-codingns-magpie-model-tag]').length, 1)
+  callback(stream)
+  await Promise.resolve()
+  assert.equal(scans, 3, 'open menu ignores unrelated streaming mutations outside menu/composer')
+  const newRow = modelRow('auto/model', 'Model 2')
+  menu.append(newRow)
+  callback([{ type: 'childList', target: menu, addedNodes: [newRow], removedNodes: [] }])
+  await Promise.resolve()
+  assert.equal(scans, 4, 'menu childList mutations still trigger decoration')
+  expanded = false
+  callback([{ type: 'attributes', target: trigger, attributeName: 'role' }])
+  await Promise.resolve()
+  assert.equal(scans, 5)
+  callback([{ type: 'childList', target: document.body, addedNodes: [], removedNodes: [wrapper] }])
+  await Promise.resolve()
+  assert.equal(scans, 6)
+  callback([])
+  stop()
+  await Promise.resolve()
+  assert.equal(scans, 6)
 })

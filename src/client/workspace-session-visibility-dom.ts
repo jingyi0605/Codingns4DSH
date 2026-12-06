@@ -77,6 +77,8 @@ export function startWorkspaceSessionVisibilityDom(
   let showHiddenWorkspaces = false
   let menuRescanTimer: ReturnType<typeof globalThis.setTimeout> | undefined
   let knownNativeMenus = new Set<HTMLElement>()
+  const boundFilterTriggers = new Map<HTMLElement, () => void>()
+  const boundWorkspaceMenuTriggers = new Map<HTMLElement, () => void>()
   let changeSequence = 0
   const menuWorkspaceIds = new WeakMap<HTMLElement, string>()
 
@@ -133,16 +135,23 @@ export function startWorkspaceSessionVisibilityDom(
     if (disposed || dom === undefined) return
     observer?.disconnect()
     try {
-      clearHiddenWorkspaceNodes(dom)
       if (!showHiddenWorkspaces) removeVisibilityEntries(dom)
       const workspaces = options.readNativeWorkspaceSnapshot?.()?.items ?? fallbackWorkspaces
       const headers = findWorkspaceHeaders(dom)
+      const workspaceIdCache = new Map<Element, string | undefined>()
+      const resolveCachedWorkspaceId = (element: Element): string | undefined => {
+        if (workspaceIdCache.has(element)) return workspaceIdCache.get(element)
+        const id = resolveWorkspaceId(element)
+        workspaceIdCache.set(element, id)
+        return id
+      }
       const workspaceIds = new Set(workspaces.map((workspace) => workspace.workspaceId))
+      const desiredHiddenContainers = new Set<HTMLElement>()
       for (const header of headers) {
-        const workspaceId = resolveWorkspaceId(header)
+        const workspaceId = resolveCachedWorkspaceId(header)
         if (workspaceId === undefined) continue
         workspaceIds.add(workspaceId)
-        if (options.contextMenus === undefined) bindWorkspaceMenuTriggers(header, workspaceId, () => {
+        if (options.contextMenus === undefined) bindWorkspaceMenuTriggers(header, workspaceId, boundWorkspaceMenuTriggers, () => {
           activeMenuWorkspaceId = workspaceId
           activeFilterTrigger = undefined
           activeMenuKind = 'workspace'
@@ -152,20 +161,35 @@ export function startWorkspaceSessionVisibilityDom(
           scheduleScan()
           scheduleMenuRescan()
         })
-        if (hiddenWorkspaceIds.has(workspaceId)) markWorkspaceHidden(header, workspaceId)
+        if (hiddenWorkspaceIds.has(workspaceId)) {
+          const hiddenContainer = narrowWorkspaceContainer(header, workspaceId, resolveCachedWorkspaceId)
+          desiredHiddenContainers.add(hiddenContainer)
+          markWorkspaceHidden(hiddenContainer, workspaceId)
+        }
       }
-      bindWorkspaceFilterTriggers(dom, (trigger) => {
-        if (suppressFilterTrigger) return
-        activeFilterTrigger = trigger
-        // 筛选菜单不属于某个工作区；清掉上一次工作区菜单留下的 ID，
-        // 避免筛选菜单关闭后再次打开时沿用旧上下文。
-        activeMenuWorkspaceId = undefined
-        activeMenuKind = 'filter'
-        menuContextPending = true
-        scheduleScan()
-        scheduleMenuRescan()
-      })
-      const menus = findWorkspaceMenus(dom)
+      restoreUnneededHiddenWorkspaceNodes(dom, desiredHiddenContainers)
+      for (const [trigger, listener] of [...boundFilterTriggers]) {
+        if (!isNodeInDocument(dom, trigger)) {
+          trigger.removeEventListener?.('click', listener)
+          trigger.removeAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE)
+          boundFilterTriggers.delete(trigger)
+        }
+      }
+      if (boundFilterTriggers.size === 0) {
+        bindWorkspaceFilterTriggers(dom, boundFilterTriggers, (trigger) => {
+          if (suppressFilterTrigger) return
+          activeFilterTrigger = trigger
+          // 筛选菜单不属于某个工作区；清掉上一次工作区菜单留下的 ID，
+          // 避免筛选菜单关闭后再次打开时沿用旧上下文。
+          activeMenuWorkspaceId = undefined
+          activeMenuKind = 'filter'
+          menuContextPending = true
+          scheduleScan()
+          scheduleMenuRescan()
+        })
+      }
+      const allowMenuFallback = menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0
+      const menus = findWorkspaceMenus(dom, allowMenuFallback)
       knownNativeMenus = new Set(menus)
       // 操作栏里误挂的“显示隐藏的工作区”不在菜单节点内，每次扫描都清掉。
       removeStrayFilterActions(dom)
@@ -222,6 +246,11 @@ export function startWorkspaceSessionVisibilityDom(
     if (mutations.length > 0 && mutations.every((mutation) => (
       isVisibilityMutation(mutation.target) || isNativeMenuMutation(mutation.target, knownNativeMenus)
     ))) return
+    if (mutations.length > 0 && !hasRelevantVisibilityMutation(
+      mutations,
+      menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0,
+      boundFilterTriggers.size === 0 || [...boundFilterTriggers.keys()].some((trigger) => !isNodeInDocument(dom, trigger)),
+    )) return
     scanQueued = true
     queueMicrotask(() => {
       scanQueued = false
@@ -263,6 +292,16 @@ export function startWorkspaceSessionVisibilityDom(
       observer?.disconnect()
       if (menuRescanTimer !== undefined) globalThis.clearTimeout(menuRescanTimer)
       knownNativeMenus = new Set()
+      for (const [trigger, listener] of boundFilterTriggers) {
+        trigger.removeEventListener?.('click', listener)
+        trigger.removeAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE)
+      }
+      boundFilterTriggers.clear()
+      for (const [trigger, listener] of boundWorkspaceMenuTriggers) {
+        trigger.removeEventListener?.('click', listener)
+        trigger.removeAttribute('data-codingns-hidden-menu-bound')
+      }
+      boundWorkspaceMenuTriggers.clear()
       if (dom !== undefined) {
         clearHiddenWorkspaceNodes(dom)
         removeVisibilityEntries(dom)
@@ -293,13 +332,21 @@ function normalizeIds(ids: readonly string[]): string[] {
   }))]
 }
 
-function bindWorkspaceMenuTriggers(header: HTMLElement, workspaceId: string, rememberWorkspace: () => void): void {
+function bindWorkspaceMenuTriggers(
+  header: HTMLElement,
+  workspaceId: string,
+  boundTriggers: Map<HTMLElement, () => void>,
+  rememberWorkspace: () => void,
+): void {
   const elements = [header, ...header.querySelectorAll<HTMLElement>('button,[role="button"]')]
   for (const element of elements) {
     if (element === header || !isWorkspaceMenuTrigger(element)) continue
-    if (element.getAttribute('data-codingns-hidden-menu-bound') === workspaceId) continue
+    if (element.getAttribute('data-codingns-hidden-menu-bound') === workspaceId && boundTriggers.has(element)) continue
+    const previous = boundTriggers.get(element)
+    if (previous !== undefined) element.removeEventListener?.('click', previous)
     element.setAttribute('data-codingns-hidden-menu-bound', workspaceId)
     element.addEventListener('click', rememberWorkspace)
+    boundTriggers.set(element, rememberWorkspace)
   }
 }
 
@@ -309,15 +356,92 @@ function isWorkspaceMenuTrigger(element: HTMLElement): boolean {
   return WORKSPACE_MENU_PATTERN.test(label)
 }
 
+function hasRelevantVisibilityMutation(
+  mutations: readonly MutationRecord[],
+  watchingMenus: boolean,
+  needsFilterTrigger: boolean,
+): boolean {
+  for (const mutation of mutations) {
+    if (mutation.type === 'attributes') {
+      const target = mutation.target
+      if (!isElementLike(target) || typeof target.getAttribute !== 'function') return true
+      if (target.getAttribute('role') === 'treeitem'
+        || target.getAttribute(MENU_ATTRIBUTE) === 'menu'
+        || target.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true'
+        || target.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null) return true
+      continue
+    }
+    if (mutation.type !== 'childList') continue
+    const target = isElementLike(mutation.target)
+      ? mutation.target
+      : (mutation.target as { parentElement?: Element | null } | null)?.parentElement ?? null
+    if (target !== null && isInsideNonSidebarPane(target)) continue
+    if (watchingMenus) return true
+    if (target !== null && isSidebarOrMenuContext(target)) return true
+    if (hasVisibilityRelevantNodes(mutation.addedNodes, needsFilterTrigger)
+      || hasVisibilityRelevantNodes(mutation.removedNodes, false)) return true
+  }
+  return false
+}
+
+function isElementLike(node: unknown): node is Element {
+  return typeof node === 'object' && node !== null && (
+    (node as { nodeType?: unknown }).nodeType === 1
+    || typeof (node as { tagName?: unknown }).tagName === 'string'
+  )
+}
+
+function isInsideNonSidebarPane(element: Element): boolean {
+  if (typeof element.closest !== 'function') return false
+  if (element.closest('[role="tree"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]') !== null) return false
+  return element.closest('[data-conversation-session], [data-sidebar-right-panel]') !== null
+}
+
+function isSidebarOrMenuContext(element: Element): boolean {
+  if (typeof element.closest !== 'function') return true
+  return element.closest('[role="tree"], [role="treeitem"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]') !== null
+}
+
+const VISIBILITY_RELEVANT_NODE_SELECTOR = `[role="tree"], [role="treeitem"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content], [${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}], [${WORKSPACE_SESSION_HIDDEN_FILTER_ATTRIBUTE}]`
+
+function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefined, checkButtons: boolean): boolean {
+  if (nodes === undefined || nodes.length === 0) return false
+  for (const node of Array.from(nodes)) {
+    if (!isElementLike(node)) continue
+    if (typeof node.getAttribute === 'function') {
+      const role = node.getAttribute('role')
+      if (role === 'tree' || role === 'treeitem' || role === 'menu' || role === 'listbox'
+        || node.getAttribute('data-menu-content') !== null
+        || node.getAttribute('data-radix-menu-content') !== null
+        || node.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null
+        || node.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_ATTRIBUTE) !== null
+        || node.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true') return true
+    }
+    if (typeof node.querySelector === 'function') {
+      if (node.querySelector(VISIBILITY_RELEVANT_NODE_SELECTOR) !== null) return true
+      if (node.querySelector(`[${WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE}]`) !== null) return true
+      if (checkButtons && (node.tagName === 'BUTTON' || node.querySelector('button,[role="button"]') !== null)) return true
+    } else {
+      return true
+    }
+  }
+  return false
+}
+
 function bindWorkspaceFilterTriggers(
   dom: Pick<Document, 'querySelectorAll'>,
+  boundTriggers: Map<HTMLElement, () => void>,
   rememberFilter: (trigger: HTMLElement) => void,
 ): void {
   for (const element of dom.querySelectorAll<HTMLElement>('button,[role="button"]')) {
     if (!isWorkspaceFilterTrigger(element)) continue
-    if (element.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true') continue
+    if (element.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true' && boundTriggers.has(element)) continue
+    const previous = boundTriggers.get(element)
+    if (previous !== undefined) element.removeEventListener?.('click', previous)
+    const listener = (): void => rememberFilter(element)
     element.setAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE, 'true')
-    element.addEventListener('click', () => rememberFilter(element))
+    element.addEventListener('click', listener)
+    boundTriggers.set(element, listener)
   }
 }
 
@@ -338,26 +462,34 @@ function containsFilterTrigger(element: HTMLElement): boolean {
   })
 }
 
-function findWorkspaceMenus(dom: Pick<Document, 'querySelectorAll'>): HTMLElement[] {
+function findWorkspaceMenus(dom: Pick<Document, 'querySelectorAll'>, allowFallback = false): HTMLElement[] {
   const explicit = [...dom.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]')]
-  if (explicit.length > 0) return explicit
-  // 某些 DSH 构建不会给 Portal 菜单设置 role。不能遍历页面所有 div 并对每个
-  // 节点读取 textContent，那会在长会话页面上反复遍历整棵消息树，退化为 O(N²)。
-  // 从已有菜单项向上聚合少量候选容器，复杂度只和菜单项数量及祖先深度有关。
+  if (explicit.length > 0 || !allowFallback) return explicit
+  // 某些 DSH 构建不会给 Portal 菜单设置 role。只在用户刚打开工作区/筛选菜单时
+  // 才启用回退聚合，并跳过页面根容器、工作区树和长对话流，避免读取整棵消息树文本。
   const itemSelector = 'button,[role="menuitem"],[role="menuitemcheckbox"]'
   const counts = new Map<HTMLElement, number>()
   for (const item of dom.querySelectorAll<HTMLElement>(itemSelector)) {
     let current = item.parentElement
     for (let depth = 0; depth < 8 && current !== null; depth += 1, current = current.parentElement) {
+      if (isNonMenuContainer(current)) break
       counts.set(current, (counts.get(current) ?? 0) + 1)
     }
   }
-  const candidates = [...counts.keys()].filter((element) => (
-    (counts.get(element) ?? 0) >= 3
+  const candidates = [...counts.keys()].filter((element) => {
+    const count = counts.get(element) ?? 0
+    return count >= 3
+      && count <= 40
       && isWorkspaceFilterMenu(element)
       && !containsFilterTrigger(element)
-  ))
+  })
   return candidates.filter((element) => !candidates.some((other) => other !== element && element.contains(other)))
+}
+
+function isNonMenuContainer(element: HTMLElement): boolean {
+  if (element.tagName === 'HTML' || element.tagName === 'BODY' || element.tagName === 'MAIN') return true
+  if (element.getAttribute('role') === 'tree') return true
+  return element.hasAttribute('data-conversation-session') || element.hasAttribute('data-sidebar-right-panel')
 }
 
 /**
@@ -519,7 +651,15 @@ function closeFilterMenu(
 }
 
 function isDomNodeConnected(node: HTMLElement): boolean {
-  return node.parentElement !== null || node.isConnected === true
+  if (typeof node.isConnected === 'boolean') return node.isConnected
+  return node.parentElement !== null
+}
+
+function isNodeInDocument(dom: Document | undefined, node: HTMLElement): boolean {
+  if (typeof node.isConnected === 'boolean') return node.isConnected
+  const root = dom?.documentElement ?? dom?.body ?? null
+  if (root !== null && typeof root.contains === 'function') return root.contains(node)
+  return node.parentElement !== null
 }
 
 function updateFilterMenuCheckmark(
@@ -666,18 +806,25 @@ function createCheckIcon(dom: Pick<Document, 'createElement'>): Element {
   return icon
 }
 
-function markWorkspaceHidden(header: HTMLElement, workspaceId: string): void {
-  const container = narrowWorkspaceContainer(header, workspaceId)
-  if (container.hasAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)) return
+function markWorkspaceHidden(container: HTMLElement, workspaceId: string): void {
+  if (container.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) === workspaceId
+    && container.hidden === true
+    && container.style.display === 'none') return
+  if (!container.hasAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)) {
+    container.dataset.codingnsHiddenDisplay = container.style.display
+    container.dataset.codingnsHiddenValue = container.hidden ? 'true' : 'false'
+  }
   container.setAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE, workspaceId)
-  container.dataset.codingnsHiddenDisplay = container.style.display
-  container.dataset.codingnsHiddenValue = container.hidden ? 'true' : 'false'
   container.hidden = true
   container.style.display = 'none'
 }
 
-function narrowWorkspaceContainer(header: HTMLElement, workspaceId: string): HTMLElement {
-  const candidate = findWorkspaceContainer(header, workspaceId)
+function narrowWorkspaceContainer(
+  header: HTMLElement,
+  workspaceId: string,
+  resolveId: (element: Element) => string | undefined = resolveWorkspaceId,
+): HTMLElement {
+  const candidate = findWorkspaceContainer(header, workspaceId, resolveId)
   if (candidate === null) return header
   const nestedHeaders = candidate.querySelectorAll('[role="treeitem"][aria-expanded]').length
   const isBroadContainer = candidate.tagName === 'BODY'
@@ -697,15 +844,28 @@ function closestWorkspaceContainer(header: HTMLElement): HTMLElement {
   return parent
 }
 
+function restoreHiddenWorkspaceNode(node: HTMLElement): void {
+  const display = node.dataset.codingnsHiddenDisplay ?? ''
+  const hidden = node.dataset.codingnsHiddenValue === 'true'
+  node.hidden = hidden
+  node.style.display = display
+  delete node.dataset.codingnsHiddenDisplay
+  delete node.dataset.codingnsHiddenValue
+  node.removeAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)
+}
+
+function restoreUnneededHiddenWorkspaceNodes(
+  dom: Pick<Document, 'querySelectorAll'>,
+  desiredHiddenContainers: ReadonlySet<HTMLElement>,
+): void {
+  for (const node of dom.querySelectorAll<HTMLElement>(`[${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}]`)) {
+    if (!desiredHiddenContainers.has(node)) restoreHiddenWorkspaceNode(node)
+  }
+}
+
 function clearHiddenWorkspaceNodes(dom: Pick<Document, 'querySelectorAll'>): void {
   for (const node of dom.querySelectorAll<HTMLElement>(`[${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}]`)) {
-    const display = node.dataset.codingnsHiddenDisplay ?? ''
-    const hidden = node.dataset.codingnsHiddenValue === 'true'
-    node.hidden = hidden
-    node.style.display = display
-    delete node.dataset.codingnsHiddenDisplay
-    delete node.dataset.codingnsHiddenValue
-    node.removeAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)
+    restoreHiddenWorkspaceNode(node)
   }
 }
 
