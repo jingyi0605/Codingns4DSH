@@ -7,9 +7,11 @@ import { useState } from 'react'
 import type { ReactElement, ReactPortal } from 'react'
 import { MagpieContextMeter } from '../src/client/magpie-context-meter.js'
 import { AntigravityContextMeter } from '../src/client/antigravity-context-meter.js'
+import type { CodingNsRpcResult } from '../src/client/features/types.js'
 import { getMagpieContextStore } from '../src/client/magpie-context-store.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from '../src/client/locale.js'
 import { en, zh } from '../src/client/locales/magpie.js'
+import { dshThemeColor } from '../src/client/theme.js'
 import type { MagpieContextSession } from '../src/shared/contracts/magpie-management.js'
 import { createHookRenderer } from './fixtures/react-hook-renderer.js'
 
@@ -154,12 +156,18 @@ for (const cacheRate of [null, 0] as const) test(`Magpie context panel renders c
   }
 })
 
-test('Antigravity shows context details in the Desktop rc.5 panel over the Fetch route', t =>
-  assertAntigravityNativePanel(t, 'A6Bq1a', true))
-test('Antigravity shows context details in the Stage0 rc.5 panel over the native channel', t =>
-  assertAntigravityNativePanel(t, 'JObwrW', false))
+type AntigravityProps = Parameters<typeof AntigravityContextMeter>[0]
+type AntigravityElement = ReactElement<AntigravityProps, (props: AntigravityProps) => ReactElement>
 
-async function assertAntigravityNativePanel(t: TestContext, classPrefix: string, fetchFallback: boolean) {
+const usageLabel = '上下文已用'
+const compactionLabel = '自动压缩'
+const contextWindow = 1_048_576
+const compactionThreshold = 512_000
+const initialPressure = 128_000
+const completeBreakdown = { systemTokens: 3_670, toolsTokens: 6_959, messageTokens: 1_825 }
+const breakdownTotal = 12_454
+
+function setupAntigravityPanel(t: TestContext, { classPrefix = 'JObwrW', fetchFallback = false, capacityKnown = true, portalWrapper = false } = {}) {
   const { body, dock, anchor, restore } = setupDom()
   nativeContext(dock, classPrefix).parentElement!.styleValues.set('anchor-name', '--dsh-context-current')
   const otherDock = new ContextElement('[data-composer-dock]')
@@ -178,69 +186,376 @@ async function assertAntigravityNativePanel(t: TestContext, classPrefix: string,
   body.append(modelDialog)
   const locale = { ...contextLocale('zh'), bind: () => resolveCodingNsTranslator() }
   const requests: Array<{ channel: string; endpoint: string; payload: unknown }> = []
-  let breakdown: Partial<Record<'systemTokens' | 'toolsTokens' | 'messageTokens', number>> = {
-    systemTokens: 3_670, toolsTokens: 6_959, messageTokens: 1_825,
-  }
-  const rpc = { async call(channel: string, endpoint: string, payload: unknown) {
+  const pending: Array<{ signal: AbortSignal; resolve: (result: CodingNsRpcResult) => void }> = []
+  const rpc = { async call(channel: string, endpoint: string, payload: unknown, signal?: AbortSignal) {
     requests.push({ channel, endpoint, payload })
     if (fetchFallback && channel === '/codingns') throw new Error('HTTP 404')
-    return { ok: true as const, value: { compactionThreshold: 512_000, breakdown } }
+    assert.ok(signal, 'context reads must be cancellable')
+    const { promise, resolve } = Promise.withResolvers<CodingNsRpcResult>()
+    pending.push({ signal, resolve })
+    return promise
   } }
-  const component = AntigravityContextMeter({
-    locale, sessionId: 'agy-session', rpc, pressureTokens: 128_000, contextWindow: 1_048_576,
-  }) as ReactElement<any, any>
-  const view = createHookRenderer(() => {
-    const output = component.type(component.props)
-    ;(output as { ref: { current: ContextElement } }).ref.current = anchor
+  let props: AntigravityProps = {
+    locale, sessionId: 'agy-session', rpc, pressureTokens: initialPressure,
+    ...(capacityKnown ? { contextWindow } : {}),
+  }
+  const view = createHookRenderer((props: AntigravityProps) => {
+    const component = AntigravityContextMeter(props) as AntigravityElement
+    const output = component.type(component.props) as ReactElement<{
+      ref: { current: ContextElement }
+      children: (ReactPortal & { containerInfo: ContextElement }) | null
+    }>
+    output.props.ref.current = anchor
     return output
-  }, {})
+  }, props, { checkHookOrder: true })
   t.after(() => { view.dispose(); restore() })
-  assert.equal(view.render().props.children, null)
-  assert.equal(requests.length, 0)
-  const panel = new ContextElement(`.${classPrefix}_panel`)
-  panel.setAttribute('role', 'dialog')
-  panel.styleValues.set('position-anchor', '--dsh-context-current')
-  body.append(panel)
-  ContextObserver.instances[0]!.flush()
-  const portal = view.render().props.children as ReactPortal
-  assert.equal(portal.containerInfo, panel)
-  const summary = portal.children as ReactElement<any, any>
-  const summaryView = createHookRenderer(summary.type, summary.props)
-  t.after(() => summaryView.dispose())
-  const [style, capacity, row] = summaryView.render().props.children
-  assert.match(style.props.children, /\[role="dialog"\]:has\(> \[data-codingns-antigravity-summary\]\) > div:nth-child\(-n \+ 2\)/u)
-  const capacityMarkup = renderToStaticMarkup(capacity)
-  assert.match(capacityMarkup, /上下文已用<strong[^>]*> 12%<\/strong><\/span><strong[^>]*>~128K \/ 1M<\/strong>/u)
-  assert.match(capacityMarkup, /aria-valuemax="1048576" aria-valuenow="128000"/u)
-  const threshold = createHookRenderer(row.type, row.props)
-  t.after(() => threshold.dispose())
-  assert.equal(threshold.render(), null)
+  assert.equal(view.render().props.children, null, 'other composers and model dialogs must stay untouched')
+
+  function open() {
+    const panel = new ContextElement(`.${classPrefix}_panel`)
+    panel.setAttribute('role', 'dialog')
+    panel.styleValues.set('position-anchor', '--dsh-context-current')
+    let host: ContextElement = panel
+    let portalObserver: ContextObserver | undefined
+    if (portalWrapper) {
+      const portalLayer = new ContextElement('[data-document-portal]')
+      portalLayer.setAttribute('data-document-portal', '')
+      body.append(portalLayer)
+      ContextObserver.instances[0]!.flush()
+      portalObserver = ContextObserver.instances.find(instance => instance.target === portalLayer)
+      assert.ok(portalObserver?.connected, 'portal wrapper must be observed for delayed dialog commits')
+      portalLayer.append(panel)
+      portalObserver.flush()
+      host = portalLayer
+    } else {
+      body.append(panel)
+      ContextObserver.instances[0]!.flush()
+    }
+    const getSummary = () => {
+      const portal = view.render(props).props.children
+      assert.equal(portal?.containerInfo, panel)
+      return portal.children as AntigravityElement
+    }
+    const summary = getSummary()
+    let firstRender: ReactElement | undefined
+    const summaryView = createHookRenderer((props: AntigravityProps) => {
+      const output = summary.type(props)
+      firstRender ??= output
+      return output
+    }, summary.props, { checkHookOrder: true })
+    t.after(() => summaryView.dispose())
+    return {
+      render(nextProps: Partial<AntigravityProps> = {}, { beforeEffects = false } = {}) {
+        props = { ...props, ...nextProps }
+        firstRender = undefined
+        const settled = summaryView.render(getSummary().props)
+        return renderToStaticMarkup(beforeEffects ? firstRender! : settled)
+      },
+      close() {
+        host.remove()
+        ContextObserver.instances[0]!.flush()
+        if (portalObserver !== undefined) {
+          assert.equal(portalObserver.connected, false, 'removing a portal wrapper must disconnect its observer')
+        }
+        assert.equal(view.render().props.children, null)
+        summaryView.dispose()
+      },
+    }
+  }
+
+  return { open, requests, pending }
+}
+
+function progressTrack(markup: string, label: string, used: number, limit: number): { attrs: string; fill: string } {
+  const bars = [...markup.matchAll(/<div ([^>]*\brole="progressbar"[^>]*)>((?:<div [^>]+><\/div>)*)<\/div>/gu)]
+  const matches = bars.filter(([, attrs]) => attrs!.includes(`aria-label="${label}"`))
+  assert.equal(matches.length, 1, `expected one progressbar labelled ${label}`)
+  const [, attrs, fill] = matches[0]!
+  for (const attribute of ['aria-valuemin="0"', `aria-valuemax="${limit}"`, `aria-valuenow="${used}"`]) {
+    assert.ok(attrs!.includes(attribute), `${label} must have ${attribute}`)
+  }
+  return { attrs: attrs!, fill: fill! }
+}
+
+function progressFill(markup: string, label: string, used: number, limit: number): string {
+  return progressTrack(markup, label, used, limit).fill
+}
+
+function fillWidth(fill: string): number {
+  const width = /[";]width:([\d.]+)%[;"]/u.exec(fill)
+  assert.ok(width, 'fill width must be a percentage')
+  return Number(width[1])
+}
+
+function assertPercent(actual: number, expected: number) {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `expected ${expected}%, got ${actual}%`)
+}
+
+function assertSolidFill(fill: string, percent: number, color: string) {
+  assert.match(fill, /^<div [^>]+><\/div>$/u)
+  assert.doesNotMatch(fill, /data-codingns-antigravity-(?:fill|segment)/u)
+  assertPercent(fillWidth(fill), percent)
+  assert.ok(fill.includes(`background:${color}"`))
+}
+
+function assertSegmentedProgress(
+  markup: string,
+  label: string,
+  pressure: number,
+  limit: number,
+  shares: Record<string, number>,
+) {
+  const used = Math.min(pressure, limit)
+  const percent = used / limit * 100
+  const { attrs, fill } = progressTrack(markup, label, used, limit)
+  for (const style of ['display:flex', 'gap:2px']) {
+    assert.match(attrs, new RegExp(`[";]${style}[;"]`, 'u'))
+  }
+  const segments = fill.match(/<div [^>]+><\/div>/gu)
+  assert.ok(segments && segments.length > 0, `${label} must render segmented bars`)
+  assert.deepEqual(segments.map(segment => /data-codingns-antigravity-segment="([^"]+)"/u.exec(segment)?.[1]), Object.keys(shares))
+  for (const segment of segments) {
+    assert.match(segment, /[";]flex:0 1 auto[;"]/u)
+    assert.match(segment, /[";]min-width:2px[;"]/u)
+    assert.match(segment, /[";]border-radius:1px[;"]/u)
+  }
+  const widths = segments.map(fillWidth)
+  Object.values(shares).forEach((share, index) => assertPercent(widths[index]!, percent * share))
+  assertPercent(widths.reduce((sum, width) => sum + width, 0), percent)
+  return segments
+}
+
+function assertSegmentedUsage(markup: string, pressure: number, shares: Record<string, number>) {
+  return assertSegmentedProgress(markup, usageLabel, pressure, contextWindow, shares)
+}
+
+function assertSegmentedCompaction(markup: string, pressure: number, shares: Record<string, number>) {
+  return assertSegmentedProgress(markup, compactionLabel, pressure, compactionThreshold, shares)
+}
+
+const completeShares = {
+  systemTokens: completeBreakdown.systemTokens / breakdownTotal,
+  toolsTokens: completeBreakdown.toolsTokens / breakdownTotal,
+  messageTokens: completeBreakdown.messageTokens / breakdownTotal,
+}
+
+test('Antigravity shows context details in the Desktop rc.5 panel over the Fetch route', t =>
+  assertAntigravityNativePanel(t, 'A6Bq1a', true))
+test('Antigravity shows context details in the Stage0 rc.5 panel over the native channel', t =>
+  assertAntigravityNativePanel(t, 'JObwrW', false))
+test('Antigravity shows context details inside a DSH 0.2.3 data-document-portal wrapper', t =>
+  assertAntigravityNativePanel(t, 'JObwrW', false, true))
+
+async function assertAntigravityNativePanel(t: TestContext, classPrefix: string, fetchFallback: boolean, portalWrapper = false) {
+  const { open, requests, pending } = setupAntigravityPanel(t, { classPrefix, fetchFallback, portalWrapper })
+  await setImmediate()
+  assert.deepEqual(requests, [], 'a closed popup must not request context details')
+  const panel = open()
+  const beforeResponse = panel.render()
+  assert.match(beforeResponse, /\[role="dialog"\]:has\(> \[data-codingns-antigravity-summary\]\) > div:nth-child\(-n \+ 2\)/u)
+  assert.match(beforeResponse, /上下文已用<strong[^>]*> 12%<\/strong><\/span><strong[^>]*>~128K \/ 1M<\/strong>/u)
+  assert.doesNotMatch(beforeResponse, /data-codingns-antigravity-(?:compaction|breakdown)/u)
+  assertSolidFill(progressFill(beforeResponse, usageLabel, initialPressure, contextWindow),
+    initialPressure / contextWindow * 100, dshThemeColor.accent)
   await setImmediate()
   assert.deepEqual(requests, [
     { channel: '/codingns', endpoint: 'cli/session/antigravity-context', payload: { sessionId: 'agy-session' } },
     ...(fetchFallback ? [{ channel: '/api', endpoint: 'codingns/cli/session/antigravity-context', payload: { sessionId: 'agy-session' } }] : []),
   ])
-  const markup = renderToStaticMarkup(threshold.render())
+  assert.equal(pending.length, 1)
+  assertSolidFill(progressFill(panel.render(), usageLabel, initialPressure, contextWindow),
+    initialPressure / contextWindow * 100, dshThemeColor.accent)
+  pending[0]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+  await setImmediate()
+  const markup = panel.render()
+  const segments = assertSegmentedUsage(markup, initialPressure, completeShares)
+  const legend = [...markup.matchAll(/<dt[^>]*><span aria-hidden="true" style="[^"]*background:([^"]+)"><\/span>([^<]+)<\/dt>/gu)]
+  assert.deepEqual(legend.map(([, , label]) => label), ['系统提示词', '工具定义', '对话消息'])
+  for (const [index, themePart] of ['system', 'tools', 'messages'].entries()) {
+    const color = legend[index]![1]!
+    assert.ok(color.startsWith(`var(--dsw-alias-chart-${themePart},`))
+    assert.ok(segments[index]!.includes(`background:${color}"`), `${themePart} segment and legend must use the same color`)
+  }
   assert.match(markup, /自动压缩<strong[^>]*> 25%<\/strong><\/span><strong[^>]*>~128K \/ 512K<\/strong>/u)
-  assert.ok(markup.includes(`title="${(128_000).toLocaleString()} / ${(512_000).toLocaleString()}"`))
-  assert.match(markup, /role="progressbar"[^>]*aria-valuemax="512000" aria-valuenow="128000"/u)
-  assert.match(markup, /width:25%/u)
-  assert.match(markup, /AGY 上下文构成估算/u)
+  assert.ok(markup.includes(`title="${initialPressure.toLocaleString()} / ${compactionThreshold.toLocaleString()}"`))
+  const compactionSegments = assertSegmentedCompaction(markup, initialPressure, completeShares)
+  for (const [index, themePart] of ['system', 'tools', 'messages'].entries()) {
+    const color = legend[index]![1]!
+    assert.ok(compactionSegments[index]!.includes(`background:${color}"`), `${themePart} compaction segment and legend must use the same color`)
+  }
+  assert.doesNotMatch(markup, /AGY 上下文构成估算/u)
   assert.match(markup, /系统提示词<\/dt><dd[^>]*>~3\.7K<\/dd>/u)
   assert.match(markup, /工具定义<\/dt><dd[^>]*>~7K<\/dd>/u)
   assert.match(markup, /对话消息<\/dt><dd[^>]*>~1\.8K<\/dd>/u)
-  breakdown = {}
-  const overThreshold = renderToStaticMarkup(threshold.render({ ...row.props, pressureTokens: 540_000 }))
-  assert.match(overThreshold, /aria-valuemax="512000" aria-valuenow="512000"/u)
-  assert.match(overThreshold, /width:100%/u)
-  await setImmediate()
-  const missing = renderToStaticMarkup(threshold.render())
-  assert.match(missing, /暂无 AGY 上下文构成数据/u)
-  assert.doesNotMatch(missing, /系统提示词|工具定义|对话消息/u)
-  panel.remove()
-  ContextObserver.instances[0]!.flush()
-  assert.equal(view.render().props.children, null)
+  panel.close()
+  assert.equal(pending[0]!.signal.aborted, true)
 }
+
+test('Antigravity context usage returns to the accent fill when a refreshed estimate has no positive token counts', async t => {
+  const { open, pending } = setupAntigravityPanel(t)
+  const panel = open()
+  const cases = [
+    { value: { breakdown: {} } },
+    { value: {} },
+    { value: { breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } }, zeroCounts: true },
+    { value: { breakdown: { systemTokens: -1, toolsTokens: Number.NaN, messageTokens: Number.POSITIVE_INFINITY } } },
+    { value: { breakdown: { systemTokens: '3670', toolsTokens: null, messageTokens: false } } },
+  ]
+  let pressure = initialPressure
+  for (const [index, { value, zeroCounts }] of cases.entries()) {
+    panel.render({ pressureTokens: pressure })
+    pending[index * 2]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+    await setImmediate()
+    assertSegmentedUsage(panel.render(), pressure, completeShares)
+
+    pressure += 1_000
+    panel.render({ pressureTokens: pressure })
+    pending[index * 2 + 1]!.resolve({ ok: true, value: { compactionThreshold, ...value } })
+    await setImmediate()
+    const markup = panel.render()
+    assertSolidFill(progressFill(markup, usageLabel, pressure, contextWindow), pressure / contextWindow * 100, dshThemeColor.accent)
+    assertSolidFill(progressFill(markup, compactionLabel, pressure, compactionThreshold), pressure / compactionThreshold * 100, dshThemeColor.warning)
+    if (zeroCounts) {
+      assert.match(markup, /<dl\b/u)
+      assert.equal((markup.match(/<dd\b[^>]*>~0<\/dd>/gu) ?? []).length, 3)
+    } else {
+      assert.match(markup, /暂无 AGY 上下文构成数据/u)
+      assert.doesNotMatch(markup, /<dl\b|~(?:NaN|-1|∞)|系统提示词|工具定义|对话消息/u)
+    }
+    pressure += 1_000
+  }
+})
+
+test('Antigravity distributes usage across positive counts and caps both progress bars at their own limits', async t => {
+  const { open, pending } = setupAntigravityPanel(t)
+  const panel = open()
+  const shares = { systemTokens: 0.25, messageTokens: 0.75 }
+  const cases = [
+    { pressure: initialPressure, breakdown: { systemTokens: 2_000, toolsTokens: 0, messageTokens: 6_000 }, zeroTools: true },
+    { pressure: 540_000, breakdown: { systemTokens: 2_000, messageTokens: 6_000 } },
+    { pressure: 1_100_000, breakdown: completeBreakdown },
+    { pressure: 0, breakdown: completeBreakdown },
+  ]
+  for (const [index, { pressure, breakdown, zeroTools }] of cases.entries()) {
+    panel.render({ pressureTokens: pressure })
+    pending[index]!.resolve({ ok: true, value: { compactionThreshold, breakdown } })
+    await setImmediate()
+    const markup = panel.render()
+    if (pressure === 0) {
+      assert.match(markup, /系统提示词<\/dt><dd[^>]*>~3\.7K<\/dd>/u, 'the breakdown must be available when checking the empty track')
+      assert.equal(progressFill(markup, usageLabel, 0, contextWindow), '', '0% usage must have no minimum-width fill')
+      assert.equal(progressFill(markup, compactionLabel, 0, compactionThreshold), '', '0% compaction must have no minimum-width fill')
+    } else {
+      const expectedShares = pressure > contextWindow ? completeShares : shares
+      assertSegmentedUsage(markup, pressure, expectedShares)
+      if (zeroTools) assert.match(markup, /工具定义<\/dt><dd[^>]*>~0<\/dd>/u)
+      assertSegmentedCompaction(markup, pressure, expectedShares)
+    }
+  }
+})
+
+test('Antigravity keeps each positive segment visible with a crisp gap at low usage', async t => {
+  const { open, pending } = setupAntigravityPanel(t)
+  const panel = open()
+  const pressure = 1_000
+  panel.render({ pressureTokens: pressure })
+  pending[0]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+  await setImmediate()
+  const markup = panel.render()
+  assertSegmentedUsage(markup, pressure, completeShares)
+  assertSegmentedCompaction(markup, pressure, completeShares)
+})
+
+test('Antigravity omits both progress bars when usage or their limits are invalid', async t => {
+  const { open, pending } = setupAntigravityPanel(t)
+  const panel = open()
+  const cases = [
+    { pressure: Number.NaN, capacity: contextWindow, threshold: compactionThreshold },
+    { pressure: Number.POSITIVE_INFINITY, capacity: contextWindow, threshold: compactionThreshold },
+    { pressure: -1, capacity: contextWindow, threshold: compactionThreshold },
+    { pressure: initialPressure, capacity: 0, threshold: 0 },
+    { pressure: initialPressure + 1, capacity: -1, threshold: -1 },
+  ]
+  for (const [index, { pressure, capacity, threshold }] of cases.entries()) {
+    panel.render({ pressureTokens: pressure, contextWindow: capacity })
+    pending[index]!.resolve({ ok: true, value: { compactionThreshold: threshold, breakdown: completeBreakdown } })
+    await setImmediate()
+    const markup = panel.render()
+    assert.ok(markup.includes(usageLabel))
+    assert.ok(markup.includes(compactionLabel))
+    assert.doesNotMatch(markup, /NaN%|\brole="progressbar"|\baria-value(?:now|max|min)=|data-codingns-antigravity-segment/u,
+      `invalid progress input: usage=${pressure}, context window=${capacity}, compaction threshold=${threshold}`)
+  }
+})
+
+test('Antigravity shows pending usage for invalid counts when capacity is unknown', t => {
+  const { open } = setupAntigravityPanel(t, { capacityKnown: false })
+  const panel = open()
+  for (const pressureTokens of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    const markup = panel.render({ pressureTokens })
+    assert.match(markup, /<div>暂无上下文用量<\/div>/u)
+    assert.match(markup, /<div>上下文容量未知<\/div>/u)
+    assert.doesNotMatch(markup, /最近一次模型调用使用了|\brole="progressbar"/u)
+  }
+})
+
+test('Antigravity aborts a pending context read on close and requests the breakdown again on reopen', async t => {
+  const { open, requests, pending } = setupAntigravityPanel(t)
+  const request = { channel: '/codingns', endpoint: 'cli/session/antigravity-context', payload: { sessionId: 'agy-session' } }
+  const panel = open()
+  panel.render()
+  assert.equal(pending.length, 1)
+  const first = pending[0]!
+  assert.equal(first.signal.aborted, false)
+  const onAbort = t.mock.fn()
+  first.signal.addEventListener('abort', onAbort, { once: true })
+  panel.close()
+  assert.equal(first.signal.aborted, true)
+  assert.equal(onAbort.mock.callCount(), 1)
+  assert.deepEqual(requests, [request])
+
+  const reopened = open()
+  reopened.render()
+  assert.deepEqual(requests, [request, request])
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1]!.signal.aborted, false)
+  first.resolve({ ok: true, value: { compactionThreshold, breakdown: { toolsTokens: 2_000 } } })
+  await setImmediate()
+  assertSolidFill(progressFill(reopened.render(), usageLabel, initialPressure, contextWindow),
+    initialPressure / contextWindow * 100, dshThemeColor.accent)
+
+  pending[1]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+  await setImmediate()
+  assertSegmentedUsage(reopened.render(), initialPressure, completeShares)
+})
+
+test('Antigravity switches sessions without showing old segments and ignores an aborted response', async t => {
+  const { open, requests, pending } = setupAntigravityPanel(t)
+  const panel = open()
+  panel.render()
+  pending[0]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+  await setImmediate()
+  assertSegmentedUsage(panel.render(), initialPressure, completeShares)
+
+  const pressure = 160_000
+  assertSegmentedUsage(panel.render({ pressureTokens: pressure }), pressure, completeShares)
+  assert.equal(pending[1]!.signal.aborted, false)
+  const switched = panel.render({ sessionId: 'agy-next-session' }, { beforeEffects: true })
+  assert.equal(pending[1]!.signal.aborted, true)
+  assert.equal(pending[2]!.signal.aborted, false)
+  assert.deepEqual(requests.map(({ payload }) => payload), [
+    { sessionId: 'agy-session' }, { sessionId: 'agy-session' }, { sessionId: 'agy-next-session' },
+  ])
+  assertSolidFill(progressFill(switched, usageLabel, pressure, contextWindow), pressure / contextWindow * 100, dshThemeColor.accent)
+  assert.doesNotMatch(switched, /data-codingns-antigravity-breakdown/u)
+
+  pending[2]!.resolve({ ok: true, value: { compactionThreshold, breakdown: { toolsTokens: 2_000 } } })
+  await setImmediate()
+  assertSegmentedUsage(panel.render(), pressure, { toolsTokens: 1 })
+  pending[1]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
+  await setImmediate()
+  assertSegmentedUsage(panel.render(), pressure, { toolsTokens: 1 })
+})
 
 test('the native context button opens Magpie through the slot outlet wrapper and refreshes in place', async t => {
   const { body, doc, dock, anchor, restore } = setupDom()
