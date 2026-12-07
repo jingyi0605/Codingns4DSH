@@ -5,8 +5,7 @@ import { startWorkspaceMcpTransport, WORKSPACE_MCP_LARGE_RESPONSE_BYTES } from '
 import { FileWorkspaceMcpApiKeyStore, generateWorkspaceMcpApiKey } from '../workspace-mcp/api-key-store.js'
 import type { WorkspaceMcpApiKeyStore } from '../workspace-mcp/api-key-store.js'
 import { WorkspaceMcpMessageQueue, MCP_MESSAGE_PREFIX } from '../workspace-mcp/message-queue-handler.js'
-import { createWorkspaceMcpToolHandlers, workspaceMcpSessionWorkspaceId } from '../workspace-mcp/tools.js'
-import type { WorkspaceMcpAdapterRegistry } from '../workspace-mcp/tools.js'
+import { createWorkspaceMcpToolHandlers, loadWorkspaceMcpAdapterNames, resolveWorkspaceMcpSessionAdapter, workspaceMcpSessionWorkspaceId, type WorkspaceMcpAdapterRegistry } from '../workspace-mcp/tools.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import { nativeDispatchPeer, isCodingNsOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
@@ -197,6 +196,11 @@ export function createWorkspaceMcpHostFeature(options: {
             store: webhookStore,
             ...(pendingQuestions === undefined ? {} : { pendingQuestions }),
             ...(queue === undefined ? {} : { agentContext: (sessionId: string, workspaceId: string, turn?: number) => queue!.agentContext(sessionId, workspaceId, turn) }),
+            sessionAdapter: async (sessionId: string) => {
+              const registry = getAdapterRegistry() as WorkspaceMcpAdapterRegistry | undefined
+              if (registry === undefined) return undefined
+              return resolveWorkspaceMcpSessionAdapter(registry, sessionId, await loadWorkspaceMcpAdapterNames(registry))
+            },
             onQueued: () => dispatcher.wake(),
           })
           if (currentGeneration !== webhookGeneration || webhooksStopped) {

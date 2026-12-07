@@ -10,7 +10,7 @@ interface WorkspaceMcpWebhookPayloadBase {
   readonly occurredAt: string
   readonly destinationId: string
   readonly workspace: { readonly id: string; readonly name: string }
-  readonly session: { readonly id: string; readonly title?: string }
+  readonly session: { readonly id: string; readonly title?: string; readonly adapterId?: string; readonly adapterName?: string }
   readonly includeLastMessage?: boolean
   readonly agentId?: string
   readonly messageId?: string
@@ -49,7 +49,7 @@ export interface WorkspaceMcpWebhookPayload {
   readonly occurredAt: string
   readonly destinationId: string
   readonly workspace: { readonly id: string; readonly name: string }
-  readonly session?: { readonly id: string; readonly title?: string }
+  readonly session?: { readonly id: string; readonly title?: string; readonly adapterId?: string; readonly adapterName?: string }
   readonly agentId?: string
   readonly messageId?: string
   readonly data: Record<string, unknown>

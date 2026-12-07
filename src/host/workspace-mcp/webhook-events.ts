@@ -41,6 +41,7 @@ export interface WorkspaceMcpWebhookEventRuntime {
   readonly diagnostics?: (diagnostic: WorkspaceMcpWebhookEventDiagnostic) => void
   readonly onQueued?: () => void
   readonly agentContext?: (sessionId: string, workspaceId: string, turn?: number) => Promise<{ agentId?: string; messageId?: string }>
+  readonly sessionAdapter?: (sessionId: string) => Promise<{ readonly adapterId: string; readonly adapterName: string } | undefined>
   readonly setTimer?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>
   readonly clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
   readonly now?: () => number
@@ -276,6 +277,10 @@ export function attachWorkspaceMcpWebhookEvents(runtime: WorkspaceMcpWebhookEven
       runtime.diagnostics?.({ code: 'store-failed', sessionId })
       return
     }
+    let adapter: { readonly adapterId: string; readonly adapterName: string } | undefined
+    if (runtime.sessionAdapter !== undefined) {
+      try { adapter = await runtime.sessionAdapter(sessionId) } catch { adapter = undefined }
+    }
     const destinations = snapshot.destinations.filter((destination) => destination.enabled
       && destination.eventTypes.includes(event.eventType)
       && (destination.workspaceIds === null || destination.workspaceIds.includes(workspace.id)))
@@ -285,7 +290,11 @@ export function attachWorkspaceMcpWebhookEvents(runtime: WorkspaceMcpWebhookEven
         occurredAt: event.occurredAt,
         destinationId: destination.id,
         workspace: { id: workspace.id, name: workspace.name },
-        session: { id: sessionId, ...(titles.get(sessionId) === undefined ? {} : { title: titles.get(sessionId)! }) },
+        session: {
+          id: sessionId,
+          ...(titles.get(sessionId) === undefined ? {} : { title: titles.get(sessionId)! }),
+          ...(adapter ?? {}),
+        },
         includeLastMessage: destination.includeLastMessage,
         ...(agentId === undefined ? {} : { agentId }),
         ...(messageId === undefined ? {} : { messageId }),
@@ -346,7 +355,7 @@ function createPayloadForEvent(
     readonly occurredAt: string
     readonly destinationId: string
     readonly workspace: { readonly id: string; readonly name: string }
-    readonly session: { readonly id: string; readonly title?: string }
+    readonly session: { readonly id: string; readonly title?: string; readonly adapterId?: string; readonly adapterName?: string }
     readonly includeLastMessage: boolean
   },
   event: ClassifiedEvent,

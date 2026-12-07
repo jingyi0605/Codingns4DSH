@@ -160,10 +160,40 @@ export interface WorkspaceMcpToolHandlers {
 
 export interface WorkspaceMcpAdapterRegistry {
   catalogForUse(ids: readonly string[]): Promise<readonly { readonly id: string; readonly enabled: boolean; readonly installed: boolean }[]>
+  catalog?(): Promise<readonly { readonly id: string; readonly name: string }[]>
   models(adapterId: string): Promise<unknown>
   setSession(sessionId: string, config: { readonly adapterId: string; readonly modelId?: string }, options?: { readonly rememberPreference?: boolean; readonly inheritSelection?: boolean }): unknown
   getSession(sessionId: string): { readonly adapterId: string; readonly modelId?: string }
   flushSessionBindings(): Promise<void>
+}
+
+export async function loadWorkspaceMcpAdapterNames(registry: WorkspaceMcpAdapterRegistry | undefined): Promise<ReadonlyMap<string, string>> {
+  const names = new Map<string, string>([['dsh', 'DSH']])
+  if (typeof registry?.catalog !== 'function') return names
+  try {
+    for (const entry of await registry.catalog()) {
+      if (entry.id !== 'dsh' && typeof entry.id === 'string' && typeof entry.name === 'string' && entry.name.trim() !== '') {
+        names.set(entry.id, entry.name.trim())
+      }
+    }
+  } catch { /* Catalog lookup is advisory metadata for session listing. */ }
+  return names
+}
+
+export function resolveWorkspaceMcpSessionAdapter(
+  registry: WorkspaceMcpAdapterRegistry | undefined,
+  sessionId: string,
+  adapterNames: ReadonlyMap<string, string>,
+): { readonly adapterId: string; readonly adapterName: string } | undefined {
+  if (typeof registry?.getSession !== 'function') return undefined
+  try {
+    const adapterId = registry.getSession(sessionId)?.adapterId
+    if (typeof adapterId !== 'string' || adapterId.trim() === '') return undefined
+    const normalized = adapterId.trim()
+    return { adapterId: normalized, adapterName: adapterNames.get(normalized) ?? (normalized === 'dsh' ? 'DSH' : normalized) }
+  } catch {
+    return undefined
+  }
 }
 
 /** Create an isolated tool dispatcher over existing Host services. */
@@ -196,7 +226,7 @@ export function createWorkspaceMcpToolHandlers(services: CodingNsHostServices, a
           case 'workspace_git_status': return toolSuccess(await getWorkspaceGitStatus(requireWorkspaceRoot(services, args), signal))
           case 'workspace_git_log': return toolSuccess(await getWorkspaceGitLog(requireWorkspaceRoot(services, args), args, signal))
           case 'workspace_git_diff': return toolSuccess(await getWorkspaceGitDiff(requireWorkspaceRoot(services, args), args, signal))
-          case 'session_list': return toolSuccess(await listSessions(services, adapters?.sessionControl, args, signal, adapters?.queue, adapters?.pendingQuestions))
+          case 'session_list': return toolSuccess(await listSessions(services, adapters?.sessionControl, args, signal, adapters?.queue, adapters?.pendingQuestions, adapters?.getAdapterRegistry))
           case 'session_history': return toolSuccess(await sessionHistory(services, adapters?.sessionControl, args, signal, adapters?.queue))
           case 'session_search': return toolSuccess(await sessionSearch(services, adapters?.sessionControl, args, signal))
           case 'session_create': return toolSuccess(await createSession(services, adapters?.sessionControl, args, signal, adapters))
@@ -292,7 +322,7 @@ function hiddenWorkspaceIds(services: CodingNsHostServices): ReadonlySet<string>
   return new Set(ids.filter((id): id is string => typeof id === 'string'))
 }
 
-async function listSessions(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, queue?: WorkspaceMcpMessageQueue, pendingQuestions?: WorkspacePendingQuestionsAdapter): Promise<unknown> {
+async function listSessions(services: CodingNsHostServices, capability: WorkspaceSessionControlAdapter | undefined, args: Readonly<Record<string, unknown>>, signal: AbortSignal, queue?: WorkspaceMcpMessageQueue, pendingQuestions?: WorkspacePendingQuestionsAdapter, getAdapterRegistry?: () => WorkspaceMcpAdapterRegistry | undefined): Promise<unknown> {
   const workspaceId = args.workspaceId === undefined ? undefined : requireId(args.workspaceId, 'workspaceId')
   const limit = args.limit === undefined ? 50: requireInteger(args.limit, 1, MAX_PAGE_SIZE, 'limit')
   const offset = args.offset === undefined ? 0 : requireInteger(args.offset, 0, Number.MAX_SAFE_INTEGER, 'offset')
@@ -321,12 +351,19 @@ async function listSessions(services: CodingNsHostServices, capability: Workspac
   }
   const ordered = [...metadata.values()]
     .sort((left, right) => Number(right.updatedAt ?? 0) - Number(left.updatedAt ?? 0))
+  const adapterRegistry = getAdapterRegistry?.()
+  const adapterNames = adapterRegistry === undefined ? undefined : await loadWorkspaceMcpAdapterNames(adapterRegistry)
   const page = await Promise.all(ordered.slice(offset, offset + limit).map(async (row) => {
     const agentId = await queue?.sessionAgent(String(row.sessionId), String(row.workspaceId))
     // Only running sessions can be waiting on the owner, and idle sessions are not loaded just to check.
     const waiting = row.status === 'running' && (pendingQuestions?.list(String(row.sessionId))?.length ?? 0) > 0
-    const base = waiting ? { ...row, waiting: true, waitingReason: 'question' } : row
-    return agentId === undefined ? base : { ...base, agentId }
+    const adapter = adapterNames === undefined ? undefined : resolveWorkspaceMcpSessionAdapter(adapterRegistry, String(row.sessionId), adapterNames)
+    return {
+      ...row,
+      ...(waiting ? { waiting: true, waitingReason: 'question' } : {}),
+      ...(agentId === undefined ? {} : { agentId }),
+      ...(adapter ?? {}),
+    }
   }))
   return {
     sessions: page,

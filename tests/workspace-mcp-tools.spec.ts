@@ -553,3 +553,47 @@ test('invalid IDs and unknown workspaces fail with structured errors', async () 
     'WORKSPACE_MCP_WORKSPACE_UNAVAILABLE')
   await handlers.dispose()
 })
+
+test('session_list exposes adapterId and adapterName when adapter registry is available', async () => {
+  const handlers = harness({
+    workspaces: [{ id: 'workspace-a', sessionIds: ['s-dsh', 's-codex', 's-claude', 's-broken'] }],
+    adapters: {
+      sessionControl: {
+        async list() {
+          return {
+            items: [
+              { sessionId: 's-dsh', running: true, updatedAt: 40 },
+              { sessionId: 's-codex', running: true, updatedAt: 30 },
+              { sessionId: 's-claude', running: false, updatedAt: 20 },
+              { sessionId: 's-broken', running: true, updatedAt: 10 },
+            ],
+          }
+        },
+      },
+      getAdapterRegistry: () => ({
+        async catalog() {
+          return [
+            { id: 'codex', name: 'Codex' },
+            { id: 'claude-code', name: 'Claude Code' },
+          ]
+        },
+        getSession(sessionId: string) {
+          if (sessionId === 's-codex') return { adapterId: 'codex' }
+          if (sessionId === 's-claude') return { adapterId: 'claude-code' }
+          if (sessionId === 's-broken') throw new Error('disabled adapter')
+          return { adapterId: 'dsh' }
+        },
+      }),
+    },
+  })
+  const sessions = response(await handlers.callTool('session_list', {}, signal())).structuredContent.sessions as Record<string, unknown>[]
+  const byId = new Map(sessions.map((session) => [session.sessionId, session]))
+  assert.equal(byId.get('s-dsh')?.adapterId, 'dsh')
+  assert.equal(byId.get('s-dsh')?.adapterName, 'DSH')
+  assert.equal(byId.get('s-codex')?.adapterId, 'codex')
+  assert.equal(byId.get('s-codex')?.adapterName, 'Codex')
+  assert.equal(byId.get('s-claude')?.adapterId, 'claude-code')
+  assert.equal(byId.get('s-claude')?.adapterName, 'Claude Code')
+  assert.equal('adapterId' in (byId.get('s-broken') ?? {}), false)
+  await handlers.dispose()
+})
