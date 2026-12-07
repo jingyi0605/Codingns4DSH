@@ -63,6 +63,7 @@ import { containsDelegationCarrier, delegationAdapterIds, rewriteDelegationMessa
 import { clearDelegationAuthorization, clearDelegationAuthorizations, setDelegationAuthorization } from './delegation-authorization.js'
 import { debugInfo } from '../../shared/debug.js'
 import { hasLegacySessionAdapterHint } from './legacy-session-adapter.js'
+import { formatForkHistoryPrompt, isFullSessionFork } from './fork-history.js'
 import {
   DSH_NATIVE_SESSION_ADAPTER_ID,
   formatSessionTranslationOutput,
@@ -853,7 +854,7 @@ export function createCliAdaptersFeature(options: {
             return
           }
           const turnInput = externalTurn
-            ? { prompt: '', translationPrompt: '', untranslatedPrompt: '', translatePrompt: false, attachments: [], credentialCarriers: [], messages: [] }
+            ? { prompt: '', translationPrompt: '', untranslatedPrompt: '', translatePrompt: false, attachments: [], credentialCarriers: [], messages: [], priorMessages: [], stepContinuation: false }
             : extractTurnInput(messages, context.services.dshContext, teamInputs.take(sessionId, messages))
 
           const credentialResolution = await resolveCredentialEnvironment(
@@ -915,7 +916,19 @@ export function createCliAdaptersFeature(options: {
           const userPrompt = turnInput.translatePrompt
             ? [translatedPrompt, translationLanguage === undefined ? turnInput.untranslatedPrompt : attachmentNotices(turnInput.attachments, translationLanguage)].filter((part) => part.trim() !== '').join('\n\n')
             : turnInput.prompt
-          const prompt = [formatCredentialUsageNotice(credentialResolution), userPrompt]
+          const sessionHeader = readNativeSessionHeader(nativeSessions, sessionId)
+          const isSubagentSession = sessionHeader?.origin === 'subagent' || config.origin === 'subagent'
+          const isForkedSession = !isSubagentSession && (sessionHeader?.isSeeded === true || config.parentSessionId !== undefined)
+          const hasBoundProviderSession = Boolean(config.providerSessionId?.trim() || config.rawStoreRef?.trim())
+          const effectiveUserPrompt = isForkedSession
+            && !hasBoundProviderSession
+            && !externalTurn
+            && !turnInput.peerInput
+            && !turnInput.stepContinuation
+            && !registry.inheritsHistoryFromMessages(config.adapterId)
+            ? (formatForkHistoryPrompt(turnInput.priorMessages, userPrompt) ?? userPrompt)
+            : userPrompt
+          const prompt = [formatCredentialUsageNotice(credentialResolution), effectiveUserPrompt]
             .filter((part) => part.trim() !== '')
             .join('\n\n')
           // 权限状态必须与 DSH 会话当前生效值同源。驱动不能自行假设“完全权限”，
@@ -1858,6 +1871,7 @@ function installForkAdapterBinding(
         sourceConfig = registry.getSession(sourceSessionId)
       }
     }
+    const latestSourceRecord = sourceSessionId === '' ? undefined : sessionStore.get(sourceSessionId)
     const result = await original.call(this, request)
     const childSessionId = forkedSessionId(result)
     if (
@@ -1867,12 +1881,36 @@ function installForkAdapterBinding(
       && sourceConfig.adapterId !== 'dsh'
       && registry.isEnabled(sourceConfig.adapterId)
     ) {
+      const sourceSession = nativeSessions?.get(sourceSessionId)
+      const sourceHeader = asRecord(asRecord(sourceSession)?.header)
+      const sourceCwd = (typeof sourceHeader?.cwd === 'string' && sourceHeader.cwd.trim() !== '' ? sourceHeader.cwd.trim() : undefined)
+        ?? latestSourceRecord?.cwd
+      const forkedBinding = isFullSessionFork(sourceSession, request.atSeq)
+        && latestSourceRecord?.status !== 'active'
+        && (sourceConfig.providerSessionId !== undefined || sourceConfig.rawStoreRef !== undefined)
+        ? await registry.forkProviderSessionBinding(sourceConfig.adapterId, {
+            sourceSessionId,
+            targetSessionId: childSessionId,
+            ...(sourceConfig.providerSessionId === undefined ? {} : { providerSessionId: sourceConfig.providerSessionId }),
+            ...(sourceConfig.rawStoreRef === undefined ? {} : { rawStoreRef: sourceConfig.rawStoreRef }),
+            ...(sourceCwd === undefined ? {} : { cwd: sourceCwd }),
+            ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
+            ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
+          })
+        : null
       sessionStore.upsert(childSessionId, {
         adapterId: sourceConfig.adapterId,
         ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
         ...(sourceConfig.effortId === undefined ? {} : { effortId: sourceConfig.effortId }),
         ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
         ...(sourceConfig.translationEnabled === undefined ? {} : { translationEnabled: sourceConfig.translationEnabled }),
+        ...(sourceConfig.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: sourceConfig.antigravityOrchestrator }),
+        ...(forkedBinding === null ? {} : {
+          providerSessionId: forkedBinding.providerSessionId,
+          ...(forkedBinding.rawStoreRef === undefined ? {} : { rawStoreRef: forkedBinding.rawStoreRef }),
+          providerState: 'available',
+          providerCheckedAt: new Date().toISOString(),
+        }),
         parentSessionId: sourceSessionId,
         status: 'idle',
       })
@@ -2473,6 +2511,10 @@ function extractTurnInput(
   readonly credentialCarriers: readonly CredentialCarrier[]
   /** 当前轮已拼入 prompt 的引用上下文不再作为历史消息重复交给驱动。 */
   readonly messages: readonly CodingNsCliMessage[]
+  /** Messages preceding the current human user turn (credential/translation stripped). */
+  readonly priorMessages: readonly CodingNsCliMessage[]
+  /** True when the turn was triggered by a Host-injected segmented-step continuation notice. */
+  readonly stepContinuation: boolean
 } {
   if (acceptedPeerInput.some(isTeamInputMessage)) {
     const parts = acceptedPeerInput.map(message => {
@@ -2490,13 +2532,15 @@ function extractTurnInput(
       credentialCarriers: parts.flatMap(part => part.credentialCarriers),
       translatePrompt: false,
       messages: stripCredentialCarriers(stripInputTranslationDisplay(messages)),
+      priorMessages: [],
+      stepContinuation: false,
     }
   }
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message !== undefined && isInjectedStepNotice(message)) {
       const prompt = extractText(message.content)
-      return { prompt, translationPrompt: prompt, untranslatedPrompt: '', attachments: [], credentialCarriers: [], translatePrompt: false, messages: stripCredentialCarriers(messages) }
+      return { prompt, translationPrompt: prompt, untranslatedPrompt: '', attachments: [], credentialCarriers: [], translatePrompt: false, messages: stripCredentialCarriers(messages), priorMessages: [], stepContinuation: true }
     }
     if (message !== undefined && isHumanUserMessage(message)) {
       const direct = extractMessageInput(message.content, dshContext)
@@ -2512,6 +2556,7 @@ function extractTurnInput(
       const forwarded = referenceIndexes.length === 0
         ? messages
         : messages.filter((_candidate, candidateIndex) => !referenceIndexes.includes(candidateIndex))
+      const priorMessages = stripCredentialCarriers(stripInputTranslationDisplay(messages.slice(0, index)))
       const translatedInput = readInputTranslation(message.source)
       if (translatedInput !== undefined) {
         const prompt = [translatedInput.translated, ...referenceText].join('\n\n')
@@ -2523,6 +2568,8 @@ function extractTurnInput(
           translatePrompt: false,
         credentialCarriers: direct.credentialCarriers,
         messages: stripCredentialCarriers(stripInputTranslationDisplay(forwarded)),
+        priorMessages,
+        stepContinuation: false,
         }
       }
       return {
@@ -2533,6 +2580,8 @@ function extractTurnInput(
         translatePrompt: true,
         credentialCarriers: direct.credentialCarriers,
         messages: stripCredentialCarriers(stripInputTranslationDisplay(forwarded)),
+        priorMessages,
+        stepContinuation: false,
       }
     }
   }
@@ -2544,6 +2593,8 @@ function extractTurnInput(
     credentialCarriers: [],
     translatePrompt: false,
     messages: stripCredentialCarriers(stripInputTranslationDisplay(messages)),
+    priorMessages: [],
+    stepContinuation: false,
   }
 }
 

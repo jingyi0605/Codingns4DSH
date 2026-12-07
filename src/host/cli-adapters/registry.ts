@@ -28,6 +28,8 @@ import { debugInfo } from '../../shared/debug.js'
 import type {
   CodingNsCliCompactionResult,
   CodingNsCliDriver,
+  CodingNsCliSessionForkInput,
+  CodingNsCliSessionForkResult,
   CodingNsCliSessionProbeInput,
   CodingNsCliSessionProbeResult,
 } from './driver.js'
@@ -647,6 +649,46 @@ export class CodingNsCliAdapterRegistry {
   /** Qoder 等 ACP 驱动由 Registry 挂起同一个迭代器完成通用工具分步。 */
   supportsToolStepSplitting(adapterId: CodingNsCliAdapterId): boolean {
     return this.drivers.get(adapterId)?.supportsToolStepSplitting === true
+  }
+
+  /** Whether the driver already seeds its first unbound turn from `input.messages`. */
+  inheritsHistoryFromMessages(adapterId: CodingNsCliAdapterId): boolean {
+    return this.drivers.get(adapterId)?.inheritsHistoryFromMessages === true
+  }
+
+  /**
+   * Best-effort native provider session fork used at DSH `session/fork` time.
+   * Failures return `null` so DSH fork never breaks and the child falls back to
+   * inherited-history handoff on its first turn.
+   */
+  async forkProviderSessionBinding(
+    adapterId: CodingNsCliAdapterId,
+    input: CodingNsCliSessionForkInput,
+  ): Promise<CodingNsCliSessionForkResult | null> {
+    if (this.disposed || !this.isEnabled(adapterId)) return null
+    const driver = this.drivers.get(adapterId)
+    if (driver === undefined || typeof driver.forkProviderSession !== 'function') return null
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10_000)
+    const signal = input.signal === undefined
+      ? AbortSignal.any([controller.signal, this.lifetime.signal])
+      : AbortSignal.any([input.signal, controller.signal, this.lifetime.signal])
+    try {
+      const result = await driver.forkProviderSession({ ...input, signal })
+      const providerSessionId = result?.providerSessionId?.trim()
+      if (!providerSessionId) return null
+      if (input.providerSessionId?.trim() && providerSessionId === input.providerSessionId.trim()) return null
+      const rawStoreRef = result?.rawStoreRef?.trim()
+      if (rawStoreRef && input.rawStoreRef?.trim() && rawStoreRef === input.rawStoreRef.trim()) return null
+      return {
+        providerSessionId,
+        ...(rawStoreRef ? { rawStoreRef } : {}),
+      }
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   supportsCompaction(sessionId: string): boolean {

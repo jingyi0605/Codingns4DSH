@@ -41,6 +41,24 @@ export interface CodingNsCliSessionProbeResult {
   readonly rawStoreRef?: string
 }
 
+/** Input for eagerly forking an existing provider session into an independent copy. */
+export interface CodingNsCliSessionForkInput {
+  readonly sourceSessionId: string
+  readonly targetSessionId: string
+  readonly providerSessionId?: string
+  readonly rawStoreRef?: string
+  readonly cwd?: string
+  readonly modelId?: string
+  readonly serviceTierId?: string
+  readonly signal?: AbortSignal
+}
+
+/** Newly created provider session identity returned by a native provider fork. */
+export interface CodingNsCliSessionForkResult {
+  readonly providerSessionId: string
+  readonly rawStoreRef?: string
+}
+
 /** A maintenance operation on an existing provider conversation, never a new user turn. */
 export type CodingNsCliCompactionInput = Pick<CodingNsCliTurnInput,
   'sessionId' | 'providerSessionId' | 'cwd' | 'modelId' | 'effortId' | 'signal'> & {
@@ -76,6 +94,8 @@ export interface CodingNsCliDriver {
   readonly supportsStreamStepSplitting?: boolean
   /** 驱动可以由 Registry 在工具完成后挂起并续读同一个事件迭代器。 */
   readonly supportsToolStepSplitting?: boolean
+  /** True when the driver already seeds provider history from `input.messages` on unbound turns. */
+  readonly inheritsHistoryFromMessages?: boolean
   /** 丢弃等待下一个 DSH step 的 Provider 运行；只有自行分段的驱动需要实现。 */
   discardSegmentedTurn?(sessionId: string): void
   detect(): Promise<CodingNsCliDetection>
@@ -104,6 +124,8 @@ export interface CodingNsCliDriver {
   /** 读取 Provider 原生 Skill 目录；未声明 `skills` 能力的驱动不得实现此方法。 */
   listSkills?(input: CodingNsCliSkillListInput): Promise<readonly CodingNsCliSkillDescriptor[]>
   probeSession?(input: CodingNsCliSessionProbeInput): Promise<CodingNsCliSessionProbeResult>
+  /** Eagerly fork an existing provider session without sending a user prompt. */
+  forkProviderSession?(input: CodingNsCliSessionForkInput): Promise<CodingNsCliSessionForkResult | null>
   executeTurn(input: CodingNsCliTurnInput): AsyncIterable<CodingNsAgentEvent>
   compact?(input: CodingNsCliCompactionInput): Promise<CodingNsCliCompactionResult>
   /** Provider-owned context threshold; absent on older runtimes. */
