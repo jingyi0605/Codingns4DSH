@@ -31,8 +31,14 @@ interface TitleRequest {
   readonly currentTitle?: unknown
   readonly [key: string]: unknown
 }
-interface LlmRuntime {
+interface TitleFrame {
+  readonly inputs: readonly TitleInput[]
+  readonly currentTitle?: string
+}
+export interface SessionTitleRouteLlmRuntime {
   resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<{ reasoning?: { efforts: readonly { id: string }[] } }>
+}
+interface LlmRuntime extends SessionTitleRouteLlmRuntime {
   stream(options: Readonly<Record<string, unknown>>): AsyncIterable<Record<string, any>>
 }
 interface EventRuntime { on(name: string, listener: (options: unknown, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options: { global: true }): unknown }
@@ -62,11 +68,12 @@ export function createSessionTitleOptimizationAdapter(ctx: unknown, dshVersion: 
   let disposed = false
   const disposeHook = events.on('llm/stream', async function* (raw, next) {
     const request = readTitleRequest(raw)
-    const inputs = request === undefined ? undefined : readTitleInputs(request.messages)
-    if (!enabled || disposed || nested.getStore() || request === undefined || inputs === undefined) {
+    const frame = request === undefined ? undefined : readTitleFrame(request.messages)
+    if (!enabled || disposed || nested.getStore() || request === undefined || frame === undefined) {
       yield* next()
       return
     }
+    const { inputs } = frame
     const session = native.sessions.get(request.sessionId)
     if (session === undefined) { yield* next(); return }
     const before = native.titles.get(session)
@@ -75,8 +82,8 @@ export function createSessionTitleOptimizationAdapter(ctx: unknown, dshVersion: 
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000), ...(request.signal === undefined ? [] : [request.signal])])
     try {
       signal.throwIfAborted()
-      const routed = await resolveTitleRequest(ctx, llm, request, signal)
-      const title = await nested.run(true, () => generateTitle(llm, session, routed, inputs, signal))
+      const routed = await resolveNativeSessionTitleRequest(ctx, llm, request, signal)
+      const title = await nested.run(true, () => generateTitle(llm, session, routed, inputs, frame.currentTitle, signal))
       signal.throwIfAborted()
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text: title }
@@ -110,16 +117,25 @@ export function createSessionTitleOptimizationAdapter(ctx: unknown, dshVersion: 
   }
 }
 
-/** CLI Provider 只承载 Agent 回合，不具备原生辅助文本调用能力。 */
-async function resolveTitleRequest(ctx: unknown, llm: LlmRuntime, request: TitleRequest, signal: AbortSignal): Promise<TitleRequest> {
+/** CLI virtual providers only carry external agent turns and have no native auxiliary text endpoint. */
+export async function resolveNativeSessionTitleRequest<T extends Readonly<Record<string, unknown>> & {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: unknown
+}>(
+  ctx: unknown,
+  llm: SessionTitleRouteLlmRuntime,
+  request: T,
+  signal?: AbortSignal,
+): Promise<T> {
   if (fromCliProviderId(request.provider) === undefined) return request
   let selection: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | undefined
   try {
-    const service = (ctx as { get?(name: string): unknown }).get?.('agentDefaultModel') as {
+    const service = (ctx as { get?(name: string): unknown } | undefined)?.get?.('agentDefaultModel') as {
       currentSelection?(): typeof selection
     } | undefined
     selection = service?.currentSelection?.()
-  } catch { /* 精简 Host 可能没有原生默认模型服务，按缺少配置处理。 */ }
+  } catch { /* Minimal hosts may omit agentDefaultModel; treat as unconfigured. */ }
   const provider = typeof selection?.provider === 'string' ? selection.provider.trim() : ''
   const model = typeof selection?.model === 'string' ? selection.model.trim() : ''
   if (!provider || !model || fromCliProviderId(provider) !== undefined) {
@@ -127,24 +143,30 @@ async function resolveTitleRequest(ctx: unknown, llm: LlmRuntime, request: Title
       code: 'CODINGNS_SESSION_TITLE_NATIVE_MODEL_REQUIRED',
     })
   }
-  // 与原生标题生成器一致，改道后按目标模型选择最低思考档位，避免消耗短标题预算。
+  // Match DSH's native title providers by selecting the target model's lowest reasoning effort.
   const info = await llm.resolveModelInfo?.(provider, model, signal)
-  signal.throwIfAborted()
+  signal?.throwIfAborted()
   const reasoningEffort = llm.resolveModelInfo === undefined
     ? typeof selection?.reasoningEffort === 'string' ? selection.reasoningEffort : undefined
     : info?.reasoning?.efforts[0]?.id
-  return { ...request, provider, model, reasoningEffort }
+  const { reasoningEffort: _previousEffort, ...rest } = request
+  return {
+    ...rest,
+    provider,
+    model,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  } as unknown as T
 }
 
 /**
- * 把「当前标题」并入标题系统提示。
- *
- * 字段缺失、类型不符或标题为空时原样返回，因此旧版本 DSH 的生成提示与今天逐字一致，
- * 不需要版本判断。有了它，多轮对话里标题会沿用语措辞而不是每次重写。
+ * Merge the current title into the system prompt so multi-turn updates keep phrasing
+ * continuity unless the topic actually changes.
  */
-function sessionTitleSystemPrompt(currentTitle: unknown): string {
-  if (typeof currentTitle !== 'object' || currentTitle === null) return SESSION_TITLE_SYSTEM_PROMPT
-  const raw = (currentTitle as { title?: unknown }).title
+function sessionTitleSystemPrompt(requestCurrentTitle: unknown, framedCurrentTitle?: string): string {
+  const fromRequest = typeof requestCurrentTitle === 'object' && requestCurrentTitle !== null
+    ? (requestCurrentTitle as { title?: unknown }).title
+    : undefined
+  const raw = typeof fromRequest === 'string' && fromRequest.trim() !== '' ? fromRequest : framedCurrentTitle
   const title = typeof raw === 'string' ? raw.trim() : ''
   if (title === '') return SESSION_TITLE_SYSTEM_PROMPT
   return [
@@ -154,9 +176,16 @@ function sessionTitleSystemPrompt(currentTitle: unknown): string {
 }
 
 /** 一次生成，必要时再概括一次；不靠裁剪模型输出来满足长度。 */
-async function generateTitle(llm: LlmRuntime, session: NativeSession, request: TitleRequest, inputs: readonly TitleInput[], signal: AbortSignal): Promise<string> {
-  // alpha.2 会带上当前标题；旧版本该字段缺失，系统提示与今天逐字一致。
-  const system = sessionTitleSystemPrompt(request.currentTitle)
+async function generateTitle(
+  llm: LlmRuntime,
+  session: NativeSession,
+  request: TitleRequest,
+  inputs: readonly TitleInput[],
+  framedCurrentTitle: string | undefined,
+  signal: AbortSignal,
+): Promise<string> {
+  // Support both request.currentTitle and the JSON update payload emitted by all-prompts providers.
+  const system = sessionTitleSystemPrompt(request.currentTitle, framedCurrentTitle)
   let messages = request.messages
   for (let attempt = 0; attempt < 2; attempt += 1) {
     signal.throwIfAborted()
@@ -232,15 +261,32 @@ function readTitleRequest(value: unknown): TitleRequest | undefined {
   return request as unknown as TitleRequest
 }
 
-/** 只识别已核对的原生标题输入帧；第三方生成器或未知协议保持原样。 */
-function readTitleInputs(messages: readonly Record<string, any>[]): readonly TitleInput[] | undefined {
-  const prefix = 'Generate the session title from this JSON array of human messages:\n'
+const GENERATE_TITLE_PREFIX = 'Generate the session title from this JSON array of human messages:\n'
+const UPDATE_TITLE_PREFIX = 'Update the session title from this JSON object:\n'
+
+function isTitleInputList(value: unknown): value is readonly TitleInput[] {
+  return Array.isArray(value) && value.length > 0
+    && value.every((input) => Number.isSafeInteger(input?.seq) && input.seq >= 0 && typeof input.text === 'string')
+}
+
+/** Recognize verified native title frames (first-prompt array and all-prompts update object). */
+function readTitleFrame(messages: readonly Record<string, any>[]): TitleFrame | undefined {
   const text = messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
-    .find((block) => block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(prefix))?.text
+    .find((block) => block?.type === 'text' && typeof block.text === 'string'
+      && (block.text.startsWith(GENERATE_TITLE_PREFIX) || block.text.startsWith(UPDATE_TITLE_PREFIX)))?.text
   if (typeof text !== 'string') return undefined
   try {
-    const inputs: unknown = JSON.parse(text.slice(prefix.length))
-    if (!Array.isArray(inputs) || inputs.length === 0 || !inputs.every((input) => Number.isSafeInteger(input?.seq) && input.seq >= 0 && typeof input.text === 'string')) return undefined
-    return inputs as TitleInput[]
+    if (text.startsWith(GENERATE_TITLE_PREFIX)) {
+      const inputs: unknown = JSON.parse(text.slice(GENERATE_TITLE_PREFIX.length))
+      return isTitleInputList(inputs) ? { inputs } : undefined
+    }
+    const payload: unknown = JSON.parse(text.slice(UPDATE_TITLE_PREFIX.length))
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+    const record = payload as { currentTitle?: unknown; messages?: unknown }
+    if (!isTitleInputList(record.messages)) return undefined
+    const currentTitle = typeof record.currentTitle === 'string' && record.currentTitle.trim() !== ''
+      ? record.currentTitle.trim()
+      : undefined
+    return currentTitle === undefined ? { inputs: record.messages } : { inputs: record.messages, currentTitle }
   } catch { return undefined }
 }
