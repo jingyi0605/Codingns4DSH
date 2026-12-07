@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Context } from '@deepseek-ai/cordis'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { createSessionTitleOptimizationAdapter } from '../src/dsh-capabilities/host/session-title-adapter.js'
 import { createSessionTitleOptimizationFeature } from '../src/host/features/session-title-optimization.js'
 import { createDshVirtualProviderRegistration } from '../src/host/cli-adapters/dsh-virtual-providers.js'
@@ -361,6 +362,39 @@ test('alpha.2 的当前标题并入系统提示，字段缺失时提示与今天
   }
 })
 
+test('多轮 all-prompts 更新帧支持原生与外部 CLI 会话并保留当前标题上下文', async (t) => {
+  const updateMessages = Object.freeze([{
+    role: 'user',
+    source: { kind: 'dsh-session-title-llm' },
+    content: [{
+      type: 'text',
+      text: `Update the session title from this JSON object:\n${JSON.stringify({
+        currentTitle: '排查外部 Agent 标题生成',
+        messages: [
+          { seq: 1, text: '外部 Agent 会话无法自动生成标题' },
+          { seq: 5, text: '顺便修复多轮更新时的标题格式识别' },
+        ],
+      })}`,
+    }],
+  }])
+  for (const provider of ['configured-provider', 'codingns-cli-codex']) {
+    const f = fixture(['修复外部 Agent 会话标题自动生成'], {
+      provider,
+      model: provider.startsWith('codingns-cli-') ? 'gpt-6.1-sol' : 'configured-model',
+      messages: updateMessages,
+    }, { provider: 'native-provider', model: 'native-model', reasoningEffort: 'high' })
+    t.after(() => f.adapter.dispose())
+    f.ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } })
+    f.adapter.setEnabled(true)
+    assert.equal(await output(f.ctx.llm.stream(f.request)), '修复外部 Agent 会话标题自动生成')
+    assert.equal(f.calls.length, 1)
+    assert.equal(f.calls[0].provider, provider.startsWith('codingns-cli-') ? 'native-provider' : 'configured-provider')
+    if (provider.startsWith('codingns-cli-')) assert.equal(f.calls[0].reasoningEffort, 'off')
+    assert.match(f.calls[0].system, /会话当前标题是「排查外部 Agent 标题生成」/u)
+    assert.deepEqual(f.logs[0].data.messageSeqs, [1, 5])
+  }
+})
+
 test('超长结果重新概括一次，完整版本名称不靠截取获得', async (t) => {  const f = fixture(['请帮我分析'.repeat(20), '发布 0.2.1-beta.7 并同步版本'])
   t.after(() => f.adapter.dispose())
   f.adapter.setEnabled(true)
@@ -510,9 +544,218 @@ test('真实 Cordis 服务探测和 waterfall 保留其他中间件，嵌套调�
   assert.equal(observed.length, 6)
   adapter.dispose()
   adapter.dispose()
-  await assert.rejects(output(llm.stream(cliRequest)), /CODINGNS_EXTERNAL_PROVIDER_STREAM_NOT_INTERCEPTED/u)
+  // Even after title optimization is disabled/disposed, virtual CLI providers must
+  // still reroute native session-title requests to the configured native DSH model
+  // while keeping DSH's original native prompt untouched.
+  assert.equal(await output(llm.stream(cliRequest)), '优化工作区会话标题生成')
+  assert.equal(calls.at(-1).provider, 'other-native-api')
+  assert.equal(calls.at(-1).model, 'other-title-model')
+  assert.equal(calls.at(-1).system, f.request.system, '停用优化后保留 DSH 原生标题提示词')
+  await assert.rejects(
+    output(llm.stream({ ...cliRequest, purpose: undefined })),
+    /CODINGNS_EXTERNAL_PROVIDER_STREAM_NOT_INTERCEPTED/u,
+    '非标题请求未拦截时仍明确报错',
+  )
   await output(llm.stream(f.request))
   assert.equal(calls.at(-1), f.request, '释放后不残留标题中间件')
+})
+
+test('默认关闭标题优化时，外部 Agent 虚拟 Provider 仍自动改道到原生默认模型生成标题', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const calls: any[] = []
+  let virtualAdapter: any
+  let selection: any = { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'high' }
+  const llm = {
+    listProviders: () => [],
+    listModels: async () => [],
+    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal) {
+      assert.equal(provider, 'deepseek-official')
+      assert.equal(model, 'deepseek-chat')
+      assert.ok(signal instanceof AbortSignal)
+      return { reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } }
+    },
+    registerAdapter(_providers: string[], value: unknown) {
+      virtualAdapter = value
+      return () => { virtualAdapter = undefined }
+    },
+    stream(options: any): AsyncIterable<any> {
+      return (app as any).waterfall(llm, 'llm/stream', options, async function* () {
+        if (typeof options.provider === 'string' && options.provider.startsWith('codingns-cli-')) {
+          yield* virtualAdapter.stream(options)
+          return
+        }
+        calls.push(options)
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: '排查外部 Agent 会话标题' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: '排查外部 Agent 会话标题' } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+    },
+  }
+  await app.plugin((ctx) => {
+    ctx.provide('llm', llm)
+    ctx.provide('agentDefaultModel', { currentSelection: () => selection })
+  })
+  const virtual = createDshVirtualProviderRegistration(app)!
+  t.after(() => virtual.dispose())
+  virtual.setProviders(['claude-code', 'codex', 'antigravity'])
+
+  const controller = new AbortController()
+  for (const [provider, text] of [
+    ['codingns-cli-claude-code', `Generate the session title from this JSON array of human messages:\n${JSON.stringify([{ seq: 1, text: '排查标题问题' }])}`],
+    ['codingns-cli-codex', `Update the session title from this JSON object:\n${JSON.stringify({ currentTitle: '旧标题', messages: [{ seq: 1, text: '排查标题问题' }, { seq: 4, text: '补充多轮消息' }] })}`],
+    ['codingns-cli-antigravity', `Generate the session title from this JSON array of human messages:\n${JSON.stringify([{ seq: 1, text: '验证自动标题' }])}`],
+  ] as const) {
+    const prepared = await virtualAdapter.prepareCall(provider, 'external-model', controller.signal)
+    const request = Object.freeze({
+      provider,
+      model: 'external-model',
+      purpose: 'session-title',
+      sessionId: 'session-ext-1',
+      system: 'DSH native title prompt',
+      maxTokens: 64,
+      signal: controller.signal,
+      messages: Object.freeze([{ role: 'user', source: { kind: 'dsh-session-title-llm' }, content: [{ type: 'text', text }] }]),
+    })
+    assert.equal(await output(prepared.stream(request)), '排查外部 Agent 会话标题')
+    const dispatched = calls.at(-1)
+    assert.equal(dispatched.provider, 'deepseek-official')
+    assert.equal(dispatched.model, 'deepseek-chat')
+    assert.equal(dispatched.reasoningEffort, 'off')
+    assert.equal(dispatched.maxTokens, 64)
+    assert.equal(dispatched.system, 'DSH native title prompt')
+    assert.equal(dispatched.purpose, 'session-title')
+    assert.equal(request.provider, provider, '不修改原生冻结请求')
+  }
+
+  for (const invalid of [undefined, {}, { provider: 'codingns-cli-codex', model: 'gpt-6' }]) {
+    selection = invalid
+    await assert.rejects(
+      output(llm.stream({
+        provider: 'codingns-cli-codex',
+        model: 'external-model',
+        purpose: 'session-title',
+        sessionId: 'session-ext-1',
+        messages: [],
+        signal: controller.signal,
+      })),
+      { code: 'CODINGNS_SESSION_TITLE_NATIVE_MODEL_REQUIRED' },
+    )
+  }
+
+  for (const purpose of [undefined, 'compaction']) {
+    await assert.rejects(
+      output(llm.stream({
+        provider: 'codingns-cli-codex',
+        model: 'external-model',
+        purpose,
+        sessionId: 'session-ext-1',
+        messages: [],
+        signal: controller.signal,
+      })),
+      /CODINGNS_EXTERNAL_PROVIDER_STREAM_NOT_INTERCEPTED/u,
+    )
+  }
+})
+
+test('真实 DSH LlmRuntime 的 prepareCall + call.stream 路径在默认关闭标题优化时可自动生成外部 Agent 标题', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(LlmRuntime)
+  let selection: any = { provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'high' }
+  await app.plugin((ctx) => {
+    ctx.provide('agentDefaultModel', { currentSelection: () => selection })
+  })
+
+  const nativeCalls: any[] = []
+  const nativeModelInfo = {
+    provider: 'deepseek-official',
+    id: 'deepseek-chat',
+    name: 'DeepSeek Chat',
+    inputModalities: ['text'] as const,
+    context: { contextWindow: 128_000 },
+    reasoning: {
+      efforts: [
+        { id: 'off' as any, name: 'Off' },
+        { id: 'high' as any, name: 'High' },
+      ],
+      defaultEffort: 'high' as any,
+    },
+  }
+  const llm = (app as any).get('llm') as LlmRuntime
+  const disposeNative = llm.registerAdapter(['deepseek-official'], {
+    providerInfo: () => ({ id: 'deepseek-official', name: 'DeepSeek' }),
+    providerRetryPolicy: () => undefined,
+    imageRequestPricing: () => undefined,
+    listModels: async () => [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+    resolveModel: async () => nativeModelInfo,
+    prepareCall: async () => ({
+      model: nativeModelInfo,
+      async *stream(options: any) {
+        nativeCalls.push(options)
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: '外部 Agent 自动生成标题' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: '外部 Agent 自动生成标题' } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }),
+    async *stream(options: any) {
+      nativeCalls.push(options)
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  } as any)
+  t.after(() => disposeNative())
+
+  const virtual = createDshVirtualProviderRegistration(app)!
+  t.after(() => virtual.dispose())
+  virtual.setProviders(['codex'])
+
+  // Mirror DSH 0.2.3-alpha.4 executeSessionTitleLlm: prepareCall on the session's
+  // virtual CLI route, then call.stream(deepFreeze({ ...call.config, purpose: 'session-title', ... })).
+  const controller = new AbortController()
+  const prepared = await llm.prepareCall(
+    { provider: 'codingns-cli-codex', model: 'gpt-6.1-sol', maxTokens: 64 },
+    controller.signal,
+    (controls, model) => {
+      const effort = model.reasoning?.efforts[0]?.id
+      return { ...controls, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+    },
+  )
+  const options = Object.freeze({
+    ...prepared.config,
+    messages: Object.freeze([{
+      role: 'user',
+      source: { kind: 'dsh-session-title-llm' },
+      content: Object.freeze([{
+        type: 'text',
+        text: `Generate the session title from this JSON array of human messages:\n${JSON.stringify([{ seq: 1, text: '帮我排查外部 Agent 标题生成' }])}`,
+      }]),
+    }]),
+    system: 'DSH native title prompt',
+    sessionId: 'session-real-llm-1',
+    purpose: 'session-title',
+    signal: controller.signal,
+  })
+  const chunks: any[] = []
+  for await (const chunk of prepared.stream(options as any)) chunks.push(chunk)
+  assert.equal(chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join(''), '外部 Agent 自动生成标题')
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+  assert.equal(nativeCalls.length, 1)
+  assert.equal(nativeCalls[0].provider, 'deepseek-official')
+  assert.equal(nativeCalls[0].model, 'deepseek-chat')
+  assert.equal(nativeCalls[0].reasoningEffort, 'off')
+  assert.equal(nativeCalls[0].maxTokens, 64)
+
+  // When no native default model is configured, LlmRuntime turns the adapter error
+  // into a terminal error finish chunk preserving the actionable error message.
+  selection = undefined
+  const preparedMissing = await llm.prepareCall({ provider: 'codingns-cli-codex', model: 'gpt-6.1-sol', maxTokens: 64 }, controller.signal)
+  const errorChunks: any[] = []
+  for await (const chunk of preparedMissing.stream({ ...options, ...preparedMissing.config } as any)) errorChunks.push(chunk)
+  assert.equal(errorChunks.at(-1)?.type, 'finish')
+  assert.equal(errorChunks.at(-1)?.reason?.kind, 'error')
+  assert.match(errorChunks.at(-1)?.reason?.failure?.message ?? '', /configured native DSH default model/u)
 })
 
 test('停用与原生取消会中止当前请求，不回写新兜底', async (t) => {
