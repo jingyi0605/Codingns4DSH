@@ -4141,8 +4141,11 @@ test('stage0 形态：fork 子会话被识别为父会话的外部 Agent，而�
     ],
   }, async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })) chunks.push(chunk)
 
-  // 关键断言：子会话被路由到原来的外部 Agent，而不是回落到 DSH 主会话。
-  assert.deepEqual(handled, ['继续'])
+  // 关键断言：子会话被路由到原来的外部 Agent，且首次执行带入父会话继承的历史上下文。
+  assert.equal(handled.length, 1)
+  assert.match(handled[0]!, /<forked_session_history>/)
+  assert.match(handled[0]!, /父会话回复/)
+  assert.match(handled[0]!, /<current_user_message>\n继续\n<\/current_user_message>/)
   assert.equal(chunks.some((chunk) => (chunk as { type?: string; text?: string }).type === 'text-delta'), true)
   assert.equal(registry.getSession('stage0-child').adapterId, 'command-code')
   // DSH 主模型名绝不能进入外部 Agent。
