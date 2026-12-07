@@ -330,6 +330,8 @@ export class CommandCodeDriver implements CodingNsCliDriver {
   get supportsSegmentedTurns(): boolean { return this.acpDriver === undefined }
   /** ACP 回合由 Registry 按工具边界挂起并续读同一个迭代器。 */
   get supportsToolStepSplitting(): boolean { return this.acpDriver !== undefined }
+  /** Non-ACP print mode writes `input.messages` into its initial canonical transcript. */
+  get inheritsHistoryFromMessages(): boolean { return this.acpDriver === undefined }
   private readonly homeDirectory: string
   private readonly binaries: readonly string[]
   private readonly runSpawnSync: typeof spawnSync

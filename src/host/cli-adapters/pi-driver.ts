@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { CodingNsCliAttachment, CodingNsCliModelCatalog, CodingNsAgentEvent, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
-import type { CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
+import type { CodingNsCliDriver, CodingNsCliSessionForkInput, CodingNsCliSessionForkResult, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { JsonRpcProcess, PiRpcResponseError, type JsonRpcMessage } from './json-rpc-process.js'
 import { detectBinary, emptyCatalog, isRecord, textValue, usageChunk } from './rpc-driver-utils.js'
 import { PI_CATALOG, isProviderDefaultModel } from './model-catalog.js'
@@ -109,6 +109,37 @@ export class PiAgentDriver implements CodingNsCliDriver {
     })
   }
 
+  /** Eagerly fork an existing Pi session file/ID into a fresh independent session. */
+  async forkProviderSession(input: CodingNsCliSessionForkInput): Promise<CodingNsCliSessionForkResult | null> {
+    const source = input.rawStoreRef?.trim() || input.providerSessionId?.trim()
+    if (!source) return null
+    const command = this.cachedBinary ?? (await this.detect()).command
+    if (command === null) return null
+    const rpc = new JsonRpcProcess({
+      command,
+      args: ['--mode', 'rpc', '--fork', source],
+      cwd: input.cwd,
+      spawn: this.runSpawn,
+    })
+    this.processes.add(rpc)
+    rpc.addExitListener(() => { this.processes.delete(rpc) })
+    try {
+      const state = await rpc.request('get_state', {}, { signal: input.signal, killOnAbort: true, wireFormat: 'pi' })
+      const providerSessionId = readPiStateSessionId(state)?.trim()
+      if (!providerSessionId) return null
+      const rawStoreRef = readPiStateSessionFile(state)?.trim() || undefined
+      if (input.providerSessionId?.trim() && providerSessionId === input.providerSessionId.trim()) return null
+      if (rawStoreRef && input.rawStoreRef?.trim() && rawStoreRef === input.rawStoreRef.trim()) return null
+      return {
+        providerSessionId,
+        ...(rawStoreRef === undefined ? {} : { rawStoreRef }),
+      }
+    } finally {
+      this.processes.delete(rpc)
+      rpc.dispose()
+    }
+  }
+
   async *executeTurn(input: CodingNsCliTurnInput): AsyncIterable<CodingNsAgentEvent> {
     const command = this.cachedBinary ?? (await this.detect()).command
     if (command === null) throw new Error('Pi Agent 未安装')
@@ -124,6 +155,8 @@ export class PiAgentDriver implements CodingNsCliDriver {
             session.providerSessionId = discoveredId
             session.providerSessionIdKnown = true
           }
+          const discoveredFile = readPiStateSessionFile(state)
+          if (discoveredFile) session.rawStoreRef = discoveredFile
           session.modelContextWindow = readPiModelContextWindow(state)
         } catch { /* 旧版 Pi 不提供 get_state 时保留 Host 侧回退标识。 */ }
         session.stateLoaded = true
@@ -142,7 +175,11 @@ export class PiAgentDriver implements CodingNsCliDriver {
           await rpc.request('set_thinking_level', { level: input.effortId }, { signal: input.signal, killOnAbort: false, wireFormat: 'pi' })
         } catch { /* 旧版 Pi 不支持单独设置思考等级时使用当前等级。 */ }
       }
-      yield { type: 'session-binding', providerSessionId: session.providerSessionId }
+      yield {
+        type: 'session-binding',
+        providerSessionId: session.providerSessionId,
+        ...(session.rawStoreRef ? { rawStoreRef: session.rawStoreRef } : {}),
+      }
       const images = await buildPiImages(input.attachments ?? [])
       const performance = new PiPerformanceTracker()
       session.activeRun = true
@@ -758,6 +795,12 @@ function readPiStateSessionId(value: unknown): string | null {
   if (!isRecord(value)) return null
   const data = isRecord(value.data) ? value.data : value
   return textValue(data.sessionId ?? data.session_id) ?? null
+}
+
+function readPiStateSessionFile(value: unknown): string | null {
+  if (!isRecord(value)) return null
+  const data = isRecord(value.data) ? value.data : value
+  return textValue(data.sessionFile ?? data.session_file) ?? null
 }
 
 function parsePiModelId(value: string | undefined): { provider: string; modelId: string } | null {

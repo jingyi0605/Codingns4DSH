@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type { CodingNsAgentEvent, CodingNsAgentImageArtifact, CodingNsAgentQuestionResponse, CodingNsCliModelCatalog, CodingNsCliServiceTier, CodingNsAgentPermissionResponse, CodingNsCliSandboxMode, CodingNsCliTurnInput, CodingNsCliSkillDescriptor, CodingNsCliSkillListInput } from '../../shared/contracts/cli-adapter.js'
-import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
+import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsCliDriver, CodingNsCliSessionForkInput, CodingNsCliSessionForkResult, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { JsonRpcProcess, JsonRpcRequestError, type JsonRpcMessage } from './json-rpc-process.js'
 import { detectBinary, emptyCatalog, isRecord, textValue, usageChunk } from './rpc-driver-utils.js'
 import { CODEX_CATALOG, isProviderDefaultModel } from './model-catalog.js'
@@ -323,6 +323,43 @@ export class CodexAppServerDriver implements CodingNsCliDriver {
     const session = await this.getSession(sessionInput, command, true)
     await this.refreshSkillCatalog(session, input.cwd, input.forceReload === true, input.signal)
     return [...session.skills.values()].map(({ path: _path, ...descriptor }) => descriptor)
+  }
+
+  /** Eagerly fork an existing Codex thread via `thread/fork` without sending a prompt. */
+  async forkProviderSession(input: CodingNsCliSessionForkInput): Promise<CodingNsCliSessionForkResult | null> {
+    const sourceThreadId = input.providerSessionId?.trim()
+    if (!sourceThreadId) return null
+    const command = this.cachedBinary ?? (await this.detect()).command
+    if (command === null) return null
+    const rpc = new JsonRpcProcess({
+      command,
+      args: this.appServerArgs(),
+      cwd: input.cwd,
+      explicitWindowsShell: true,
+      spawn: this.runSpawn,
+    })
+    this.processes.add(rpc)
+    rpc.addExitListener(() => { this.processes.delete(rpc) })
+    try {
+      input.signal?.throwIfAborted()
+      await rpc.request('initialize', { clientInfo: { name: 'Codex', version: '0.1.1' }, capabilities: { experimentalApi: true } }, { signal: input.signal, killOnAbort: true })
+      input.signal?.throwIfAborted()
+      rpc.notify('initialized', {})
+      const serviceTier = codexServiceTier(input.serviceTierId)
+      const response = await rpc.request('thread/fork', {
+        threadId: sourceThreadId,
+        cwd: input.cwd ?? process.cwd(),
+        excludeTurns: true,
+        ...(!isProviderDefaultModel(input.modelId) ? { model: input.modelId } : {}),
+        ...(serviceTier === undefined ? {} : { serviceTier }),
+      }, { signal: input.signal, killOnAbort: true })
+      const forkedThreadId = readId(response)?.trim()
+      if (!forkedThreadId || forkedThreadId === sourceThreadId) return null
+      return { providerSessionId: forkedThreadId }
+    } finally {
+      this.processes.delete(rpc)
+      rpc.dispose()
+    }
   }
 
   async compact(input: CodingNsCliCompactionInput): Promise<CodingNsCliCompactionResult> {

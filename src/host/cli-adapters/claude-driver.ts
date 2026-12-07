@@ -171,6 +171,10 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
   }
 
   protected override takeRetainedProcess(input: CodingNsCliTurnInput): RetainedStreamProcess | undefined {
+    if (input.forkSession === true) {
+      this.dropHolder(input.sessionId)
+      return undefined
+    }
     const holder = this.holders.get(input.sessionId)
     if (holder === undefined) return undefined
     // 模型、权限、工作目录等启动参数变了，旧进程不能带着新设置继续；放弃它重新启动。
@@ -508,7 +512,10 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
     if (this.compactions.has(input.sessionId)) args.push('--tools', '')
     else args.push(...claudeBridgeArgs(input.sessionId, this.descriptor.id))
     for (const directory of new Set((input.attachments ?? []).map((attachment) => dirname(attachment.path)))) args.push('--add-dir', directory)
-    if (input.providerSessionId) args.push('--resume', input.providerSessionId)
+    if (input.providerSessionId) {
+      args.push('--resume', input.providerSessionId)
+      if (input.forkSession === true) args.push('--fork-session')
+    }
     if (input.modelId && !isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId)
     // `--effort` 是 CLI 的会话级参数，会写进请求的 output_config.effort；
     // 只有探测到当前 CLI 支持该参数时才下发，避免旧版本因未知参数直接失败。
