@@ -1,6 +1,7 @@
 import type { CodingNsCliAdapterId } from '../../shared/contracts/cli-adapter.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { fromCliProviderId, toCliProviderId } from '../../shared/cli-provider-route.js'
+import { resolveNativeSessionTitleRequest } from '../../dsh-capabilities/host/session-title-adapter.js'
 
 /**
  * DSH LLM 运行时的最小结构。
@@ -13,6 +14,8 @@ interface DshVirtualLlmRuntime {
     providers: string[],
     adapter: DshVirtualLlmAdapter,
   ): DshVirtualAdapterRegistration
+  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<{ reasoning?: { efforts: readonly { id: string }[] } }>
+  stream?(options: Readonly<Record<string, unknown>>): AsyncIterable<unknown>
 }
 
 interface DshVirtualAdapterRegistration {
@@ -30,9 +33,9 @@ interface DshVirtualLlmAdapter {
   resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<DshVirtualModelInfo>
   prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<{
     readonly model: DshVirtualModelInfo
-    readonly stream: (options: unknown) => AsyncIterable<never>
+    readonly stream: (options: unknown) => AsyncIterable<unknown>
   }>
-  stream(options: unknown): AsyncIterable<never>
+  stream(options: unknown): AsyncIterable<unknown>
 }
 
 interface DshVirtualModelInfo {
@@ -106,8 +109,18 @@ export function createDshVirtualProviderRegistration(
       model: await adapter.resolveModel(provider, model, signal),
       stream: (options) => adapter.stream(options),
     }),
-    async *stream() {
-      throw new Error('CODINGNS_EXTERNAL_PROVIDER_STREAM_NOT_INTERCEPTED')
+    async *stream(options) {
+      if (!isSessionTitleRequest(options) || typeof llm.stream !== 'function') {
+        throw new Error('CODINGNS_EXTERNAL_PROVIDER_STREAM_NOT_INTERCEPTED')
+      }
+      // Native session-title generation targets the session's recorded route, which is
+      // a virtual CLI provider for external agents. Reroute it to the configured native
+      // DSH default model even when CodingNS's optional title-prompt optimization is off.
+      const signal = isAbortSignal(options.signal) ? options.signal : undefined
+      signal?.throwIfAborted()
+      const routed = await resolveNativeSessionTitleRequest(dshContext, llm, options, signal)
+      signal?.throwIfAborted()
+      yield* llm.stream(routed)
     },
   }
 
@@ -156,4 +169,22 @@ function readLlmRuntime(dshContext: Context | undefined): DshVirtualLlmRuntime |
 
 function sameProviders(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((provider, index) => provider === right[index])
+}
+
+function isSessionTitleRequest(
+  value: unknown,
+): value is Readonly<Record<string, unknown>> & {
+  readonly purpose: 'session-title'
+  readonly provider: string
+  readonly model: string
+} {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return record.purpose === 'session-title' && typeof record.provider === 'string' && typeof record.model === 'string'
+}
+
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return typeof value === 'object' && value !== null
+    && typeof (value as AbortSignal).aborted === 'boolean'
+    && typeof (value as AbortSignal).throwIfAborted === 'function'
 }
