@@ -2,7 +2,7 @@ import type { FeatureModule } from '../../shared/contracts/feature.js'
 import { debugWarn } from '../../shared/debug.js'
 import { CodingNsRpcError } from '../rpc-table.js'
 import { startWorkspaceMcpTransport, WORKSPACE_MCP_LARGE_RESPONSE_BYTES } from '../workspace-mcp/transport.js'
-import { FileWorkspaceMcpApiKeyStore, generateWorkspaceMcpApiKey } from '../workspace-mcp/api-key-store.js'
+import { FileWorkspaceMcpApiKeyStore, generateWorkspaceMcpApiKey, outcomeGoMcpKey } from '../workspace-mcp/api-key-store.js'
 import type { WorkspaceMcpApiKeyStore } from '../workspace-mcp/api-key-store.js'
 import { WorkspaceMcpMessageQueue, MCP_MESSAGE_PREFIX } from '../workspace-mcp/message-queue-handler.js'
 import { createWorkspaceMcpToolHandlers, loadWorkspaceMcpAdapterNames, resolveWorkspaceMcpSessionAdapter, workspaceMcpSessionWorkspaceId, type WorkspaceMcpAdapterRegistry } from '../workspace-mcp/tools.js'
@@ -272,6 +272,7 @@ export function createWorkspaceMcpHostFeature(options: {
           try {
             const next = await startWorkspaceMcpTransport({
               apiKey: key,
+              pairedKey: outcomeGoMcpKey(key),
               maxResponseBytes: WORKSPACE_MCP_LARGE_RESPONSE_BYTES,
               listTools: (signal) => toolset.listTools(signal),
               callTool: (name, args, signal) => toolset.callTool(name, args, signal),
@@ -303,7 +304,47 @@ export function createWorkspaceMcpHostFeature(options: {
         })
       }
 
+      let keyChanges = Promise.resolve()
+      function changeKey<T>(operation: () => Promise<T>): Promise<T> {
+        const result = keyChanges.then(operation)
+        keyChanges = result.then(() => {}, () => {})
+        return result
+      }
+
       context.resources.add(context.services.rpc.register('workspaceMcp', async (action, _payload, rpcContext) => {
+        if (action === 'pair-outcomego') {
+          if (!isOwner(rpcContext)) throw new CodingNsRpcError('CODINGNS_RPC_FORBIDDEN', 'Only the Host owner can pair OutcomeGo.')
+          const url = validateWebhookUrl(asRecord(_payload)?.webhookUrl)
+          const parsed = new URL(url)
+          const id = /\/api\/plugin-webhooks\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/iu.exec(parsed.pathname)?.[1]
+          if (!id || parsed.search || parsed.hash) throw new TypeError('Invalid OutcomeGo account webhook URL.')
+          return changeKey(async () => {
+            if (!settings) throw new Error('Host settings unavailable.')
+            await reconcileTail
+            const existingKey = await apiKeyStore.read() || process.env[API_KEY_ENV]?.trim()
+            const key = existingKey || generateWorkspaceMcpApiKey()
+            if (!existingKey) await apiKeyStore.write(key)
+            const modules = settings.get().modules
+            if (!modules.workspaceMcp || !modules.workspaceMcpLanAccess)
+              await settings.update({ modules: { ...modules, workspaceMcp: true, workspaceMcpLanAccess: true } })
+            await reconcileTail
+            if (!transport?.active || apiKey() !== key) {
+              reconcile()
+              await reconcileTail
+            }
+            if (!transport?.active || apiKey() !== key) throw new Error('Workspace MCP listener unavailable.')
+            const { destinations } = await webhookStore.snapshot()
+            const existing = destinations.find(d => d.id === id) ?? destinations.find(d => d.url === url)
+            const events = ['session.completed', 'session.failed', 'session.permission_requested', 'session.question_asked'] as const
+            const now = new Date().toISOString()
+            const destination = existing
+              ? await webhookStore.updateDestination(existing.id, { url, enabled: true, eventTypes: [...new Set([...existing.eventTypes, ...events])] })
+              : await webhookStore.createDestination({ id, name: 'OutcomeGo', url, secret: randomBytes(32).toString('base64url'),
+                enabled: true, workspaceIds: null, includeLastMessage: false, eventTypes: events, createdAt: now, updatedAt: now })
+            await reconcileWebhooks()
+            return { token: outcomeGoMcpKey(key), webhookSecret: destination.secret, destinationId: destination.id }
+          })
+        }
         if (action === 'message-origin') {
           if (!isOwner(rpcContext)) throw new CodingNsRpcError('CODINGNS_RPC_FORBIDDEN', 'Only the Host owner can read message origins.')
           const payload = asRecord(_payload)
@@ -318,33 +359,30 @@ export function createWorkspaceMcpHostFeature(options: {
           return agentId === undefined ? {} : { agentId }
         }
         if (action === 'generate-key') {
-          const caller = rpcContext as { readonly peer?: unknown } | undefined
-          const connection = (context.services.dshContext as unknown as { readonly connection?: unknown } | undefined)?.connection
-          const peer = connection === undefined ? caller?.peer : nativeDispatchPeer(connection, caller?.peer)
-          const isOwner = options.isOwner?.(caller?.peer) ?? (connection !== undefined && isCodingNsOwnerPeer(connection, peer))
-          if (!isOwner) {
+          if (!isOwner(rpcContext)) {
             throw new CodingNsRpcError('CODINGNS_RPC_FORBIDDEN', 'Only the Host owner can generate or rotate the Workspace MCP API key.')
           }
-          const settings = context.services.settings
-          if (settings === undefined) throw new CodingNsRpcError('WORKSPACE_MCP_SETTINGS_UNAVAILABLE', 'Workspace MCP settings are unavailable.')
-          const previousKey = await apiKeyStore.read()
-          const nextKey = generateWorkspaceMcpApiKey()
-          await apiKeyStore.write(nextKey)
-          const previousEnabled = enabledSnapshot
-          enabledSnapshot = true
-          try {
-            const current = settings.get()
-            await settings.update({ modules: { ...current.modules, workspaceMcp: true } })
-          } catch (error) {
-            enabledSnapshot = previousEnabled
-            if (previousKey === null) await apiKeyStore.clear()
-            else await apiKeyStore.write(previousKey)
-            throw error
-          }
-          storedKey = nextKey
-          reconcile()
-          await reconcileTail
-          return { apiKey: nextKey, enabled: true, listening: transport?.active === true, url: transport?.active === true ? transport.url : null }
+          return changeKey(async () => {
+            if (!settings) throw new CodingNsRpcError('WORKSPACE_MCP_SETTINGS_UNAVAILABLE', 'Workspace MCP settings are unavailable.')
+            const previousKey = await apiKeyStore.read()
+            const nextKey = generateWorkspaceMcpApiKey()
+            await apiKeyStore.write(nextKey)
+            const previousEnabled = enabledSnapshot
+            enabledSnapshot = true
+            try {
+              const current = settings.get()
+              await settings.update({ modules: { ...current.modules, workspaceMcp: true } })
+            } catch (error) {
+              enabledSnapshot = previousEnabled
+              if (previousKey === null) await apiKeyStore.clear()
+              else await apiKeyStore.write(previousKey)
+              throw error
+            }
+            storedKey = nextKey
+            reconcile()
+            await reconcileTail
+            return { apiKey: nextKey, enabled: true, listening: transport?.active === true, url: transport?.active === true ? transport.url : null }
+          })
         }
         if (action.startsWith('webhook-')) {
           if (!isOwner(rpcContext)) {

@@ -5,10 +5,32 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createWorkspaceMcpHostFeature } from '../src/host/features/workspace-mcp.ts'
 import { FileWorkspaceMcpWebhookStore } from '../src/host/workspace-mcp/webhook-store.ts'
+import { FileWorkspaceMcpApiKeyStore } from '../src/host/workspace-mcp/api-key-store.ts'
 import { CodingNsRpcTable } from '../data/build/dist/host/rpc-table.js'
 import { DSH_VERSION } from '../src/shared/contracts/version.ts'
 
 const now = Date.parse('2026-11-11T00:00:00.000Z')
+
+test('owner pairing is repeatable and keeps existing MCP clients connected', async () => {
+  const f = await fixture()
+  try {
+    const input = { webhookUrl: 'http://127.0.0.1:8100/api/plugin-webhooks/00000000-0000-4000-8000-000000000001' }
+    const pair = f.rpc('pair-outcomego')
+    await assert.rejects(pair(input), /Only the Host owner/)
+    f.setOwner(true)
+    const { apiKey, url } = await f.rpc('generate-key')({}) as { apiKey: string; url: string }
+    const [first, retry] = await Promise.all([pair(input), pair(input)]) as Array<{ token: string; webhookSecret: string }>
+    assert.deepEqual(first, retry)
+    assert.notEqual(first!.token, apiKey)
+    assert.equal((await f.store.snapshot()).destinations.length, 1)
+    for (const key of [apiKey, first!.token]) {
+      const response = await fetch(url, { method: 'POST', headers: {
+        authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+      }, body: JSON.stringify({ id: 1, jsonrpc: '2.0', method: 'ping' }) })
+      assert.equal(response.status, 200)
+    }
+  } finally { await f.dispose() }
+})
 
 test('webhook management is owner-only, returns one-time secrets, and masks URL details', async () => {
   const f = await fixture()
@@ -148,6 +170,7 @@ async function fixture(options: { readonly preconfigured?: boolean; readonly wit
   let fetchMode: 'success' | 'retry' = 'success'
   const config = { modules: { workspaceMcp: false, workspaceMcpLanAccess: false } }
   const feature = createWorkspaceMcpHostFeature({
+    apiKeyStore: new FileWorkspaceMcpApiKeyStore(join(root, 'api-key')),
     webhookStore: store,
     isOwner: () => owner,
     webhookDispatcherOptions: {
@@ -170,7 +193,7 @@ async function fixture(options: { readonly preconfigured?: boolean; readonly wit
     settings: {
       get: () => config,
       watch: () => () => undefined,
-      async update() {},
+      async update(patch: typeof config) { Object.assign(config, patch) },
     },
     nativeSessions: {
       supportsEvents: true,

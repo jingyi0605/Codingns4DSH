@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -46,6 +46,11 @@ export class FileWorkspaceMcpApiKeyStore implements WorkspaceMcpApiKeyStore {
 
 export function generateWorkspaceMcpApiKey(): string {
   return randomBytes(32).toString('base64url')
+}
+
+/** A paired client never receives the owner's key. Owner rotation revokes both credentials. */
+export function outcomeGoMcpKey(ownerKey: string): string {
+  return createHmac('sha256', ownerKey).update('workspace-mcp/outcomego/v1').digest('base64url')
 }
 
 export function isWorkspaceMcpApiKey(value: unknown): value is string {

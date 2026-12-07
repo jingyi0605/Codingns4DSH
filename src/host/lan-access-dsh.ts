@@ -433,7 +433,8 @@ export class LanAccessDshProxy {
         'Set-Cookie': sessionCookie(this.sessionCookieName, session.token, config.timeoutSeconds),
       })
     }
-    if (localAddress || config === null || !config.enabled || !config.scopes.lan) {
+    const explicitSessionAction = request.method === 'POST' && (request.path === '/__codingns/login' || request.path === '/__codingns/logout')
+    if ((localAddress && !explicitSessionAction) || config === null || !config.enabled || !config.scopes.lan) {
       const active = this.active
       if (active === null || active.upstreamCookie !== undefined || this.authenticatedUrl === undefined) return 'pass'
       // Keep the native login available when no LAN password is required.
