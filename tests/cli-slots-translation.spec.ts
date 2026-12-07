@@ -409,7 +409,7 @@ test('the settings icon precedes the master switch and opens a dialog for native
       assert.equal(dialog.props.adapterId, adapterId)
       assert.equal(probe.calls.some(call => call.endpoint === 'cli/session/set'), false)
       if (adapterId === 'dsh') {
-        dom.attributes.set('aria-expanded', 'false'); dom.mutate()
+        dom.attributes.set('aria-expanded', 'false'); await dom.mutate()
         assert.ok(elementWhere(renderer.render(), element => element.type === ConversationTranslationSettings), 'closing the native menu must not unmount settings')
       }
       dialog.props.onClose()
@@ -471,7 +471,7 @@ test('同一输入框在外部 Agent 与 DSH 之间来回切换后，模型选�
 
 /** 复现原生模型菜单的 Portal、aria-controls 与多会话作用域，不依赖 CSS 哈希。 */
 function createNativeMenuProbe() {
-  const observers = new Set<() => void>()
+  const observers = new Set<(records: unknown[]) => void>()
   const attributes = new Map([['aria-controls', 'native-model-menu'], ['aria-expanded', 'true']])
   let role = 'menu'
   let rootPane = true
@@ -491,8 +491,8 @@ function createNativeMenuProbe() {
     body: {},
     defaultView: {
       MutationObserver: class {
-        readonly callback: () => void
-        constructor(callback: () => void) { this.callback = callback }
+        readonly callback: (records: unknown[]) => void
+        constructor(callback: (records: unknown[]) => void) { this.callback = callback }
         observe() { observers.add(this.callback) }
         disconnect() { observers.delete(this.callback) }
       },
@@ -516,14 +516,17 @@ function createNativeMenuProbe() {
   const anchor = { ownerDocument: document, closest: () => ({ querySelector: () => trigger }) } as unknown as HTMLElement
   return {
     anchor, attributes, menu, observers,
-    mutate() { for (const scan of observers) scan() },
+    async mutate() {
+      for (const scan of observers) scan([])
+      await Promise.resolve()
+    },
     setPane(nextRole: string, isRoot: boolean) { role = nextRole; rootPane = isRoot },
     get clickCount() { return clickCount },
     get resizeCount() { return resizeCount },
   }
 }
 
-test('翻译行容器只进入当前会话的原生模型主菜单，关闭、进入子菜单和卸载时释放', () => {
+test('翻译行容器只进入当前会话的原生模型主菜单，关闭、进入子菜单和卸载时释放', async () => {
   const current = createNativeMenuProbe()
   const other = createNativeMenuProbe()
   const targets: Array<HTMLElement | null> = []
@@ -531,27 +534,27 @@ test('翻译行容器只进入当前会话的原生模型主菜单，关闭、�
   try {
     assert.equal(current.menu.children.length, 1)
     assert.equal(other.menu.children.length, 0)
-    current.mutate()
+    await current.mutate()
     assert.equal(targets.length, 1, '重复 DOM 通知不能重复插入翻译行')
     current.setPane('group', false)
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 0, '模型搜索列表保持原样')
     current.setPane('menu', false)
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 0, '思考等级列表保持原样')
     current.setPane('menu', true)
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 1)
     current.menu.children[0].listeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
     assert.equal(current.clickCount, 1, '翻译开关获得焦点后 Esc 仍关闭原生菜单')
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 0)
     current.attributes.set('aria-expanded', 'true')
     current.attributes.set('aria-controls', 'other-menu')
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 0, '不按全局菜单或文案猜测会话归属')
     current.attributes.set('aria-controls', 'native-model-menu')
-    current.mutate()
+    await current.mutate()
     assert.equal(current.menu.children.length, 1)
   } finally { dispose() }
   assert.equal(current.menu.children.length, 0)
@@ -559,7 +562,7 @@ test('翻译行容器只进入当前会话的原生模型主菜单，关闭、�
   assert.equal(current.resizeCount, 1)
 })
 
-test('原生翻译目标禁用时仍读取模型目录，但不向菜单插入空容器', () => {
+test('原生翻译目标禁用时仍读取模型目录，但不向菜单插入空容器', async () => {
   const current = createNativeMenuProbe()
   let modelReads = 0
   const dispose = watchNativeModelMenu(current.anchor, () => undefined, () => {
@@ -569,7 +572,7 @@ test('原生翻译目标禁用时仍读取模型目录，但不向菜单插入�
   try {
     assert.equal(modelReads, 1)
     assert.equal(current.menu.children.length, 0)
-    current.mutate()
+    await current.mutate()
     assert.equal(modelReads, 2, 'Magpie tagging keeps observing even without translation UI')
     assert.equal(current.menu.children.length, 0)
   } finally { dispose() }

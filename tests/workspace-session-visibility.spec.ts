@@ -173,7 +173,7 @@ test('工作区菜单隐藏动作与筛选恢复列表不破坏原生菜单', as
     }
     observe() {}
     disconnect() {}
-    trigger(target) { this.callback([{ target }], this) }
+    trigger(target) { this.callback([{ type: 'childList', target, addedNodes: [target], removedNodes: [] }], this) }
   }
   const persisted = []
   const controller = startWorkspaceSessionVisibilityDom({

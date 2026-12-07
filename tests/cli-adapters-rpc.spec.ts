@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { PassThrough } from 'node:stream'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { CodexAppServerDriver } from '../data/build/dist/host/cli-adapters/codex-driver.js'
 import { codexComputerUseLaunchSettings, piBridgeExtensionPath } from '../data/build/dist/host/cli-bridge/injections.js'
 import { createSubagentBridgeRuntime, setSubagentBridge } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
@@ -18,8 +20,10 @@ test('三个 RPC 驱动按各自协议完成握手并转换文本事件', async 
   ] as const) {
     const calls: string[][] = []
     let killed = false
+    const isolatedCodexHome = Driver === CodexAppServerDriver ? mkdtempSync(join(tmpdir(), 'codingns-rpc-codex-')) : undefined
     const driver = new Driver({
       binaries: ['fake-agent'],
+      ...(isolatedCodexHome === undefined ? {} : { codexHome: isolatedCodexHome }),
       spawnSync: (() => ({ status: 0, stdout: 'fake-agent 1.2.3', stderr: '' })) as never,
       spawn: ((command: string, args: string[]) => {
         calls.push([command, ...args])
@@ -61,17 +65,21 @@ test('三个 RPC 驱动按各自协议完成握手并转换文本事件', async 
         return { stdout, stderr, stdin, kill() { killed = true; stdout.end(); stderr.end(); return true } }
       }) as never,
     })
-    const chunks = []
-    for await (const chunk of driver.executeTurn({ sessionId: 's1', messages: [], prompt: '你好' })) chunks.push(chunk)
-    const invocation = Driver === CodexAppServerDriver
-      ? windowsShellInvocation('fake-agent', expectedArgs)
-      : { command: 'fake-agent', args: expectedArgs }
-    assert.deepEqual(calls[0], [invocation.command, ...invocation.args])
-    driver.dispose()
-    assert.deepEqual(chunks.filter((chunk) => chunk.type !== 'session-binding'), Driver === CodexAppServerDriver
-      ? [{ type: 'text-delta', text: '完成', messageId: 'message-1' }, { type: 'finish', reason: 'stop' }]
-      : [{ type: 'text-delta', text: '完成', ...(Driver === GrokBuildDriver ? { messageId: 'assistant-grok-s1-0' } : {}) }, { type: 'finish', reason: 'stop' }])
-    assert.equal(killed, true)
+    try {
+      const chunks = []
+      for await (const chunk of driver.executeTurn({ sessionId: 's1', messages: [], prompt: '你好' })) chunks.push(chunk)
+      const invocation = Driver === CodexAppServerDriver
+        ? windowsShellInvocation('fake-agent', expectedArgs)
+        : { command: 'fake-agent', args: expectedArgs }
+      assert.deepEqual(calls[0], [invocation.command, ...invocation.args])
+      driver.dispose()
+      assert.deepEqual(chunks.filter((chunk) => chunk.type !== 'session-binding'), Driver === CodexAppServerDriver
+        ? [{ type: 'text-delta', text: '完成', messageId: 'message-1' }, { type: 'finish', reason: 'stop' }]
+        : [{ type: 'text-delta', text: '完成', ...(Driver === GrokBuildDriver ? { messageId: 'assistant-grok-s1-0' } : {}) }, { type: 'finish', reason: 'stop' }])
+      assert.equal(killed, true)
+    } finally {
+      if (isolatedCodexHome !== undefined) rmSync(isolatedCodexHome, { recursive: true, force: true })
+    }
   }
 })
 
