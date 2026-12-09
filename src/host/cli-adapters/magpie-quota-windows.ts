@@ -191,15 +191,20 @@ function formatPoolWindowName(pool: string, name: string): string {
 }
 
 function windowDurationHours(name: string): number {
-  const match = /^(\d+)\s*(minute|hour|day|week|month)s?$/iu.exec(name.trim())
-  if (match === null) return Number.POSITIVE_INFINITY
-  const count = Number(match[1])
-  switch (match[2]!.toLowerCase()) {
-    case 'minute': return count / 60
-    case 'hour': return count
-    case 'day': return count * 24
-    case 'week': return count * 168
-    case 'month': return count * 720
-    default: return Number.POSITIVE_INFINITY
+  const normalized = name.trim().toLowerCase()
+  const match = /^(\d+)\s*(minute|hour|day|week|month)s?$/iu.exec(normalized)
+  if (match !== null) {
+    const count = Number(match[1])
+    switch (match[2]!.toLowerCase()) {
+      case 'minute': return count / 60
+      case 'hour': return count
+      case 'day': return count * 24
+      case 'week': return count * 168
+      case 'month': return count * 720
+      default: return Number.POSITIVE_INFINITY
+    }
   }
+  if (normalized === '5h' || normalized === '5hr' || normalized.includes('five hour') || normalized.includes('5 hour')) return 5
+  if (normalized === '7d' || normalized === 'weekly' || normalized.includes('week')) return 168
+  return Number.POSITIVE_INFINITY
 }

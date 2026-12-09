@@ -797,3 +797,79 @@ test('多账号供应商在折叠态刷新时绕过旧缓存并跟随同厂商�
   assert.match(textOf(afterSwitch.props?.children), /85/u, 'trigger should update to the switched account quota without waiting for cache expiry')
 })
 
+test('Antigravity 订阅弹层与工具栏圆圈优先显示 5 小时额度，再显示周额度', async (t) => {
+  const { mount } = registerSlot(t)
+  const nowSec = Math.floor(Date.now() / 1000)
+  const makeWindow = (remainingPercent: number, offsetSecs: number) => ({
+    usedPercent: 100 - remainingPercent,
+    remainingPercent,
+    windowDurationMins: null,
+    resetsAt: nowSec + offsetSecs,
+  })
+  const view = mount({
+    call: async (_channel: string, method: string) => ({
+      ok: true,
+      value: method.endsWith('/session/get')
+        ? { adapterId: 'antigravity', modelId: 'gemini-4-neon' }
+        : {
+            magpie: null,
+            providerUsage: {
+              authenticated: true,
+              planType: 'Google AI Pro',
+              accountName: 'alice@example.com',
+              // Even if an older/remote Host supplies weekly before five-hour, both the ring and popover prefer 5-hour.
+              primary: makeWindow(51, 4 * 86400 + 19 * 3600),
+              secondary: makeWindow(98, 4 * 3600 + 52 * 60),
+              monthly: null,
+              activeGroupId: 'gemini',
+              groups: [
+                {
+                  id: 'gemini',
+                  displayName: 'Gemini Models',
+                  windows: [
+                    { kind: 'weekly', label: 'Weekly Limit Remaining', window: makeWindow(51, 4 * 86400 + 19 * 3600) },
+                    { kind: 'five-hour', label: 'Five Hour Limit Remaining', window: makeWindow(98, 4 * 3600 + 52 * 60) },
+                  ],
+                },
+                {
+                  id: 'third-party',
+                  displayName: 'Claude and GPT models',
+                  windows: [
+                    { kind: 'weekly', label: 'Weekly Limit Remaining', window: makeWindow(99, 4 * 86400 + 22 * 3600) },
+                    { kind: 'five-hour', label: 'Five Hour Limit Remaining', window: makeWindow(100, 5 * 3600) },
+                  ],
+                },
+              ],
+              rateLimitReachedType: null,
+              resetCredits: null,
+              capturedAt: new Date().toISOString(),
+              provider: { id: 'antigravity', displayName: 'Antigravity', baseUrl: '', capability: 'subscription-window' },
+            },
+          },
+    }),
+  })
+  const trigger = await waitForTrigger(view)
+  const triggerText = textOf(trigger)
+  assert.match(triggerText, /98\s*%/u, 'toolbar ring should prefer the 5-hour quota over the weekly quota')
+  assert.match(triggerText, /4小时52分钟后/u, 'toolbar countdown should match the 5-hour reset window')
+  ;(trigger.props!.onClick as () => void)()
+  const popover = textOf(renderPopoverContent(view.render()))
+  assert.match(popover, /Antigravity 订阅.*alice@example\.com.*Google AI Pro.*Gemini 模型.*5 小时额度.*98%.*周额度.*51%.*Claude 与 GPT 模型.*5 小时额度.*100%.*周额度.*99%/u)
+})
+
+test('Magpie 工具栏用量圆圈在同池同时存在 7 天与 5 小时窗口时优先显示 5 小时余量', async (t) => {
+  const { mount } = registerSlot(t)
+  const agyQuotas = [{
+    provider: 'agy-cli', name: 'Antigravity', kind: 'subscription', user: 'user@example.com', plan: 'Pro', alias: null,
+    balance: null, readAt: null, active: true,
+    windows: [
+      creditWindow({ name: 'Gemini · 7 days', usedPercent: 49, remainingPercent: 51 }),
+      creditWindow({ name: 'Gemini · 5 hours', usedPercent: 2, remainingPercent: 98 }),
+    ],
+  }]
+  const view = mount(magpieSlotRpc(() => agyQuotas, 'user@example.com', undefined, 'agy-cli'))
+  const trigger = await waitForTrigger(view)
+  assert.match(textOf(trigger.props?.children), /98\s*%/u, 'toolbar ring should pick the 5-hour window ahead of the 7-day window')
+})
+
+

@@ -240,7 +240,10 @@ export function createCliAdaptersFeature(options: {
         new KiroCliDriver(),
         new QoderCliDriver(),
         new QoderCliDriver({ variant: 'qoder-cn' }),
-        new AntigravityDriver({ magpieCommand: () => magpieCommand }),
+        new AntigravityDriver({
+          magpieCommand: () => magpieCommand,
+          onPlanTypeObserved: (planType) => antigravitySubscription.observePlanType(planType),
+        }),
         new DoubaoAppDriver(),
       ], context.services.settings?.get().agentAdapters, {
         sessionStore,

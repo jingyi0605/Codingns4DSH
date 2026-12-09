@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { PassThrough } from 'node:stream'
-import { AntigravityDriver } from '../data/build/dist/host/cli-adapters/antigravity-driver.js'
+import { AntigravityDriver, readAntigravityAcpPlanType } from '../data/build/dist/host/cli-adapters/antigravity-driver.js'
 import { CodingNsDshMessageProjector } from '../data/build/dist/host/cli-adapters/dsh-message-projector.js'
 import { antigravityContextProjection } from '../data/build/dist/host/cli-adapters/provider-context-projection.js'
 import { createCodingNsNativeSessionBridge, type CodingNsNativeSessionBridge } from '../data/build/dist/host/native-session-bridge.js'
@@ -836,6 +836,19 @@ test('Antigravity 从 stdout 加载目录并合并档位，只有诊断时返回
   assert.equal(fallback.fallback, true)
   assert.deepEqual(fallback.groups[0]?.models.map(model => model.id), ['provider-default'])
   driver.dispose()
+})
+
+test('readAntigravityAcpPlanType extracts tier name or id from ACP session metadata', () => {
+  assert.equal(readAntigravityAcpPlanType({
+    sessionId: 's1',
+    _meta: { antigravity: { tier: { name: 'Google AI Pro', id: 'g1-pro-tier' } } },
+  }), 'Google AI Pro')
+  assert.equal(readAntigravityAcpPlanType({
+    _meta: { antigravity: { tier: { id: 'g1-ultra-tier' } } },
+  }), 'g1-ultra-tier')
+  assert.equal(readAntigravityAcpPlanType({ _meta: { antigravity: { tier: 'Free' } } }), 'Free')
+  assert.equal(readAntigravityAcpPlanType({ _meta: {} }), null)
+  assert.equal(readAntigravityAcpPlanType(null), null)
 })
 
 test('Antigravity 释放驱动时取消后台模型探测并返回可重试回退目录', async () => {

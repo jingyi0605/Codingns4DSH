@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -21,6 +21,9 @@ const MAX_OUTPUT_BYTES = 1024 * 1024
 const USAGE_AGENT = 'codingns-usage'
 const WINDOW_KINDS: Readonly<Record<string, CliSubscriptionQuotaWindowKind>> = {
   '5h': 'five-hour', '5hr': 'five-hour', 'five-hour': 'five-hour', weekly: 'weekly', monthly: 'monthly',
+}
+const WINDOW_KIND_ORDER: Readonly<Record<CliSubscriptionQuotaWindowKind, number>> = {
+  'five-hour': 0, weekly: 1, monthly: 2, other: 3,
 }
 
 export interface AntigravitySubscriptionReadOptions {
@@ -54,6 +57,8 @@ interface AntigravityQuotaGroupDraft {
 
 interface QuotaSnapshot {
   readonly groups: readonly AntigravityQuotaGroupDraft[]
+  readonly accountName: string | null
+  readonly planType: string | null
   readonly capturedAt: number
 }
 
@@ -71,6 +76,8 @@ export class AntigravitySubscriptionService {
   private readonly lifetime = new AbortController()
   private cached: QuotaSnapshot | null = null
   private pending: Promise<QuotaSnapshot | null> | null = null
+  private observedPlanType: string | null = null
+  private observedPlanAt = 0
   private nextReadAt = 0
   private failures = 0
 
@@ -87,6 +94,15 @@ export class AntigravitySubscriptionService {
   /** Settings updates change future deadlines without discarding cache/backoff or in-flight work. */
   setTimeoutMs(timeoutMs: number): void {
     this.timeoutMs = timeoutMs
+  }
+
+  /** Record a subscription tier passively observed from an official Antigravity ACP session. */
+  observePlanType(planType: string | null | undefined): void {
+    if (this.lifetime.signal.aborted) return
+    const normalized = textValue(planType)
+    if (normalized === null) return
+    this.observedPlanType = normalized
+    this.observedPlanAt = this.now()
   }
 
   async read(options: AntigravitySubscriptionReadOptions = {}): Promise<CliSubscriptionUsage | null> {
@@ -110,6 +126,8 @@ export class AntigravitySubscriptionService {
   async dispose(): Promise<void> {
     this.lifetime.abort()
     this.cached = null
+    this.observedPlanType = null
+    this.observedPlanAt = 0
     await this.pending
   }
 
@@ -145,7 +163,8 @@ export class AntigravitySubscriptionService {
       }
       env.PATH = directory + delimiter + inheritedPath
       env.BROWSER = browser
-      const result = await this.runUsageCommand(command, directory, env)
+      const logFile = join(directory, 'usage.log')
+      const result = await this.runUsageCommand(command, directory, env, logFile)
       if (this.lifetime.signal.aborted) return null
       // Refusals win even if a partial quota table was printed before the error.
       if (isAntigravityUsageRefusal(result.stdout, result.stderr)) return this.fail(MAX_BACKOFF_MS)
@@ -153,10 +172,18 @@ export class AntigravitySubscriptionService {
       if (result.code !== 0) return this.fail()
       const groups = parseAntigravityUsageOutput(result.stdout)
       if (groups.length === 0) return this.fail()
+      const log = await readFile(logFile, 'utf8').catch(() => '')
+      const accountName = parseAntigravityUsageAccountName(result.stdout) ?? parseAntigravityAccountNameFromLog(log)
+      const planType = parseAntigravityUsagePlanType(result.stdout)
       const capturedAt = this.now()
+      if (accountName !== null && this.cached?.accountName != null
+        && this.cached.accountName !== accountName && this.observedPlanAt < capturedAt) {
+        this.observedPlanType = null
+        this.observedPlanAt = 0
+      }
       this.failures = 0
       this.nextReadAt = capturedAt + USAGE_CACHE_MS
-      this.cached = { groups, capturedAt }
+      this.cached = { groups, accountName, planType, capturedAt }
       return this.cached
     } catch {
       return this.lifetime.signal.aborted ? null : this.fail()
@@ -172,9 +199,10 @@ export class AntigravitySubscriptionService {
     return null
   }
 
-  private runUsageCommand(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<CommandResult> {
+  private runUsageCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, logFile: string): Promise<CommandResult> {
     return new Promise((resolve) => {
       const child = spawnAntigravity(this.runSpawn, command, [
+        '--log-file', logFile,
         '-p', '/usage', '--output-format', 'json', '--agent', USAGE_AGENT,
         '--print-timeout', `${Math.max(1, Math.ceil(this.timeoutMs / 1000))}s`,
       ], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -221,9 +249,11 @@ export class AntigravitySubscriptionService {
     const secondary = findGroupWindow(selected, 'weekly')
     if (primary === null && secondary === null) return null
     const rateLimited = groups.some((group) => group.windows.some((entry) => entry.window.remainingPercent <= 0))
+    const planType = snapshot.planType ?? this.observedPlanType
+    const accountName = snapshot.accountName
     return {
       authenticated: true,
-      planType: null,
+      planType,
       primary,
       secondary,
       monthly: null,
@@ -232,6 +262,7 @@ export class AntigravitySubscriptionService {
       rateLimitReachedType: rateLimited ? 'quota' : null,
       resetCredits: null,
       capturedAt: new Date(snapshot.capturedAt).toISOString(),
+      ...(accountName === null ? {} : { accountName }),
       provider: {
         id: 'antigravity',
         displayName: 'Antigravity',
@@ -297,6 +328,39 @@ export function parseAntigravityUsageOutput(output: string): readonly Antigravit
     groups.set(groupName, windows)
   }
   return [...groups.entries()].map(([displayName, windows]) => ({ displayName, windows }))
+}
+
+/** Parse the signed-in account name logged by agy during isolated `/usage` execution. */
+export function parseAntigravityAccountNameFromLog(log: string): string | null {
+  let matched: string | null = null
+  for (const match of log.matchAll(/\bapplyAuthResult:\s*email=([^\s,;]+)/gu)) {
+    const candidate = match[1]?.trim() ?? ''
+    if (candidate !== '' && !/[\u0000-\u001f\u007f]/u.test(candidate)) matched = candidate
+  }
+  return matched
+}
+
+function parseAntigravityUsageAccountName(output: string): string | null {
+  const data = parseAntigravityUsageCommandData(output)
+  if (data === null) return null
+  return textValue(data.accountName ?? data.account_name ?? data.email)
+}
+
+function parseAntigravityUsagePlanType(output: string): string | null {
+  const data = parseAntigravityUsageCommandData(output)
+  if (data === null) return null
+  const tier = recordValue(data.tier)
+  return textValue(data.planType ?? data.plan_type ?? tier?.name ?? tier?.id ?? data.tier)
+}
+
+function parseAntigravityUsageCommandData(output: string): Record<string, unknown> | null {
+  try {
+    const root = recordValue(JSON.parse(output))
+    const command = recordValue(root?.command)
+    return root?.status === 'SUCCESS' && command?.name === 'usage' ? recordValue(command.data) : null
+  } catch {
+    return null
+  }
 }
 
 /** Parse the CLI's JSON command report, including protobuf-style remaining values. */
@@ -417,11 +481,13 @@ function toContractGroups(drafts: readonly AntigravityQuotaGroupDraft[]): readon
     return {
       id,
       displayName: draft.displayName,
-      windows: draft.windows.map((window): CliSubscriptionGroupWindow => ({
-        kind: window.kind,
-        label: window.label,
-        window: toWindow(window.remainingFraction, window.resetsAt),
-      })),
+      windows: [...draft.windows]
+        .sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind])
+        .map((window): CliSubscriptionGroupWindow => ({
+          kind: window.kind,
+          label: window.label,
+          window: toWindow(window.remainingFraction, window.resetsAt),
+        })),
     }
   })
 }

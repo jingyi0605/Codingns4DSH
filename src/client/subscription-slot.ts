@@ -358,7 +358,11 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
         const cached = subscriptionUsageCache.get(cacheKey)
         // New-API 的余额和 Token 日志可能随 Key/钱包状态快速变化，且旧结果
         // 容易把历史日志投影到当前站点；每次刷新都重新读取，Sub2API 仍复用原缓存。
-        const canReuseCachedUsage = cached !== undefined && cached.usage.providerUsage?.provider?.capability !== 'new-api'
+        // Antigravity 的订阅等级由原生 ACP 会话被动回填到 Host 内存缓存；尚未拿到等级时
+        // 允许回读 Host 缓存（不触发新的 `agy /usage`），拿到后恢复 Client 缓存。
+        const canReuseCachedUsage = cached !== undefined
+          && cached.usage.providerUsage?.provider?.capability !== 'new-api'
+          && !(adapterId === 'antigravity' && cached.usage.providerUsage?.planType === null)
         if (!includeRoute && canReuseCachedUsage && isSubscriptionUsageFresh(cached.capturedAt, Date.now(), intervalMins)) {
           if (active) setSnapshot(cached.usage)
           return
@@ -1420,7 +1424,7 @@ function SubscriptionPopover({ usage, providerName, t, nowMs, reset }: {
           createElement('span', undefined, formatSubscriptionGroupLabel(group, t)),
           usage.activeGroupId === group.id && createElement('span', { style: quotaGroupActiveBadgeStyle }, t('usage.quotaActiveAccount')),
         ),
-        ...group.windows.map((entry) => renderWindow(
+        ...orderSubscriptionGroupWindows(group.windows).map((entry) => renderWindow(
           `group:${group.id}:${entry.kind}:${entry.label ?? ''}`,
           formatSubscriptionGroupWindowLabel(entry, t),
           entry.window,
@@ -1959,7 +1963,25 @@ function createModelRow(model: Sub2ApiModelUsage, unit: string): ReactElement {
   )
 }
 
+const SUBSCRIPTION_WINDOW_KIND_ORDER: Readonly<Record<CliSubscriptionGroupWindow['kind'], number>> = {
+  'five-hour': 0,
+  weekly: 1,
+  monthly: 2,
+  other: 3,
+}
+
+function orderSubscriptionGroupWindows(windows: readonly CliSubscriptionGroupWindow[]): readonly CliSubscriptionGroupWindow[] {
+  return [...windows].sort((left, right) => SUBSCRIPTION_WINDOW_KIND_ORDER[left.kind] - SUBSCRIPTION_WINDOW_KIND_ORDER[right.kind])
+}
+
 function resolveDisplayWindow(usage: CliSubscriptionUsage): CliSubscriptionWindow | null {
+  const activeGroup = usage.activeGroupId === undefined
+    ? undefined
+    : usage.groups?.find((group) => group.id === usage.activeGroupId)
+  if (activeGroup !== undefined) {
+    const ordered = orderSubscriptionGroupWindows(activeGroup.windows)
+    if (ordered[0] !== undefined) return ordered[0].window
+  }
   return usage.primary ?? usage.secondary ?? usage.monthly
 }
 /** 配额解析完成前的补读间隔；与弹层打开时的路由读取共用串行轮询。 */
@@ -2019,13 +2041,46 @@ function selectMagpieTriggerQuotas(usage: MagpieUsageSnapshot): readonly MagpieQ
   return candidates
 }
 
+function magpieWindowPoolPrefix(name: string): string {
+  const separator = name.indexOf('·')
+  return separator < 0 ? '' : name.slice(0, separator).trim().toLowerCase()
+}
+
+function magpieWindowShortName(name: string): string {
+  const separator = name.indexOf('·')
+  return (separator < 0 ? name : name.slice(separator + 1)).trim().toLowerCase()
+}
+
+function isFiveHourMagpieWindow(name: string): boolean {
+  const shortName = magpieWindowShortName(name)
+  return shortName === '5h' || shortName === '5hr' || /^5\s*hours?$/u.test(shortName)
+    || shortName.includes('five hour') || shortName.includes('5 hour')
+}
+
+function isWeeklyMagpieWindow(name: string): boolean {
+  const shortName = magpieWindowShortName(name)
+  return shortName === '7d' || shortName === 'weekly' || /^7\s*days?$/u.test(shortName)
+    || /^1\s*week$/u.test(shortName) || shortName.includes('week')
+}
+
 function resolveMagpieQuotaRemaining(quotas: readonly MagpieQuota[]): number | null {
   for (const quota of quotas) {
-    for (const window of quota.windows) {
+    for (let index = 0; index < quota.windows.length; index += 1) {
+      const window = quota.windows[index]!
       // A few Magpie responses report only `used`; the quota card derives the same
       // remaining share, so the compact trigger must use that normalized value too.
       const remaining = quotaWindowRemaining(window)
-      if (remaining !== null) return remaining
+      if (remaining === null) continue
+      if (isWeeklyMagpieWindow(window.name)) {
+        const pool = magpieWindowPoolPrefix(window.name)
+        for (let candidateIndex = index + 1; candidateIndex < quota.windows.length; candidateIndex += 1) {
+          const candidate = quota.windows[candidateIndex]!
+          if (magpieWindowPoolPrefix(candidate.name) !== pool || !isFiveHourMagpieWindow(candidate.name)) continue
+          const fiveHourRemaining = quotaWindowRemaining(candidate)
+          if (fiveHourRemaining !== null) return fiveHourRemaining
+        }
+      }
+      return remaining
     }
   }
   return null

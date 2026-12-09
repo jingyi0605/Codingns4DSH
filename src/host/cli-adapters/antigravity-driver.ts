@@ -123,6 +123,19 @@ function acpModelMatches(state: unknown, model: string): boolean | undefined {
   return currentIds.length === 0 ? undefined : currentIds.every(id => id === model)
 }
 
+/** Extract the official subscription tier from an Antigravity ACP `session/new` or `session/load` result. */
+export function readAntigravityAcpPlanType(openedSession: unknown): string | null {
+  const meta = isRecord(openedSession) && isRecord(openedSession._meta) ? openedSession._meta : null
+  const antigravity = meta !== null && isRecord(meta.antigravity) ? meta.antigravity : null
+  const tier = antigravity?.tier
+  if (typeof tier === 'string') return tier.trim() || null
+  if (!isRecord(tier)) return null
+  const name = typeof tier.name === 'string' ? tier.name.trim() : ''
+  if (name !== '') return name
+  const id = typeof tier.id === 'string' ? tier.id.trim() : ''
+  return id || null
+}
+
 export interface AntigravityDriverOptions {
   /** 原生调用详情只读来源；测试可注入独立数据库，不能使用工具参数中的文件补历史。 */
   readonly readToolDetail?: (request: AntigravityToolDetailRequest) => AntigravityToolDetail | null
@@ -150,6 +163,8 @@ export interface AntigravityDriverOptions {
    * "(High)" 标注；图片回合走 ACP 时需要显式下发，否则会落到 ACP 自己的默认档位。
    */
   readonly resolveEffort?: () => string | null
+  /** Optional hook notified when a native ACP session reports `_meta.antigravity.tier`. */
+  readonly onPlanTypeObserved?: (planType: string) => void
 }
 
 export class AntigravityDriver extends StandardStreamDriver implements CodingNsCliDriver {
@@ -170,6 +185,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
   private readonly magpieCommand: () => string | null
   private readonly autoUpdater: Pick<AntigravityAutoUpdater, 'check' | 'dispose'>
   private readonly resolveEffort: () => string | null
+  private readonly onPlanTypeObserved: ((planType: string) => void) | undefined
   private readonly acp: AcpCliDriver
   private readonly readToolDetail: (request: AntigravityToolDetailRequest) => AntigravityToolDetail | null
   private readonly readRequestSamples: (providerSessionId: string, afterStepIndex: number | 'latest') => AntigravityRequestSamples | null
@@ -201,6 +217,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     this.magpieCommand = options.magpieCommand ?? (() => null)
     this.autoUpdater = options.autoUpdater ?? new AntigravityAutoUpdater(this.runSpawn)
     this.resolveEffort = options.resolveEffort ?? (() => resolveAntigravityEffort())
+    this.onPlanTypeObserved = options.onPlanTypeObserved
     this.acp = new AcpCliDriver({
       id: 'antigravity',
       name: 'Antigravity',
@@ -455,6 +472,10 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
 
   /** 把 DSH 选择的模型、思考档位和权限模式写进 ACP 会话；失败必须让本轮报错，不能悄悄换模型。 */
   private async configureAcpSession(rpc: JsonRpcProcess, sessionId: string, input: AntigravityTurnInput, openedSession: unknown): Promise<void> {
+    if (input.magpieRoute !== true) {
+      const planType = readAntigravityAcpPlanType(openedSession)
+      if (planType !== null) this.onPlanTypeObserved?.(planType)
+    }
     const explicit = !isProviderDefaultModel(input.modelId)
     const model = input.magpieAcpModel ?? (explicit ? input.modelId!.trim() : this.resolveModelId(undefined))
     if (model !== null) {

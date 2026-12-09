@@ -10,6 +10,7 @@ import { ProviderSubscriptionService } from '../data/build/dist/host/cli-adapter
 import {
   AntigravitySubscriptionService,
   antigravityQuotaGroupPrefix,
+  parseAntigravityAccountNameFromLog,
   parseAntigravityUsageOutput,
 } from '../data/build/dist/host/cli-adapters/antigravity-subscription.js'
 import {
@@ -149,12 +150,12 @@ test('Antigravity uses isolated JSON CLI usage without credential reads and keep
       spawn: ((command: string, args: string[], options: SpawnOptions) => {
         calls += 1
         assert.equal(command, '/fake/agy')
-        assert.deepEqual(args, ['-p', '/usage', '--output-format', 'json', '--agent', 'codingns-usage', '--print-timeout', '12s'])
+        directory = String(options.cwd)
+        assert.notEqual(directory, process.cwd())
+        assert.deepEqual(args, ['--log-file', join(directory, 'usage.log'), '-p', '/usage', '--output-format', 'json', '--agent', 'codingns-usage', '--print-timeout', '12s'])
         assert.equal(options.shell, false)
         assert.equal(options.windowsHide, true)
         assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe'])
-        directory = String(options.cwd)
-        assert.notEqual(directory, process.cwd())
         const agent = readFileSync(join(directory, '.agents', 'agents', 'codingns-usage', 'agent.md'), 'utf8')
         assert.match(agent, /tools: \[\]/u)
         assert.match(agent, /mcpServers: \[\]/u)
@@ -176,6 +177,9 @@ test('Antigravity uses isolated JSON CLI usage without credential reads and keep
     assert.equal(usage?.accountName, undefined)
     assert.equal(usage?.paidPlanType, undefined)
     assert.deepEqual(usage?.groups?.map(g => g.id), ['gemini', 'third-party', 'gemini-4'])
+    assert.deepEqual(usage?.groups?.[0]?.windows.map(w => w.kind), ['five-hour', 'weekly'])
+    assert.deepEqual(usage?.groups?.[1]?.windows.map(w => w.kind), ['five-hour', 'weekly'])
+    assert.deepEqual(usage?.groups?.[2]?.windows.map(w => w.kind), ['weekly'])
     assert.equal(usage?.primary?.remainingPercent, 97.9996)
     assert.equal(usage?.secondary?.remainingPercent, 99.0795)
     assert.equal(usage?.primary?.resetsAt, Date.parse('2026-10-05T19:09:53Z') / 1000)
@@ -477,4 +481,51 @@ test('Antigravity Gemini 4 Hydrogen 不应错配到 Gemini 4 Argon，并保留�
   assert.equal(new Set(withHydrogenPool?.groups?.map(g => g.id)).size, withHydrogenPool?.groups?.length)
   assert.equal(withHydrogenPool?.activeGroupId, 'gemini-4-hydrogen')
   assert.equal(withHydrogenPool?.secondary?.remainingPercent, 64)
+})
+
+test('Antigravity reads accountName from isolated usage.log and merges passively observed ACP planType', async () => {
+  assert.equal(parseAntigravityAccountNameFromLog('I1209 server_oauth.go:251] applyAuthResult: email=, authMethod=consumer'), null)
+  assert.equal(parseAntigravityAccountNameFromLog([
+    'I1209 server_oauth.go:251] applyAuthResult: email=first@example.com, authMethod=consumer, quotaProject=',
+    'I1209 server_oauth.go:251] applyAuthResult: email=second@example.com, authMethod=consumer, quotaProject=',
+  ].join('\n')), 'second@example.com')
+
+  let now = 1_000_000
+  let calls = 0
+  let activeEmail = 'alice@example.com'
+  let lastLogFile = ''
+  const service = reader({
+    now: () => now,
+    spawn: ((command: string, args: string[], options: SpawnOptions) => {
+      calls += 1
+      const logIndex = args.indexOf('--log-file')
+      assert.ok(logIndex >= 0)
+      lastLogFile = args[logIndex + 1]!
+      writeFileSync(lastLogFile, `I1209 17:50:40 server_oauth.go:251] applyAuthResult: email=${activeEmail}, authMethod=consumer, quotaProject=\n`)
+      return stubUsageSpawn(USAGE_JSON)(command, args, options)
+    }) as typeof spawn,
+  })
+
+  const first = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 1)
+  assert.equal(existsSync(lastLogFile), false, 'temporary usage.log must be removed with temp dir')
+  assert.equal(first?.accountName, 'alice@example.com')
+  assert.equal(first?.planType, null)
+
+  // Passive ACP tier observation populates cached reads immediately without spawning agy again.
+  now += 5_000
+  service.observePlanType('Google AI Pro')
+  const withTier = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 1)
+  assert.equal(withTier?.accountName, 'alice@example.com')
+  assert.equal(withTier?.planType, 'Google AI Pro')
+
+  // Switching signed-in accounts on a later refresh clears the previous account's stale tier.
+  now += 15 * MINUTE
+  activeEmail = 'bob@example.com'
+  const switched = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 2)
+  assert.equal(switched?.accountName, 'bob@example.com')
+  assert.equal(switched?.planType, null)
+  await service.dispose()
 })
