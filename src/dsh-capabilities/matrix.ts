@@ -32,6 +32,7 @@ export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('workspace.approval', 'workspace-approval-020', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/workspace-approval-adapter.ts', 'host/workspace-mcp/tools.ts', 'host/native-session-bridge.ts']),
   route('conversation.message-presentation', 'message-presentation-020', 'client', '>=0.2.1-alpha.2 <=0.2.1-alpha.2', 'deprecated', ['dsh-capabilities/client/message-presentation-adapter.ts', 'client/session-translation-chat.ts'], 'conversation.message-presentation', '0.2.4-0'),
   route('conversation.message-presentation', 'message-presentation-021', 'client', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/client/message-presentation-adapter.ts', 'client/session-translation-chat.ts']),
+  route('conversation.user-text', 'conversation-user-text-022', 'client', '>=0.2.2-alpha.2', 'supported', ['dsh-capabilities/client/user-text-adapter.ts', 'client/delegation-card.ts']),
   route('connection.peer', 'connection.peer-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/connection-peer-adapter.ts', 'host/rpc.ts', 'host/modules/peer-host/peer-host-native-dispatch.ts']),
   route('web.browser-entry-url', 'web-browser-entry-connection-022', 'host', '>=0.2.2-alpha.2 <=0.2.2', 'supported', ['host/index.ts']),
   route('web.browser-entry-url', 'web-browser-entry-event-023', 'host', '>=0.2.3-alpha.1', 'supported', ['host/index.ts']),

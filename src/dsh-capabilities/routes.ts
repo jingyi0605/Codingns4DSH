@@ -5,6 +5,7 @@ import type { DshCapabilityRoute, DshCapabilityRuntime } from './types.js'
 import { createTerminalSharingBridge, supportsTerminalSharing } from './client/terminal-sharing-adapter.js'
 import { createInteractionPresentationBridge, supportsInteractionPresentation } from './client/interaction-presentation-adapter.js'
 import { supportsLegacyMessagePresentation, supportsFactoryMessagePresentation, createLegacyMessagePresentation, createFactoryMessagePresentation } from './client/message-presentation-adapter.js'
+import { createUserTextBridge, supportsUserText } from './client/user-text-adapter.js'
 import { createSessionModelSelectionAdapter, supportsSessionModelSelection } from './host/session-model-selection-adapter.js'
 import { createSessionCompactionAdapter, supportsSessionCompaction } from './host/session-compaction-adapter.js'
 import { createExternalCompactionPressureAdapter, supportsExternalCompactionPressure } from './host/external-compaction-pressure-adapter.js'
@@ -127,6 +128,9 @@ export function createDshCapabilityRegistry(
       detect: ctx => supportsLegacyMessagePresentation({ slots: read(ctx, 'slots') }, facts.primitives), create: () => createLegacyMessagePresentation(facts.primitives) })
     add({ id: 'message-presentation-021', capability: 'conversation.message-presentation', supportedDsh: '>=0.2.1-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.3',
       detect: ctx => supportsFactoryMessagePresentation({ slots: read(ctx, 'slots') }), create: createFactoryMessagePresentation })
+    add({ id: 'conversation-user-text-022', capability: 'conversation.user-text', supportedDsh: '>=0.2.2-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
+      detect: ctx => supportsUserText({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }),
+      create: ctx => createUserTextBridge({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }) })
     add({ id: 'settings-scope', capability: 'settings.store', supportedDsh: rangeLegacy, runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => typeof (ctx as { settingsScope?: { bind?: unknown } }).settingsScope?.bind === 'function', create: (ctx) => (ctx as { settingsScope: unknown }).settingsScope })
     add({ id: 'config-form', capability: 'settings.store', supportedDsh: rangeModern, runtime, priority: 20, status: 'supported', introducedIn: '0.1.7-rc.2', detect: (ctx) => typeof (ctx as { configForms?: { get?: unknown } }).configForms?.get === 'function', create: (ctx) => (ctx as { configForms: unknown }).configForms })
     add({ id: 'icon-primitives', capability: 'ui.icon.plus', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: () => facts.primitives !== undefined, create: () => facts.primitives })

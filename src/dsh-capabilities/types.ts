@@ -31,6 +31,7 @@ export type DshCapabilityId =
   | 'conversation.draft-share'
   | 'conversation.interaction-translation'
   | 'conversation.message-presentation'
+  | 'conversation.user-text'
   | 'sidebar.right'
   | 'sidebar.global-panel'
   | 'ui.context-menu'
