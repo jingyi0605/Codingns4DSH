@@ -8,6 +8,7 @@ import type { CodingNsCliModelCatalog } from '../shared/contracts/cli-adapter.js
 import { subscribeAdapterCatalogChanged } from './adapter-catalog-watch.js'
 import { appendDelegateCarrier, DELEGATE_COMMAND_NAME, delegateAdapterOptions, type DelegateAdapterOption } from './delegate-plan.js'
 import { DELEGATE_POPUP_LOGO_ATTRIBUTE, setDelegatePopupOptions, startDelegateUiDom } from './delegate-ui-dom.js'
+import { mountDelegationCard } from './delegation-card.js'
 import { providerIconUrl } from './provider-icons.js'
 import { getModelCatalogCache, loadModelCatalog } from './model-catalog-cache.js'
 import { resolveDelegateIcon } from '../dsh-capabilities/client/primitives-adapter.js'
@@ -140,13 +141,10 @@ export function registerDelegateCommand(ctx: Context, options: RegisterDelegateC
   const ui = startDelegateUiDom({
     menuLabel: () => t('delegate.label'),
     popupPlaceholder: () => t('delegate.searchPlaceholder'),
-    cardTitle: () => t('delegate.cardTitle'),
-    cardStatus: () => t('delegate.cardStatus'),
-    cardTarget: (value) => t('delegate.cardTarget', {
-      label: value.label,
-      adapter: value.adapterId,
-      model: value.modelId === undefined ? '' : ` · ${value.modelId}`,
-    }),
+  })
+  // 委派指令会作为用户消息落库，这里把它画成带状态的卡片。
+  const cardFiber = ctx.inject(['slots', 'uiConversation', 'sessions', 'uiWorkspace'], (scope) => {
+    scope.effect(() => mountDelegationCard(scope, options))
   })
   const placeholderFiber = ctx.inject(['slots'], (scope) => {
     const slots = scope.slots
@@ -168,6 +166,7 @@ export function registerDelegateCommand(ctx: Context, options: RegisterDelegateC
   return () => {
     ui.dispose()
     void placeholderFiber.dispose()
+    void cardFiber.dispose()
     void fiber.dispose()
   }
 }

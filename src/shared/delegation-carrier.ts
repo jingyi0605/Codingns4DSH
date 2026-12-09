@@ -125,3 +125,44 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
   clean += text.slice(cursor)
   return { carriers, text: clean.replace(/[ \t]{2,}/gu, ' ').trim(), errors, found }
 }
+
+export interface FoundDelegationCarrier {
+  readonly start: number
+  readonly end: number
+  readonly adapterId: string
+  readonly label: string
+}
+
+function decodePart(value: string | undefined): string | undefined {
+  if (value === undefined || value === '') return undefined
+  try {
+    const decoded = decodeURIComponent(value).trim()
+    return decoded === '' ? undefined : decoded
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 在已提交的消息文本里找下一个有效 carrier（含前面的 `@名称`），供时间线显示成 Agent chip。
+ * 编码损坏的 carrier 不算，原样保留，避免误删用户内容。
+ */
+export function findDelegationCarrier(text: string, from: number): FoundDelegationCarrier | undefined {
+  let best: FoundDelegationCarrier | undefined
+  const collect = (pattern: RegExp, labelGroup: number): void => {
+    for (const match of text.matchAll(pattern)) {
+      const index = match.index ?? -1
+      const adapterId = decodePart(match[1])
+      const label = decodePart(match[labelGroup])
+      if (index < 0 || adapterId === undefined || label === undefined) continue
+      const mention = `@${label}`
+      const withMention = index >= mention.length && text.slice(index - mention.length, index) === mention
+      const start = withMention && index - mention.length >= from ? index - mention.length : index
+      if (start < from || (best !== undefined && best.start <= start)) continue
+      best = { start, end: index + match[0].length, adapterId, label }
+    }
+  }
+  collect(CARRIER_V1_PATTERN, 2)
+  collect(CARRIER_V2_PATTERN, 3)
+  return best
+}

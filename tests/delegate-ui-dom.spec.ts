@@ -6,10 +6,7 @@ import {
   DELEGATE_MENU_ROW_ATTRIBUTE,
   DELEGATE_CHIP_LOGO_ATTRIBUTE,
   DELEGATE_POPUP_LOGO_ATTRIBUTE,
-  DELEGATE_TIMELINE_CARD_ATTRIBUTE,
   DELEGATE_UI_STYLE_ID,
-  parseDelegationTimelineCard,
-  parseDelegationTimelineCarriers,
   setDelegatePopupOptions,
   startDelegateUiDom,
 } from '../data/build/dist/client/delegate-ui-dom.js'
@@ -62,6 +59,7 @@ class FakeElement {
     this.parent = null
   }
 
+  readonly nodeType = 1
   tagName: string
   ownerDocument: FakeDocument | undefined
   children: FakeElement[]
@@ -83,6 +81,10 @@ class FakeElement {
 
   get parentNode(): FakeElement | null {
     return this.parent
+  }
+
+  get childNodes(): FakeElement[] {
+    return this.children
   }
 
   get firstChild(): FakeElement | null {
@@ -522,51 +524,6 @@ test('委派输入 ReferenceChip 显示 Provider Logo 和 Agent 名称', async (
   }
 })
 
-test('时间线 carrier 解析出稳定 Agent 标识和展示名称', () => {
-  const source = '请先实现 @Claude Code<!--codingns:delegate:v1:claude-code:Claude%20Code-->，再交给 @Codex<!--codingns:delegate:v1:codex:Codex--> 复核'
-  assert.deepEqual(parseDelegationTimelineCarriers(source), [
-    {
-      raw: '@Claude Code<!--codingns:delegate:v1:claude-code:Claude%20Code-->',
-      adapterId: 'claude-code',
-      label: 'Claude Code',
-      start: 5,
-      end: 70,
-    },
-    {
-      raw: '@Codex<!--codingns:delegate:v1:codex:Codex-->',
-      adapterId: 'codex',
-      label: 'Codex',
-      start: 75,
-      end: 120,
-    },
-  ])
-  assert.equal(parseDelegationTimelineCarriers('<!--codingns:delegate:v1:codex:%E0%A4%A-->').length, 0)
-  const withOtherMention = '联系 @someone 后交给 @Codex<!--codingns:delegate:v1:codex:Codex-->'
-  const [mention] = parseDelegationTimelineCarriers(withOtherMention)
-  assert.equal(mention?.raw, '@Codex<!--codingns:delegate:v1:codex:Codex-->')
-})
-
-test('Host 改写后的委派指令解析为任务卡片数据', () => {
-  const instruction = [
-    '[CodingNS 委派指令]',
-    '任务：/ 检查登录流程并补充回归测试',
-    '允许使用的外部 Agent：',
-    '- command-code（Command Code，能力：stream、tool-events）',
-    '- codex（Codex，能力：models）',
-    '请先根据任务语义制定简短的角色和步骤计划：明确每一步的目标 Agent、职责和 dependsOn。',
-    '然后调用已有 agent_subagent 工具执行委派。',
-  ].join('\n')
-  assert.deepEqual(parseDelegationTimelineCard(instruction), {
-    raw: instruction,
-    task: '检查登录流程并补充回归测试',
-    targets: [
-      { adapterId: 'command-code', label: 'Command Code' },
-      { adapterId: 'codex', label: 'Codex' },
-    ],
-  })
-  assert.equal(parseDelegationTimelineCard('[CodingNS 委派指令]\n任务：空目标\n允许使用的外部 Agent：\n'), undefined)
-})
-
 test('界面增强对不认识的菜单结构完全静默，停用后移除全部插件节点', async () => {
   const dom = new FakeDocument()
   const controller = startDelegateUiDom({
@@ -746,12 +703,9 @@ test('鼠标移到菜单行不会触发观察器自激循环（回归：/ 菜单
   }
 })
 
-test('流式更新不查询文档，菜单和时间线变更按需批量扫描，refresh 保留全量扫描', async () => {
+test('流式更新不查询文档，菜单变更按需批量扫描，refresh 保留全量扫描', async () => {
   const dom = new FakeDocument()
   const { listbox, delegateRow } = slashMenu(dom)
-  const history = element(dom, 'div', { class: 'x_userRow' })
-  history.appendChild(element(dom, 'div', { class: 'x_bubble' }))
-  dom.body.appendChild(history)
   const controller = startDelegateUiDom({
     document: dom as never,
     MutationObserver: FakeObserver as never,
@@ -764,9 +718,6 @@ test('流式更新不查询文档，菜单和时间线变更按需批量扫描�
     const queries: string[] = []
     const queryAll = dom.querySelectorAll.bind(dom)
     dom.querySelectorAll = (selector) => { queries.push(selector); return queryAll(selector) }
-    let historyReads = 0
-    const historyQuery = history.querySelector.bind(history)
-    history.querySelector = (selector) => { historyReads++; return historyQuery(selector) }
     const unrelated = element(dom, 'div')
     dom.body.appendChild(unrelated)
     for (let index = 0; index < 3; index++) {
@@ -774,30 +725,13 @@ test('流式更新不查询文档，菜单和时间线变更按需批量扫描�
     }
     await nextTurn()
     assert.deepEqual(queries, [], 'assistant streaming must not schedule a document scan even with an active proxy')
-    assert.equal(historyReads, 0)
 
     delegateRow.setAttribute('aria-selected', 'true')
     delegateRow.setAttribute('aria-selected', 'true')
     await nextTurn()
-    assert.deepEqual(queries, ['[role="listbox"]'], 'menu updates coalesce without scanning chips or history')
+    assert.deepEqual(queries, ['[role="listbox"]'], 'menu updates coalesce without scanning chips')
     assert.equal(listbox.querySelector(`[${DELEGATE_MENU_PROXY_ATTRIBUTE}]`)?.getAttribute('data-active'), 'true')
     queries.length = 0
-
-    const newRow = element(dom, 'div', { 'data-submission-echo': '' })
-    const bubble = element(dom, 'div', { class: 'x_preview' })
-    newRow.appendChild(bubble)
-    let newReads = 0
-    const newQuery = newRow.querySelector.bind(newRow)
-    newRow.querySelector = (selector) => { newReads++; return newQuery(selector) }
-    const wrapper = element(dom, 'div')
-    wrapper.appendChild(newRow)
-    dom.body.appendChild(wrapper)
-    dom.observer!.trigger([{ type: 'childList', target: dom.body, addedNodes: [wrapper], removedNodes: [] }])
-    dom.observer!.trigger([{ type: 'childList', target: bubble, addedNodes: [], removedNodes: [] }])
-    await nextTurn()
-    assert.deepEqual(queries, [])
-    assert.equal(historyReads, 0, 'new rows must not re-read historical bubbles')
-    assert.equal(newReads, 2, 'one coalesced decoration checks bubble then preview')
 
     setDelegatePopupOptions([{ id: 'codex', label: 'Codex' }])
     await nextTurn()
@@ -813,12 +747,7 @@ test('流式更新不查询文档，菜单和时间线变更按需批量扫描�
 
     controller.refresh()
     await nextTurn()
-    assert.ok(queries.includes('[class*="userRow"]'))
-    assert.ok(historyReads > 0)
-    queries.length = 0
-    dom.observer!.trigger()
-    await nextTurn()
-    assert.ok(queries.includes('[data-submission-echo]'), 'empty fake records retain full scans')
+    assert.ok(queries.includes('[role="listbox"]'), 'refresh keeps a full scan')
     queries.length = 0
     dom.observer!.trigger()
     controller.dispose()
