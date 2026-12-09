@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import type { CliSubscriptionCredits, CliSubscriptionGroup, CliSubscriptionGroupWindow, CliSubscriptionProvider, CliSubscriptionQuotaWindowKind, CliSubscriptionResetOutcome, CliSubscriptionResetResult, CliSubscriptionUsage, CliSubscriptionWindow, DeepseekBalance, DeepseekUsage, Sub2ApiDailyUsage, Sub2ApiModelUsage, Sub2ApiUsage, Sub2ApiUsagePoint } from '../../shared/contracts/subscription.js'
 import { identifyModelProvider, MODEL_PROVIDER_DEFINITIONS, normalizeProviderBaseUrl, thirdPartyProvider, type ProviderDefinition } from './provider-registry.js'
 import { OfficialProviderSubscriptionService, type OfficialProviderSubscriptionOptions } from './official-provider-subscription.js'
@@ -519,25 +519,38 @@ export interface ClaudeCodeSubscriptionOptions {
   readonly homeDirectory?: string
   readonly fetch?: FetchLike
   readonly timeoutMs?: number
+  /** 读取系统钥匙串里的凭据 JSON；默认仅 macOS 实际读取。 */
+  readonly readKeychain?: (service: string, timeoutMs: number) => Promise<string | null>
 }
 
 export class ClaudeCodeSubscriptionService implements SubscriptionReader {
   private readonly homeDirectory: string
+  private readonly keychainService: string
+  private readonly readKeychain: (service: string, timeoutMs: number) => Promise<string | null>
   private readonly request: FetchLike
   private readonly timeoutMs: number
 
   constructor(options: ClaudeCodeSubscriptionOptions = {}) {
-    this.homeDirectory = options.homeDirectory ?? join(homedir(), '.claude')
+    const customDirectory = options.homeDirectory ?? textValue(process.env.CLAUDE_CONFIG_DIR)
+    this.homeDirectory = customDirectory ?? join(homedir(), '.claude')
+    this.keychainService = claudeKeychainService(customDirectory)
+    this.readKeychain = options.readKeychain ?? readMacKeychain
     this.request = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? 8_000
   }
 
+  /** macOS 的 Claude Code 把登录凭据存进钥匙串，其他平台写 .credentials.json。 */
+  private async readOauth(): Promise<Record<string, any> | null> {
+    const stored = parseJsonRecord(await this.readKeychain(this.keychainService, this.timeoutMs))
+    const auth = stored?.claudeAiOauth === undefined ? readJson(join(this.homeDirectory, '.credentials.json')) : stored
+    return recordValue(auth?.claudeAiOauth)
+  }
+
   async read(): Promise<CliSubscriptionUsage | null> {
-    const auth = readJson(join(this.homeDirectory, '.credentials.json'))
-    const oauth = recordValue(auth)?.claudeAiOauth
-    const token = textValue(recordValue(oauth)?.accessToken)
-    if (token === null) return null
     if (hasThirdPartyClaudeConfig(this.homeDirectory)) return null
+    const oauth = await this.readOauth()
+    const token = textValue(oauth?.accessToken)
+    if (token === null) return null
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -550,7 +563,7 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
         signal: controller.signal,
       })
       if (!response.ok) return null
-      const snapshot = normalizeClaudeSnapshot(await response.json(), textValue(recordValue(oauth)?.subscriptionType))
+      const snapshot = normalizeClaudeSnapshot(await response.json(), textValue(oauth?.subscriptionType))
       return hasSubscriptionWindow(snapshot) ? snapshot : null
     } catch {
       return null
@@ -1136,6 +1149,28 @@ function normalizeClaudeSnapshot(value: unknown, planType: string | null): CliSu
     resetCredits: null,
     capturedAt: new Date().toISOString(),
   }
+}
+
+/** 与 Claude Code 的钥匙串条目命名一致：自定义配置目录会追加目录哈希。 */
+function claudeKeychainService(customDirectory: string | null): string {
+  const suffix = customDirectory === null ? '' : `-${createHash('sha256').update(customDirectory.normalize('NFC')).digest('hex').slice(0, 8)}`
+  return `Claude Code-credentials${suffix}`
+}
+
+function readMacKeychain(service: string, timeoutMs: number): Promise<string | null> {
+  if (process.platform !== 'darwin') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const account = process.env.USER || userInfo().username
+    execFile('/usr/bin/security', ['find-generic-password', '-a', account, '-w', '-s', service], { timeout: timeoutMs }, (error, stdout) => {
+      resolve(error === null ? stdout : null)
+    })
+  })
+}
+
+function parseJsonRecord(value: string | null): Record<string, any> | null {
+  if (value === null) return null
+  try { return recordValue(JSON.parse(value)) }
+  catch { return null }
 }
 
 function normalizeRateWindow(value: unknown): CliSubscriptionWindow | null {

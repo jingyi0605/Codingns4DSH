@@ -1259,6 +1259,7 @@ test('Claude Code 订阅服务读取 OAuth 用量并且不返回访问令牌', a
   try {
     const service = new ClaudeCodeSubscriptionService({
       homeDirectory,
+      readKeychain: async () => null,
       fetch: (async (_url: string, init?: RequestInit) => {
         assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer oauth-secret')
         return new Response(JSON.stringify({ five_hour: { utilization: 23, resets_at: '2026-09-23T12:00:00Z' }, seven_day: { utilization: 48, resets_at: 1_800_000_000 } }), { status: 200 })
@@ -1269,6 +1270,29 @@ test('Claude Code 订阅服务读取 OAuth 用量并且不返回访问令牌', a
     assert.equal(result?.secondary?.remainingPercent, 52)
     assert.equal(result?.planType, 'max')
     assert.doesNotMatch(JSON.stringify(result), /oauth-secret/u)
+  } finally {
+    rmSync(homeDirectory, { recursive: true, force: true })
+  }
+})
+
+test('Claude Code 订阅服务在没有凭据文件时读取钥匙串', async () => {
+  const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns4dsh-claude-keychain-'))
+  try {
+    const service = new ClaudeCodeSubscriptionService({
+      homeDirectory,
+      readKeychain: async (name) => {
+        assert.match(name, /^Claude Code-credentials-[0-9a-f]{8}$/u)
+        return `${JSON.stringify({ claudeAiOauth: { accessToken: 'keychain-secret', subscriptionType: 'pro' } })}\n`
+      },
+      fetch: (async (_url: string, init?: RequestInit) => {
+        assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer keychain-secret')
+        return new Response(JSON.stringify({ five_hour: { utilization: 10 } }), { status: 200 })
+      }) as typeof fetch,
+    })
+    const result = await service.read()
+    assert.equal(result?.primary?.remainingPercent, 90)
+    assert.equal(result?.planType, 'pro')
+    assert.doesNotMatch(JSON.stringify(result), /keychain-secret/u)
   } finally {
     rmSync(homeDirectory, { recursive: true, force: true })
   }
@@ -2351,7 +2375,8 @@ test('Host 通过只读 Magpie 用量检测显示快照，否则回退普通订�
     async requestJson() { throw new Error('Unexpected Web API request') },
   }
   const features = new FeatureRegistry({ rpc: table, settings })
-  features.register(createCliAdaptersFeature({ registry, magpieUsage: magpieUsage as never, magpieWeb: magpieWeb as never }))
+  // 固定官方订阅为空，避免读到运行测试机器上的真实登录凭据。
+  features.register(createCliAdaptersFeature({ registry, subscriptions: { read: async () => null } as never, magpieUsage: magpieUsage as never, magpieWeb: magpieWeb as never }))
   await features.start('cliAdapters')
   t.after(() => features.disable('cliAdapters'))
   registry.setSession('magpie-rpc-session', { adapterId: 'claude-code', modelId: 'example-provider/model-one', providerSessionId: 'provider-session' })
