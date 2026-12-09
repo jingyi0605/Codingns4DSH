@@ -570,6 +570,35 @@ async function waitForTrigger(view: SlotView): Promise<Element> {
   return findElement(view.render(), (props) => props.className === 'codingns4dsh-subscription-trigger') ?? trigger
 }
 
+test('Claude Code 入口标出订阅等级，弹层按模型分组显示周额度', async (t) => {
+  const { mount } = registerSlot(t)
+  const window = (remainingPercent: number) => ({ usedPercent: 100 - remainingPercent, remainingPercent, windowDurationMins: null, resetsAt: null })
+  const view = mount({
+    call: async (_channel: string, method: string) => ({
+      ok: true,
+      value: method.endsWith('/session/get')
+        ? { adapterId: 'claude-code', modelId: 'claude-tier-test' }
+        : {
+            magpie: null,
+            providerUsage: {
+              authenticated: true, planType: 'max 20x', primary: window(90), secondary: window(80), monthly: null,
+              groups: [
+                { id: 'all-models', displayName: 'All models', windows: [{ kind: 'weekly', label: null, window: window(80) }] },
+                { id: 'model-opus', displayName: 'Opus', windows: [{ kind: 'weekly', label: null, window: window(70) }] },
+              ],
+              rateLimitReachedType: null, resetCredits: null, capturedAt: new Date().toISOString(),
+            },
+          },
+    }),
+  })
+  const trigger = await waitForTrigger(view)
+  assert.match(textOf(trigger), /Max 20x · 订阅余量/u)
+  ;(trigger.props!.onClick as () => void)()
+  const popover = textOf(renderPopoverContent(view.render()))
+  assert.match(popover, /Max 20x.*全部模型.*周额度.*Opus.*周额度/u)
+  assert.doesNotMatch(popover, /月额度/u)
+})
+
 test('有额度窗口时入口显示百分比环，金额余额留在弹层里', async (t) => {
   const { mount } = registerSlot(t)
   const balanceQuotas = [{

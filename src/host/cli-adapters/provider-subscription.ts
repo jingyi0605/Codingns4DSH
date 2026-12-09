@@ -563,7 +563,7 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
         signal: controller.signal,
       })
       if (!response.ok) return null
-      const snapshot = normalizeClaudeSnapshot(await response.json(), textValue(oauth?.subscriptionType))
+      const snapshot = normalizeClaudeSnapshot(await response.json(), claudePlanType(oauth))
       return hasSubscriptionWindow(snapshot) ? snapshot : null
     } catch {
       return null
@@ -1139,12 +1139,17 @@ function normalizeCodexResetOutcome(value: unknown): CliSubscriptionResetOutcome
 function normalizeClaudeSnapshot(value: unknown, planType: string | null): CliSubscriptionUsage {
   const root = recordValue(value) ?? {}
   const source = recordValue(root.data) ?? root
+  const primary = normalizeUsageWindow(source.five_hour ?? source.fiveHour)
+  const secondary = normalizeUsageWindow(source.seven_day ?? source.sevenDay)
+  const modelGroups = claudeModelWeeklyGroups(source)
   return {
     authenticated: true,
     planType,
-    primary: normalizeUsageWindow(source.five_hour ?? source.fiveHour),
-    secondary: normalizeUsageWindow(source.seven_day ?? source.sevenDay),
-    monthly: normalizeUsageWindow(source.seven_day_opus ?? source.sevenDayOpus),
+    primary,
+    secondary,
+    monthly: null,
+    // 分组存在时弹层只渲染分组，所以全部模型的两个窗口也要一起放进去。
+    ...(modelGroups.length === 0 ? {} : { groups: [claudeAllModelsGroup(primary, secondary), ...modelGroups] }),
     rateLimitReachedType: null,
     resetCredits: null,
     capturedAt: new Date().toISOString(),
@@ -1171,6 +1176,38 @@ function parseJsonRecord(value: string | null): Record<string, any> | null {
   if (value === null) return null
   try { return recordValue(JSON.parse(value)) }
   catch { return null }
+}
+
+/** Max 的 5x/20x 只写在 rateLimitTier 里（如 default_claude_max_20x）。 */
+function claudePlanType(oauth: Record<string, any> | null): string | null {
+  const type = textValue(oauth?.subscriptionType)
+  const multiplier = /_(\d+x)$/u.exec(textValue(oauth?.rateLimitTier) ?? '')?.[1]
+  return type === null || multiplier === undefined ? type : `${type} ${multiplier}`
+}
+
+function claudeAllModelsGroup(fiveHour: CliSubscriptionWindow | null, weekly: CliSubscriptionWindow | null): CliSubscriptionGroup {
+  const windows: CliSubscriptionGroupWindow[] = []
+  if (fiveHour !== null) windows.push({ kind: 'five-hour', label: null, window: fiveHour })
+  if (weekly !== null) windows.push({ kind: 'weekly', label: null, window: weekly })
+  return { id: 'all-models', displayName: 'All models', windows }
+}
+
+/** 按模型单独计算的周额度：优先读 limits[]，旧响应回退到 seven_day_<model> 字段。 */
+function claudeModelWeeklyGroups(source: Record<string, any>): CliSubscriptionGroup[] {
+  const groups = new Map<string, CliSubscriptionGroup>()
+  const add = (model: string | null, window: CliSubscriptionWindow | null): void => {
+    if (model === null || window === null) return
+    const id = `model-${model.toLowerCase()}`
+    if (!groups.has(id)) groups.set(id, { id, displayName: model, windows: [{ kind: 'weekly', label: null, window }] })
+  }
+  for (const item of Array.isArray(source.limits) ? source.limits : []) {
+    const limit = recordValue(item)
+    if (limit?.kind !== 'weekly_scoped') continue
+    add(textValue(recordValue(recordValue(limit.scope)?.model)?.display_name), normalizeUsageWindow({ utilization: limit.percent, resets_at: limit.resets_at }))
+  }
+  add('Opus', normalizeUsageWindow(source.seven_day_opus ?? source.sevenDayOpus))
+  add('Sonnet', normalizeUsageWindow(source.seven_day_sonnet ?? source.sevenDaySonnet))
+  return [...groups.values()]
 }
 
 function normalizeRateWindow(value: unknown): CliSubscriptionWindow | null {

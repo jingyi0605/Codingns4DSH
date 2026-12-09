@@ -1298,6 +1298,36 @@ test('Claude Code 订阅服务在没有凭据文件时读取钥匙串', async ()
   }
 })
 
+test('Claude Code 订阅服务标出 Max 倍率并把模型周额度分组而不是当成月额度', async () => {
+  const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns4dsh-claude-tier-'))
+  try {
+    const service = new ClaudeCodeSubscriptionService({
+      homeDirectory,
+      readKeychain: async () => JSON.stringify({ claudeAiOauth: { accessToken: 'secret', subscriptionType: 'max', rateLimitTier: 'default_claude_max_20x' } }),
+      fetch: (async () => new Response(JSON.stringify({
+        five_hour: { utilization: 10 },
+        seven_day: { utilization: 20 },
+        seven_day_opus: { utilization: 30 },
+        seven_day_sonnet: null,
+        limits: [
+          { kind: 'weekly_all', percent: 20, scope: null },
+          { kind: 'weekly_scoped', percent: 40, resets_at: '2026-12-14T09:00:00Z', scope: { model: { display_name: 'Fable' } } },
+        ],
+      }), { status: 200 })) as typeof fetch,
+    })
+    const result = await service.read()
+    assert.equal(result?.planType, 'max 20x')
+    assert.equal(result?.monthly, null)
+    assert.deepEqual(result?.groups?.map((group) => [group.displayName, group.windows.map((entry) => [entry.kind, entry.window.remainingPercent])]), [
+      ['All models', [['five-hour', 90], ['weekly', 80]]],
+      ['Fable', [['weekly', 60]]],
+      ['Opus', [['weekly', 70]]],
+    ])
+  } finally {
+    rmSync(homeDirectory, { recursive: true, force: true })
+  }
+})
+
 test('官方 DeepSeek 订阅服务读取多币种余额并且不返回 API key', async () => {
   const service = new DeepseekSubscriptionService({
     sources: [{ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'deepseek-secret' }],

@@ -644,7 +644,7 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
       triggerContent,
       createElement('span', { className: 'codingns4dsh-subscription-label', style: subscriptionLabelStyle },
         sub2api === undefined && deepseek === undefined && providerBalance === undefined
-          ? (resetLabel ?? t('usage.subscriptionRemaining'))
+          ? formatWindowTriggerLabel(adapterId, usage.planType, resetLabel, t)
           : sub2api !== undefined ? t('usage.todayCostShort', { amount: formatSub2ApiMoney(sub2api.today.cost, sub2api.unit) }) : deepseek !== undefined || providerBalance?.r4 !== undefined ? t('usage.accountBalance') : isNewApiProvider ? providerName : providerBalancePlan ?? t('usage.officialRemaining'),
       ),
     ),
@@ -1560,6 +1560,7 @@ function formatSubscriptionWindowLabel(window: CliSubscriptionWindow | null, fal
 
 /** 上游分组名本地化：只有已知分组用词条，其余原样显示上游名称。 */
 function formatSubscriptionGroupLabel(group: CliSubscriptionGroup, t: CodingNsTranslator): string {
+  if (group.id === 'all-models') return t('usage.quotaGroupAllModels')
   if (group.id === 'gemini') return t('usage.quotaGroupGemini')
   if (group.id === 'third-party') return t('usage.quotaGroupThirdParty')
   return group.displayName
@@ -2159,6 +2160,11 @@ function isTokenUnit(unit: string): boolean { return /^(?:TOKENS?|TOKEN_COUNT)$/
 function formatSub2ApiPercent(value: number): string { return `${Math.max(0, Math.min(100, value)).toFixed(1)}%` }
 function formatInteger(value: number): string { return new Intl.NumberFormat('zh-CN').format(Math.max(0, Math.round(value))) }
 function formatPlanType(value: string): string { return value.replace(/^individual-/u, '').replace(/(^|-)([a-z])/gu, (_match, _separator, letter: string) => ` ${letter.toUpperCase()}`).trim() }
+/** Claude Code 的各档额度差别很大，底部入口在重置倒计时前标出订阅等级。 */
+function formatWindowTriggerLabel(adapterId: string | null, planType: string | null, resetLabel: string | null, t: CodingNsTranslator): string {
+  const label = resetLabel ?? t('usage.subscriptionRemaining')
+  return adapterId !== 'claude-code' || !planType ? label : t('usage.planWithReset', { plan: formatPlanType(planType), time: label })
+}
 function formatCountdown(timestampSeconds: number | null, t: CodingNsTranslator, nowMs = Date.now()): string | null {
   if (timestampSeconds === null) return null
   const minutes = Math.max(0, Math.ceil((timestampSeconds * 1000 - nowMs) / 60_000))
