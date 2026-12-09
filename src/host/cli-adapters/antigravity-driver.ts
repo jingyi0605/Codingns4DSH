@@ -94,7 +94,7 @@ async function runBufferedModels(
     }
     const timer = setTimeout(() => {
       if (settled) return
-      finish(() => reject(new Error(`Antigravity 模型目录探测超过 ${timeoutMs}ms`)))
+      finish(() => reject(Object.assign(new Error(`Antigravity 模型目录探测超过 ${timeoutMs}ms`), { timedOut: true })))
       terminateChildProcess(child)
     }, timeoutMs)
 
@@ -262,21 +262,38 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
   async listModels(): Promise<CodingNsCliModelCatalog> {
     const detected = await this.detect()
     if (!detected.installed || detected.command === null) return emptyCatalog()
-    this.autoUpdater.check(detected.command, this.resolvedEnvironment ?? commandEnvironment(detected.command))
+    const baseEnvironment = this.resolvedEnvironment ?? commandEnvironment(detected.command)
+    this.autoUpdater.check(detected.command, baseEnvironment)
+    const probe = async (args: readonly string[], env: Record<string, string | undefined>): Promise<CodingNsCliModelCatalog> => {
+      const stdout = await runBufferedModels(
+        this.runSpawn,
+        detected.command!,
+        args,
+        env,
+        ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS,
+        this.modelProbeAbort.signal,
+      )
+      return parseAntigravityModels(stdout)
+    }
     try {
       const magpie = await this.readMagpieEnvironment(this.modelProbeAbort.signal)
       // `agy models` 需要向服务端拉取目录；在本机冷启动约 19 秒，
       // 这里沿用 codexhost 的异步缓冲方式，避免同步阻塞 Host 事件循环。
       // --settings 是全局参数，必须放在 models 子命令之前。
-      const stdout = await runBufferedModels(
-        this.runSpawn,
-        detected.command,
-        [...(magpie?.settings === undefined ? [] : ['--settings', magpie.settings]), 'models'],
-        { ...(this.resolvedEnvironment ?? commandEnvironment(detected.command)), ...magpie?.env },
-        ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS,
-        this.modelProbeAbort.signal,
-      )
-      return parseAntigravityModels(stdout)
+      if (magpie !== null) {
+        let timedOut = false
+        try {
+          const catalog = await probe(
+            [...(magpie.settings === undefined ? [] : ['--settings', magpie.settings]), 'models'],
+            { ...baseEnvironment, ...magpie.env },
+          )
+          if (catalog.fallback !== true) return catalog
+        } catch (error) {
+          timedOut = (error as { readonly timedOut?: unknown } | null)?.timedOut === true
+        }
+        if (this.modelProbeAbort.signal.aborted || timedOut) return ANTIGRAVITY_CATALOG
+      }
+      return await probe(['models'], baseEnvironment)
     } catch {
       return ANTIGRAVITY_CATALOG
     }

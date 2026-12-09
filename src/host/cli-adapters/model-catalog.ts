@@ -332,15 +332,17 @@ export const ANTIGRAVITY_CATALOG: CodingNsCliModelCatalog = {
 const ANTIGRAVITY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const ANTIGRAVITY_EFFORT_SUFFIX = /^(?<base>.+)-(?<effort>low|medium|high|xhigh|max)$/u
 const ANTIGRAVITY_EFFORT_LABEL = /\s*\((?:low|medium|high|xhigh|max)\)$/iu
+const ANSI_ESCAPE_SEQUENCE = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu
 
-/** 解析 `agy models` 的制表符目录，并把带档位后缀的条目合并到同一模型。 */
+/** Parse `agy models` output (tab-separated or space-aligned) and merge effort suffixes per model. */
 export function parseAntigravityModels(output: string): CodingNsCliModelCatalog {
   const grouped = new Map<string, { name: string; efforts: string[] }>()
-  for (const rawLine of output.split(/\r?\n/u)) {
-    const line = rawLine.trim()
-    const match = line.match(/^(\S+)\t+(.+)$/u)
+  for (const rawLine of output.split(/[\r\n]+/u)) {
+    const line = rawLine.replace(ANSI_ESCAPE_SEQUENCE, '').trim()
+    const match = line.match(/^([A-Za-z0-9][A-Za-z0-9._/:@-]*)(?:\t+|\s{2,})(.+)$/u)
     if (!match) continue
     const id = match[1]!.trim()
+    if (id.endsWith(':')) continue
     const label = match[2]!.trim()
     const suffix = id.match(ANTIGRAVITY_EFFORT_SUFFIX)
     const baseId = suffix?.groups?.base?.trim() || id

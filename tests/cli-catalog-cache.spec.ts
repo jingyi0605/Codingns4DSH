@@ -109,6 +109,39 @@ test('失败不产生周期重试，手动检测后可以恢复', async (t) => {
   assert.equal(firstModel(await registry.models('fake')), 'recovered')
 })
 
+test('回退模型目录不会被永久缓存，下次请求可重新探测并恢复完整列表', async (t) => {
+  let calls = 0
+  const fallbackCatalog: CodingNsCliModelCatalog = {
+    groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] }] }],
+    currentModel: null,
+    currentEffort: null,
+    fallback: true,
+  }
+  const registry = new CodingNsCliAdapterRegistry([{
+    descriptor: { id: 'antigravity', name: 'Antigravity' },
+    async detect() { return { installed: true, version: '1.5.27', command: 'agy' } },
+    async listModels() {
+      calls += 1
+      return calls === 1 ? fallbackCatalog : catalog('gemini-4-neon')
+    },
+    executeTurn: finish,
+  }])
+  t.after(() => registry.dispose())
+
+  const initial = await registry.models('antigravity')
+  assert.equal(initial.fallback, true)
+  assert.equal(calls, 1)
+
+  const recovered = await registry.models('antigravity')
+  assert.equal(recovered.fallback, undefined)
+  assert.equal(firstModel(recovered), 'gemini-4-neon')
+  assert.equal(calls, 2)
+
+  // Once a real catalog is loaded, subsequent reads reuse the cache.
+  assert.equal(await registry.models('antigravity'), recovered)
+  assert.equal(calls, 2)
+})
+
 test('手动刷新后迟到的旧模型不能覆盖新目录', async (t) => {
   let release!: (value: CodingNsCliModelCatalog) => void
   let calls = 0

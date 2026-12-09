@@ -506,7 +506,7 @@ export function createCliAdaptersFeature(options: {
               : registry.models(adapterId)
             if (asRecord(payload)?.stage === 'base') {
               const base = await catalog
-              return magpieAgentForAdapter(adapterId) === null ? base : { ...base, magpiePending: true }
+              return base.fallback === true || magpieAgentForAdapter(adapterId) === null ? base : { ...base, magpiePending: true }
             }
             return typeof magpieUsage.enrichModelCatalog === 'function'
               ? magpieUsage.enrichModelCatalog(adapterId, catalog, signal ?? lifetime.signal)

@@ -838,6 +838,56 @@ test('Antigravity 从 stdout 加载目录并合并档位，只有诊断时返回
   driver.dispose()
 })
 
+test('Antigravity 解析空格对齐、回车进度行与 ANSI 转义的模型列表，且 Magpie 探测失败时回退原生目录', async () => {
+  const calls: { readonly args: readonly string[] }[] = []
+  const driver = new AntigravityDriver({
+    autoUpdater: { check() {}, dispose() {} },
+    binaries: ['fake-agy'],
+    magpieCommand: () => 'custom-magpie',
+    spawnSync: ((command: string) => command === 'custom-magpie'
+      ? { status: 0, stdout: magpieEnv, stderr: '' }
+      : { status: 0, stdout: 'agy 1.5.27', stderr: '' }) as never,
+    spawn: ((_command: string, args: string[]) => {
+      calls.push({ args })
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
+        kill() { return true },
+      })
+      queueMicrotask(() => {
+        if (args.includes('--settings')) {
+          child.stdout.end('')
+          child.stderr.end('magpie gateway unavailable')
+          child.emit('close', 1)
+          return
+        }
+        child.stdout.end([
+          '\r⠋ Fetching available models...\r\u001b[2Kgemini-4-neon-high             Gemini 4 Neon (High)',
+          'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
+          'Warning:   cached metadata only',
+          'claude-opus-5-5-high           Claude Opus 5.5 (High)',
+          '',
+        ].join('\n'))
+        child.stderr.end()
+        child.emit('close', 0)
+      })
+      return child
+    }) as never,
+  })
+  try {
+    const catalog = await driver.listModels()
+    assert.equal(catalog.fallback, undefined)
+    assert.deepEqual(calls.map((call) => call.args), [
+      ['--settings', '/tmp/magpie-agy-settings.json', 'models'],
+      ['models'],
+    ])
+    assert.deepEqual(catalog.groups[0]?.models, [
+      { id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] },
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['high', 'xhigh'] },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['high'] },
+    ])
+  } finally { driver.dispose() }
+})
+
 test('readAntigravityAcpPlanType extracts tier name or id from ACP session metadata', () => {
   assert.equal(readAntigravityAcpPlanType({
     sessionId: 's1',

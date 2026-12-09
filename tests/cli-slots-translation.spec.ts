@@ -261,6 +261,54 @@ test('Antigravity keeps native and Magpie Gemini choices visibly distinct with t
   }
 })
 
+test('Antigravity 模型目录初次落入回退态时，重新打开模型选择器会重试并展示真实模型列表', async () => {
+  let modelCalls = 0
+  const fallbackModels = [{ id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] }]
+  const realModels = [
+    { id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] },
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
+  ]
+  const probe = createProbe('antigravity', {
+    modelGroups: [{ id: 'antigravity', name: 'Antigravity', models: fallbackModels }],
+    modelId: 'gemini-4-neon',
+  })
+  const baseCall = probe.rpc.call
+  probe.rpc.call = async (channel, endpoint, payload, signal) => {
+    if (endpoint === 'cli/models' && (payload as { adapterId?: string } | undefined)?.adapterId === 'antigravity') {
+      modelCalls += 1
+      return {
+        ok: true,
+        value: modelCalls === 1
+          ? { groups: [{ id: 'antigravity', name: 'Antigravity', models: fallbackModels }], currentModel: null, currentEffort: null, fallback: true }
+          : { groups: [{ id: 'antigravity', name: 'Antigravity', models: realModels }], currentModel: null, currentEffort: null },
+      }
+    }
+    return baseCall(channel, endpoint, payload, signal)
+  }
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  try {
+    renderer.render()
+    await flush()
+    renderer.render()
+    await flush()
+    assert.equal(modelCalls, 1)
+
+    elementWhere(renderer.render(), element => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+    renderer.render()
+    await flush()
+    elementWhere(renderer.render(), element => element.key === 'model')!.props.onClick()
+    const options = modelOptions(renderer.render())
+    assert.equal(modelCalls, 2, 'opening the picker from a fallback catalog should retry cli/models')
+    assert.deepEqual(options.map(element => element.key), [
+      'antigravity:provider-default',
+      'antigravity:claude-opus-5-5',
+      'antigravity:gemini-4-neon',
+    ])
+  } finally { renderer.dispose(); probe.dispose() }
+})
+
 test('Claude model menu keeps context variants distinct and submits their exact IDs', async () => {
   const models = [
     { id: 'hl/claude-sonnet-5-5', name: 'Claude Sonnet 5.5 · hl', efforts: ['high'], source: 'magpie' as const, magpieProviderId: 'hl' },

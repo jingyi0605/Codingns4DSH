@@ -771,8 +771,8 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   }, [selection.adapterId, sessionId, nativeAvailable, nativeMagpieModelRevision])
 
   // 目录必须和当前会话、适配器绑定；跨 Host 切换时不能短暂展示上一会话的目录。
-  // 有 stale 目录时直接可用，后台刷新不应阻塞模型/思考强度选择。
-  const loading = catalog === null && refreshingAdapterId === selection.adapterId
+  // 有 stale 目录时直接可用，后台刷新不应阻塞模型/思考强度选择；仅回退目录在刷新时显示加载态。
+  const loading = (catalog === null || catalog.fallback === true) && refreshingAdapterId === selection.adapterId
   // 超过 4 个可选模型才出现搜索框，目录较少时保持原来的直接选择体验。
   const menuGroups = selection.adapterId === 'antigravity' && catalog !== null
     ? antigravityModelMenuGroups(catalog, selection.modelId) : catalog?.groups ?? []
@@ -983,6 +983,11 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   }
   const effortLabel = effortDisplayName(model, effortValue, t('cli.defaultEffort'))
   const modelUnavailable = model === undefined
+  const retryFallbackCatalog = (): void => {
+    if (catalog?.fallback === true && refreshingAdapterId !== selection.adapterId) {
+      setCatalogRetry((value) => value + 1)
+    }
+  }
   const triggerDisabled = !loading && modelUnavailable
   const chooseModel = (next: CodingNsCliModel): void => {
     const nextEffort = next.efforts.includes(effortValue) ? effortValue : defaultEffort(next.efforts)
@@ -1140,7 +1145,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
                 createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›'),
               )]
             : []),
-          createElement('button', { key: 'model', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => setPane('model'), style: nativeMenuCellStyle },
+          createElement('button', { key: 'model', type: 'button', role: 'menuitem', disabled: modelUnavailable, onClick: () => { retryFallbackCatalog(); setPane('model') }, style: nativeMenuCellStyle },
           createElement('span', { style: nativeMenuLabelStyle }, t('cli.model')), createElement('span', { style: nativeMenuValueStyle }, modelLabel), createElement('span', { 'aria-hidden': true, style: nativeChevronStyle }, '›')),
           ...(orchestrator
             ? (['planner', 'executor'] as const).map(role => createElement('button', {
@@ -1228,7 +1233,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
           )),
         ]
   return createElement('div', { ref: rootRef, className: 'codingns4dsh-model-root', style: { position: 'relative', minWidth: 0, maxWidth: '100%', flex: '1 1 min(360px, 45cqw)', display: 'inline-flex' } },
-    createElement('button', { type: 'button', disabled: triggerDisabled, 'aria-label': t('cli.chooseModel', { model: modelLabel, effort: effortLabel }), 'aria-busy': loading, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => { setPane('root'); setOpen((value) => !value) }, style: nativeTriggerStyle },
+    createElement('button', { type: 'button', disabled: triggerDisabled, 'aria-label': t('cli.chooseModel', { model: modelLabel, effort: effortLabel }), 'aria-busy': loading, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: () => { if (!open) retryFallbackCatalog(); setPane('root'); setOpen((value) => !value) }, style: nativeTriggerStyle },
       !loading && createElement(resolveDataIcon(), { className: 'codingns4dsh-model-icon', size: 16 }),
       loading && createElement('span', { className: 'codingns4dsh-cli-spinner', 'aria-hidden': true, style: modelSpinnerStyle }),
       createElement(ModelName, { label: modelLabel, loading }),

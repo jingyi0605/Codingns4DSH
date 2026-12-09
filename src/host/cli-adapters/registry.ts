@@ -1634,9 +1634,12 @@ export class CodingNsCliAdapterRegistry {
         const hasModels = catalogHasModels(catalog)
         const keepPrevious = !hasModels && previous !== undefined && catalogHasModels(previous.value)
         const value = keepPrevious ? previous.value : catalog
-        // 指纹与目录一起落库：只有真正代表这份目录的配置才会在下次比对时命中。
-        if (probeFingerprint !== undefined) this.catalogFingerprints.set(adapterId, probeFingerprint)
-        this.modelCache.set(adapterId, { value })
+        // Only cache non-fallback catalogs so transient probe failures (such as
+        // Antigravity cold-start timeouts) can recover on the next request.
+        if (hasModels || keepPrevious) {
+          if (hasModels && probeFingerprint !== undefined) this.catalogFingerprints.set(adapterId, probeFingerprint)
+          this.modelCache.set(adapterId, { value })
+        }
         return value
       } catch (error) {
         if (this.disposed || generation !== this.cacheGeneration) {
