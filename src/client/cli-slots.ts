@@ -962,7 +962,9 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const effortValue = storedEffort !== undefined && (model === undefined || efforts.includes(storedEffort))
     ? storedEffort
     : defaultEffort(efforts) ?? 'default'
-  const modelDisplayName = (item: CodingNsCliModel): string => selection.adapterId === 'antigravity'
+  const hasAntigravityMagpieModels = selection.adapterId === 'antigravity'
+    && (catalog?.groups ?? []).some((group) => group.models.some((item) => item.id.startsWith('magpie/') || item.source === 'magpie'))
+  const modelDisplayName = (item: CodingNsCliModel): string => hasAntigravityMagpieModels
     && item.id !== 'provider-default' && !item.id.startsWith('magpie/') && item.source !== 'magpie'
     ? t('cli.antigravityNativeModel', { name: item.name }) : item.name
   const orchestrator = selection.adapterId === 'antigravity' && isAntigravityOrchestratorModel(model?.id)

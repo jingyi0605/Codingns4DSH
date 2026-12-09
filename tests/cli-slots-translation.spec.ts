@@ -261,6 +261,32 @@ test('Antigravity keeps native and Magpie Gemini choices visibly distinct with t
   }
 })
 
+test('Antigravity omits the provider suffix when no Magpie models are present in the catalog', async () => {
+  const models = [
+    { id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] },
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
+    { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: [] },
+  ]
+  const probe = createProbe('antigravity', {
+    modelGroups: [{ id: 'antigravity', name: 'Antigravity', models }],
+    modelId: 'gemini-4-hydrogen',
+  })
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  try {
+    const options = modelOptions(await openModelPane(renderer))
+    assert.deepEqual(options.map(option => option.props.title), [
+      '跟随 Antigravity 默认模型',
+      'Claude Opus 5.5',
+      'Gemini 4 Hydrogen',
+      'Orchestrator',
+    ])
+    const trigger = elementWhere(renderer.render(), element => element.type === 'button' && element.props['aria-haspopup'] === 'menu')
+    assert.doesNotMatch(String(trigger?.props['aria-label'] ?? ''), /· Antigravity/u)
+  } finally { renderer.dispose(); probe.dispose() }
+})
+
 test('Antigravity 模型目录初次落入回退态时，重新打开模型选择器会重试并展示真实模型列表', async () => {
   let modelCalls = 0
   const fallbackModels = [{ id: 'provider-default', name: '跟随 Antigravity 默认模型', efforts: [] }]
