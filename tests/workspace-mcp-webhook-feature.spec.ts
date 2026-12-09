@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createWorkspaceMcpHostFeature } from '../src/host/features/workspace-mcp.ts'
 import { FileWorkspaceMcpWebhookStore } from '../src/host/workspace-mcp/webhook-store.ts'
-import { FileWorkspaceMcpApiKeyStore } from '../src/host/workspace-mcp/api-key-store.ts'
+import { FileWorkspaceMcpApiKeyStore } from '../src/host/workspace-mcp/api-key-store.js'
 import { CodingNsRpcTable } from '../data/build/dist/host/rpc-table.js'
 import { DSH_VERSION } from '../src/shared/contracts/version.ts'
 

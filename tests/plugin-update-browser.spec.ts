@@ -13,6 +13,7 @@ import { registerCodingNsRpc } from '../src/host/rpc.js'
 import { createPluginUpdateFeature } from '../src/host/features/plugin-update.js'
 import { CODINGNS_PACKAGE_NAME } from '../src/shared/contracts/plugin-update.js'
 import { CODINGNS_VERSION } from '../src/shared/contracts/version.js'
+import { DEFAULT_PLUGIN_UPDATE_CHANNEL } from '../src/client/update-store.js'
 
 test('isolated settings browser exercises real HTTP authorization, confirmation, recovery, cancellation and truthful activation', { timeout: 90_000 }, async t => {
   const browser = await headlessBrowser(t)
@@ -24,6 +25,9 @@ test('isolated settings browser exercises real HTTP authorization, confirmation,
     dts: false, sourcemap: false, clean: true, define: { 'process.env.NODE_ENV': '"production"' },
     deps: { alwaysBundle: () => true, onlyBundle: false }, css: { inject: false } })
   const version = semver.inc(CODINGNS_VERSION, 'prerelease')!
+  const olderVersion = semver.minVersion(`<${CODINGNS_VERSION}`)!.version
+  const updateChannel = DEFAULT_PLUGIN_UPDATE_CHANNEL
+  const olderChannel = updateChannel === 'latest' ? 'next' : 'latest'
   const longVersion = `${version}.${'a'.repeat(80)}`
   const incompatible = semver.inc(version, 'prerelease')!
   const commit = 'a'.repeat(40)
@@ -36,8 +40,8 @@ test('isolated settings browser exercises real HTTP authorization, confirmation,
     metadataPaths.push(path)
     if (path.startsWith('https://registry.npmjs.org/')) {
       const manifest = (target: string, range: string) => ({ name: CODINGNS_PACKAGE_NAME, version: target, gitHead: commit, engines: { dsh: range } })
-      return Response.json({ name: CODINGNS_PACKAGE_NAME, 'dist-tags': { latest: '0.2.0-rc.3', next: version },
-        versions: { [version]: manifest(version, '>=0.2.0-rc.2'), [longVersion]: manifest(longVersion, '>=0.2.0-rc.2'), '0.2.0-rc.3': manifest('0.2.0-rc.3', '>=0.2.0-rc.2'), [incompatible]: manifest(incompatible, '<0.2.0-rc.2') },
+      return Response.json({ name: CODINGNS_PACKAGE_NAME, 'dist-tags': { [olderChannel]: olderVersion, [updateChannel]: version },
+        versions: { [version]: manifest(version, '>=0.2.0-rc.2'), [longVersion]: manifest(longVersion, '>=0.2.0-rc.2'), [olderVersion]: manifest(olderVersion, '>=0.2.0-rc.2'), [incompatible]: manifest(incompatible, '<0.2.0-rc.2') },
         time: { [version]: '2026-10-25T00:00:00Z' } })
     }
     const tag = decodeURIComponent(path.split('/').at(-1)!)
@@ -177,7 +181,7 @@ test('isolated settings browser exercises real HTTP authorization, confirmation,
       await wait(hasText('运行中的 Host：'))
       assert.equal(await evaluate(hasText('Running Host:')), false)
     }
-    await select('latest'); await check()
+    await select(olderChannel); await check()
     await toggleVersion()
     assert.equal(await evaluate(`${badge}===null`), true)
     assertLayout(await layout(), withBadge, `${JSON.stringify(scenario)} badge removed`)
@@ -197,16 +201,16 @@ test('isolated settings browser exercises real HTTP authorization, confirmation,
   await wait(hasText('Installed package:'))
   assert.equal(await evaluate('document.querySelector("button[aria-expanded]").getAttribute("aria-expanded")'), 'true')
   assert.equal(await evaluate('document.querySelector("aside").contains(document.querySelector("select"))'), true)
-  await select('latest'); await check()
+  await select(olderChannel); await check()
   await wait(hasText('This channel is older than the running or installed version.'))
   assert.equal(await reviewDisabled(), true)
   assert.equal(await evaluate(`${badge}===null`), true)
-  await select('next'); await check()
+  await select(updateChannel); await check()
   await wait(hasText('A newer version is available.'))
   await toggleVersion()
   assert.equal(await evaluate('document.querySelector(".codingns4dsh-settings-promo-update-details").hidden'), true)
   await toggleVersion()
-  assert.equal(await evaluate('document.querySelector("select").value'), 'next')
+  assert.equal(await evaluate('document.querySelector("select").value'), updateChannel)
   assert.equal(await evaluate('document.querySelector("pre").textContent'), body)
   assert.equal(await evaluate('window.releaseExecuted'), undefined)
   assert.equal(await evaluate('document.querySelector("pre script")!==null'), false)
@@ -222,7 +226,7 @@ test('isolated settings browser exercises real HTTP authorization, confirmation,
   await evaluate(`(()=>{const i=document.querySelector("input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(i,${JSON.stringify(incompatible)});i.dispatchEvent(new Event("input",{bubbles:true}))})()`)
   await check(); await wait(hasText('This target is incompatible with the running DSH.'))
   assert.equal(await reviewDisabled(), true)
-  await select('next'); await check()
+  await select(updateChannel); await check()
   await click('Review update')
   await wait('document.querySelector("[role=group]")')
   assert.equal(installs.length, 0)

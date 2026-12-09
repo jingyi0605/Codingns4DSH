@@ -29,6 +29,7 @@ import { createHookRenderer } from './fixtures/react-hook-renderer.js'
 import * as dictionary from '../src/client/locales/pluginUpdate.js'
 
 const version = semver.inc(CODINGNS_VERSION, 'prerelease')!
+const olderVersion = semver.minVersion(`<${CODINGNS_VERSION}`)!.version
 const commit = 'a'.repeat(40)
 const signal = () => new AbortController().signal
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -50,8 +51,8 @@ function createUpdatePanel(services: any) {
 function registry(overrides: Record<string, unknown> = {}) {
   const manifest = { name: CODINGNS_PACKAGE_NAME, version, gitHead: commit, engines: { dsh: '>=0.2.0-rc.2 <=0.2.1-rc.2' } }
   return {
-    name: CODINGNS_PACKAGE_NAME, 'dist-tags': { latest: '0.2.0-rc.3', next: version },
-    versions: { [version]: manifest, '0.2.0-rc.3': { ...manifest, version: '0.2.0-rc.3' } },
+    name: CODINGNS_PACKAGE_NAME, 'dist-tags': { latest: olderVersion, next: version },
+    versions: { [version]: manifest, [olderVersion]: { ...manifest, version: olderVersion } },
     time: { [version]: '2026-10-25T00:00:00Z' }, ...overrides,
   }
 }
@@ -785,7 +786,7 @@ test('new-version badge compares against installed and loaded versions even for 
   }) as any
   assert.equal(hasNewerPluginVersion(snapshot(version)), true)
   assert.equal(hasNewerPluginVersion(snapshot(CODINGNS_VERSION)), false)
-  assert.equal(hasNewerPluginVersion(snapshot('0.2.0-rc.3')), false)
+  assert.equal(hasNewerPluginVersion(snapshot(olderVersion)), false)
   assert.equal(hasNewerPluginVersion(snapshot(version, version)), false)
   assert.equal(hasNewerPluginVersion({ check: null } as any), false)
 })
