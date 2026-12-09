@@ -1,9 +1,11 @@
+import type { NativeAttachment } from '../../shared/attachments.js'
+
 /** CodingNS 内部统一的启动参数；旧宿主直接接收嵌套 request。 */
 export interface NativeSubagentStartSpec {
   readonly provider: string
   readonly label?: string
   readonly request: {
-    readonly prompt: readonly { readonly type: 'text'; readonly text: string }[]
+    readonly prompt: readonly ({ readonly type: 'text'; readonly text: string } | NativeAttachment)[]
     readonly parent: unknown
     /** 相对目录由 DSH 相对父会话解析；未指定时继承父目录。 */
     readonly cwd?: string

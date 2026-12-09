@@ -1,6 +1,6 @@
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from '../cli-adapters/native-subagent-dispatch.js'
-import { getSingleDelegationTarget, isDelegationTargetAllowed } from '../cli-adapters/delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
 import { getNativeSubagents } from '../cli-adapters/native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from '../cli-adapters/native-team-subagent.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
@@ -81,13 +81,13 @@ export async function dispatchBridgeSubagent(
     trackNativeSubagentFollowup(deps.nativeSessions, childSessionId, cursor, sent.messageId)
     return { ok: true, completed: false, status: 'running', text: 'The follow-up message was sent to the subagent.', childSessionId, ...(sent.messageId === undefined ? {} : { messageId: sent.messageId }) }
   }
-  const authorizedTarget = getSingleDelegationTarget(request.sessionId)
+  const authorizedTarget = getSingleDelegationTarget(parentId)
   const requestedAgent = request.agent?.trim() ?? ''
   const fallbackAdapterId = (authorizedTarget?.adapterId ?? resolveSessionAdapter(request.sessionId) ?? '').trim()
-  let adapterId = isExternalSubagentId(requestedAgent) ? requestedAgent : fallbackAdapterId
+  const adapterId = isExternalSubagentId(requestedAgent) ? requestedAgent : fallbackAdapterId
   let inferredModelId: string | undefined
   if (requestedAgent !== '' && !isExternalSubagentId(requestedAgent)) {
-    if (!looksLikeModelId(requestedAgent) || request.model?.trim() !== '') {
+    if (!looksLikeModelId(requestedAgent) || request.model?.trim()) {
       return bridgeFailure(`Invalid agent "${requestedAgent}". agent must be an adapter ID (${EXTERNAL_SUBAGENT_IDS.join(', ')}); put model IDs in model.`)
     }
     inferredModelId = requestedAgent
@@ -95,34 +95,37 @@ export async function dispatchBridgeSubagent(
   if (!isExternalSubagentId(adapterId)) {
     return bridgeFailure(`No supported adapter could be inferred for model "${requestedAgent || request.model || '(unspecified)'}". Pass agent as one of ${EXTERNAL_SUBAGENT_IDS.join(', ')}.`)
   }
-  const registry = getAdapterRegistry()
-  if (registry !== undefined) {
-    // dsh 是 DSH 自带的内置 Agent，不在外部 CLI Registry 中登记驱动；其子
-    // 会话由原生 spawn Provider 负责，不能因为 catalog 没有外部条目而拒绝。
-    const adapter = adapterId === 'dsh'
-      ? { installed: true, enabled: true }
-      : (await registry.catalogForUse([adapterId])).find((item) => item.id === adapterId)
-    if (adapter === undefined || !adapter.installed || !adapter.enabled) {
-      return bridgeFailure(`${adapterId} is not installed or enabled.`)
-    }
-  }
-  if (!isDelegationTargetAllowed(parentId, adapterId)) return bridgeFailure(`DELEGATE_TARGET_NOT_ALLOWED: this conversation is not authorized to use ${adapterId}`)
-  const dependencyStates = (request.dependsOn ?? []).map((id) => readNativeSubagentLifecycle(id))
-  if (dependencyStates.some((state) => state === undefined || state.parentSessionId !== parentId || state.status !== 'completed')) {
-    const failedDependency = dependencyStates.find((state) => state !== undefined && nativeSubagentFailureNeedsReview(state))
-    return bridgeFailure(failedDependency === undefined
-      ? 'DELEGATE_DEPENDENCY_NOT_READY: a prerequisite child session is not completed; call wait/read first.'
-      : 'DELEGATE_DEPENDENCY_FAILED_REVIEW_REQUIRED: a prerequisite subagent failed; call read/wait to inspect it before recreating or taking it over.')
-  }
-  const modelId = request.model?.trim() === ''
-    ? authorizedTarget?.modelId ?? inferredModelId
-    : request.model?.trim() ?? authorizedTarget?.modelId
+  const turnWatcher = watchDelegationTurn(parentId)
   try {
+    const registry = getAdapterRegistry()
+    if (registry !== undefined) {
+      // dsh 是 DSH 自带的内置 Agent，不在外部 CLI Registry 中登记驱动。
+      const adapter = adapterId === 'dsh'
+        ? { installed: true, enabled: true }
+        : (await registry.catalogForUse([adapterId])).find((item) => item.id === adapterId)
+      if (adapter === undefined || !adapter.installed || !adapter.enabled) {
+        return bridgeFailure(`${adapterId} is not installed or enabled.`)
+      }
+    }
+    if (turnWatcher.signal.aborted || !isDelegationTargetAllowed(parentId, adapterId)) {
+      return bridgeFailure(`DELEGATE_TARGET_NOT_ALLOWED: this conversation is not authorized to use ${adapterId}`)
+    }
+    const dependencyStates = (request.dependsOn ?? []).map((id) => readNativeSubagentLifecycle(id))
+    if (dependencyStates.some((state) => state === undefined || state.parentSessionId !== parentId || state.status !== 'completed')) {
+      const failedDependency = dependencyStates.find((state) => state !== undefined && nativeSubagentFailureNeedsReview(state))
+      return bridgeFailure(failedDependency === undefined
+        ? 'DELEGATE_DEPENDENCY_NOT_READY: a prerequisite child session is not completed; call wait/read first.'
+        : 'DELEGATE_DEPENDENCY_FAILED_REVIEW_REQUIRED: a prerequisite subagent failed; call read/wait to inspect it before recreating or taking it over.')
+    }
+    const modelId = getDelegationModel(parentId, adapterId) ?? (request.model?.trim() || inferredModelId)
+    const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const result = await dispatchNativeSubagent(native, deps.nativeSessions, {
       adapterId,
       prompt: request.prompt,
       parentAgent,
       parentId,
+      turnWatcher,
+      delegation,
       modelId,
       // 外部 CLI 的桥接调用由调用方决定是否后台运行。MCP/Command Code 入口
       // 会显式传 true，避免工具调用被迫等待子会话首轮完成；保留缺省同步语义
@@ -157,6 +160,8 @@ export async function dispatchBridgeSubagent(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return bridgeFailure(message || 'Subagent dispatch failed without a specific error.')
+  } finally {
+    turnWatcher.dispose()
   }
 }
 

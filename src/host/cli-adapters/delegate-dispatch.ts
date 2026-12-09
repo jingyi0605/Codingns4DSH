@@ -1,4 +1,7 @@
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
+import { hostBrowserText, type HostLocale } from '../browser-text.js'
+import { subagentBridgeActive } from '../cli-bridge/injections.js'
+import { getDelegationAttachmentContext, getDelegationModel, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { dispatchNativeSubagent, type NativeParentAgent } from './native-subagent-dispatch.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart } from './native-team-subagent.js'
@@ -13,6 +16,12 @@ export interface DelegateAgentRegistry {
 export interface DelegateDispatchDeps {
   readonly agents?: DelegateAgentRegistry | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge | undefined
+  readonly resolveParentAdapter?: (sessionId: string) => string
+  readonly locale?: HostLocale
+}
+
+export function isDelegationBridgeUnavailable(sessionId: string, adapterId: string): boolean {
+  return adapterId !== 'dsh' && !subagentBridgeActive(sessionId)
 }
 
 /** 一次委派请求：任务提示词 + 目标 Agent 适配器。空 prompt 始终拒绝，不读取历史消息。 */
@@ -47,7 +56,17 @@ export interface DelegateCapability {
  * alpha.2 起的 `subagents.startActivation`）与原生会话桥接；两者任一缺失都必须给出
  * 可读诊断，而不是让 Client 弹出空列表。
  */
-export function delegateCapability(deps: DelegateDispatchDeps): DelegateCapability {
+export function delegateCapability(deps: DelegateDispatchDeps & {
+  readonly sessionId?: string
+  readonly parentAdapterId?: string
+}): DelegateCapability {
+  if (deps.sessionId?.trim() && isDelegationBridgeUnavailable(deps.sessionId, deps.parentAdapterId ?? deps.resolveParentAdapter?.(deps.sessionId) ?? 'dsh')) {
+    return {
+      supported: false,
+      code: 'CODINGNS_DELEGATE_UNAVAILABLE',
+      message: hostBrowserText(deps.locale ?? 'zh', 'delegate.bridgeUnavailable'),
+    }
+  }
   const native = getNativeSubagents()
   if (!hasNativeSubagentStart(native)) {
     return {
@@ -85,7 +104,8 @@ export async function dispatchDelegateSubagent(
   if (!EXTERNAL_SUBAGENT_IDS.includes(adapterId as typeof EXTERNAL_SUBAGENT_IDS[number])) {
     return { ok: false, adapterId, status: 'failed', error: `不支持的外部 Agent: ${adapterId === '' ? '(未指定)' : adapterId}` }
   }
-  const capability = delegateCapability(deps)
+  const parentAdapterId = deps.resolveParentAdapter?.(request.sessionId) ?? 'dsh'
+  const capability = delegateCapability({ ...deps, sessionId: request.sessionId, parentAdapterId })
   if (!capability.supported) return { ok: false, adapterId, status: 'failed', error: capability.message }
   const native = getNativeSubagents()
   const sessions = deps.nativeSessions
@@ -101,29 +121,44 @@ export async function dispatchDelegateSubagent(
     return { ok: false, adapterId, status: 'failed', error: `找不到会话对应的 DSH Agent: ${request.sessionId}` }
   }
   const parentId = parentAgent.session?.header?.id ?? parentAgent.id ?? request.sessionId
-  // dsh 是 DSH 自带的内置 Agent，不在外部 CLI Registry 中注册驱动；它的
-  // 子会话由原生 `spawn` Provider 创建，因此不能按外部目录缺失处理。
-  const adapter = adapterId === 'dsh'
-    ? { installed: true, enabled: true }
-    : (await getAdapterRegistry()?.catalogForUse([adapterId]))?.find((item) => item.id === adapterId)
-  if (adapter === undefined || !adapter.installed || !adapter.enabled) {
-    return { ok: false, adapterId, status: 'failed', error: `${adapterId} 未安装或未启用` }
-  }
-  const modelId = request.modelId?.trim() === '' ? undefined : request.modelId?.trim()
+  const turnWatcher = watchDelegationTurn(parentId)
   try {
+    // 内置 dsh 使用原生 spawn Provider，外部目标需要通过目录校验。
+    const adapter = adapterId === 'dsh'
+      ? { installed: true, enabled: true }
+      : (await getAdapterRegistry()?.catalogForUse([adapterId]))?.find((item) => item.id === adapterId)
+    if (isDelegationBridgeUnavailable(request.sessionId, parentAdapterId)) {
+      return { ok: false, adapterId, status: 'failed', error: hostBrowserText(deps.locale ?? 'zh', 'delegate.bridgeUnavailable') }
+    }
+    if (adapter === undefined || !adapter.installed || !adapter.enabled) {
+      return { ok: false, adapterId, status: 'failed', error: `${adapterId} 未安装或未启用` }
+    }
+    if (turnWatcher.signal.aborted || !isDelegationTargetAllowed(parentId, adapterId)) {
+      return { ok: false, adapterId, status: 'failed', error: `DELEGATE_TARGET_NOT_ALLOWED: 当前对话未授权使用 ${adapterId}` }
+    }
+    const modelId = getDelegationModel(parentId, adapterId) ?? (request.modelId?.trim() || undefined)
+    const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const result = await dispatchNativeSubagent(native, sessions, {
       adapterId,
       prompt,
       parentAgent,
       parentId,
+      turnWatcher,
+      delegation,
       modelId,
       background: true,
       // 委派是异步的：父会话不等首轮结果，但创建阶段仍必须串行化。
-      select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, action),
+      select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, async () => {
+        const currentCapability = delegateCapability({ ...deps, sessionId: request.sessionId })
+        if (!currentCapability.supported) throw new Error(currentCapability.message)
+        return action()
+      }),
     })
     return { ok: result.ok, adapterId, childSessionId: result.childSessionId, completed: result.completed, status: result.status }
   } catch (error) {
     return { ok: false, adapterId, status: 'failed', error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    turnWatcher.dispose()
   }
 }
 

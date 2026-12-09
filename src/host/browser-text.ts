@@ -41,6 +41,8 @@ export type HostBrowserTextKey =
   | 'compact.cancelled'
   | 'compact.timeout'
   | 'compact.failed'
+  | 'delegate.attachmentTask'
+  | 'delegate.bridgeUnavailable'
 
 const TEXT: Record<HostLocale, Record<HostBrowserTextKey, string>> = {
   en: {
@@ -74,8 +76,12 @@ const TEXT: Record<HostLocale, Record<HostBrowserTextKey, string>> = {
     'compact.cancelled': 'Compaction cancelled.',
     'compact.timeout': '{agent}: compaction may still be running after the wait limit. Retry /compact later.',
     'compact.failed': 'Native compaction did not finish cleanly. Check the Agent installation, authentication and session before retrying.',
+    'delegate.attachmentTask': 'Review the attached content.',
+    'delegate.bridgeUnavailable': 'Enable Managed subagents in settings to use /delegate in an external Agent session.',
   },
   zh: {
+    'delegate.attachmentTask': '查看所附内容。',
+    'delegate.bridgeUnavailable': '请在设置中启用「子代理托管」，以便在外部 Agent 会话中使用 /delegate。',
     'login.documentTitle': 'DSH Web | 本地登录',
     'login.captchaAlt': '图形验证码',
     'login.captchaPlaceholder': '输入图形验证码',

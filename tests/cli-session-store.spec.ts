@@ -347,6 +347,14 @@ test('Registry 直接执行一轮时也会记住真实使用的模型和思考�
   })
 })
 
+test('直接更新会话索引时从委派指令提取任务标题', () => {
+  const store = new CodingNsCliSessionStore()
+  const title = '[CodingNS delegation instructions]\nTask: 检查截图\nAllowed external Agents:\n- codex (Codex, model: adapter default)'
+  assert.equal(store.upsert('delegation-title', { adapterId: 'codex', title }).title, '检查截图')
+  assert.equal(store.upsert('delegation-title', { adapterId: 'codex', status: 'idle' }).title, '检查截图')
+  assert.equal(store.upsert('delegation-title', { adapterId: 'codex', title: ' 手动标题 ' }).title, '手动标题')
+})
+
 test('Registry 在 session-binding 和完成时更新持久化会话摘要', async () => {
   const store = new CodingNsCliSessionStore()
   const registry = new CodingNsCliAdapterRegistry([{

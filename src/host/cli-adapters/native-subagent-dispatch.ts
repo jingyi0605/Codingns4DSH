@@ -1,5 +1,6 @@
 import { DEFAULT_SUBAGENT_BRIDGE_SETTINGS } from '../../shared/contracts/config.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
+import { isDelegationTargetAllowed, watchDelegationTurn, type DelegationAttachmentContext, type DelegationTurnWatcher } from './delegation-authorization.js'
 import { resolveNativeSubagentModel } from './native-subagent-model.js'
 import { getAdapterRegistry } from './registry-holder.js'
 import { externalTeamProvider, startNativeSubagent, withTeamSubagentSelection, type NativeSubagentService } from './native-team-subagent.js'
@@ -64,6 +65,9 @@ export interface NativeSubagentDispatchRequest {
   readonly cwd?: string | undefined
   readonly background: boolean
   readonly signal?: AbortSignal | undefined
+  readonly delegation?: DelegationAttachmentContext | undefined
+  /** A watcher registered before catalog lookup. Dispatch releases it at admission. */
+  readonly turnWatcher?: DelegationTurnWatcher | undefined
   /**
    * 创建阶段的并发策略。缺省沿用 Team 工具的单飞守卫；桥接传入排队版本，
    * 让同一个父会话的并行子代理按顺序创建而不是被直接拒绝。
@@ -467,23 +471,44 @@ export async function dispatchNativeSubagent(
   const select = request.select ?? (<T>(action: () => Promise<T>): Promise<T> =>
     withTeamSubagentSelection(request.parentId, request.adapterId, request.modelId, action))
   try {
-    const agentOptions = request.adapterId === 'dsh'
-      ? await resolveNativeSubagentModel(sessions, request.modelId)
-      : undefined
-    const started = await select(() => startNativeSubagent(service, {
-      provider: externalTeamProvider(request.adapterId),
-      label: request.prompt.replace(/\s+/gu, ' ').slice(0, 120),
-      request: {
-        prompt: [{ type: 'text', text: request.prompt }],
-        parent: request.parentAgent,
-        // 目标目录只在调用方显式给出时下发；旧版本 DSH 会忽略该字段。
-        ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-        // DSH 内置 spawn Provider 支持 agentOptions；外部 CLI Provider 不支持，
-        // 所以只有 dsh 目标才把二级选择器的模型下发到原生子 Agent。
-        ...(agentOptions === undefined ? {} : { agentOptions }),
-      },
-      signal: request.signal ?? fallbackSignal,
-    }))
+    const turnWatcher = request.turnWatcher ?? watchDelegationTurn(request.parentId)
+    let agentOptions: Awaited<ReturnType<typeof resolveNativeSubagentModel>> | undefined
+    let started: Awaited<ReturnType<typeof startNativeSubagent>>
+    try {
+      const signal = AbortSignal.any([request.signal, request.delegation?.signal, turnWatcher.signal]
+        .filter((signal) => signal !== undefined))
+      signal.throwIfAborted()
+      agentOptions = request.adapterId === 'dsh' ? await resolveNativeSubagentModel(sessions, request.modelId) : undefined
+      started = await select(async () => {
+        signal.throwIfAborted()
+        if (!isDelegationTargetAllowed(request.parentId, request.adapterId)) {
+          throw new Error(`DELEGATE_TARGET_NOT_ALLOWED: 当前对话未授权使用 ${request.adapterId}`)
+        }
+        const admission = new AbortController()
+        const cancelAdmission = () => admission.abort(signal.reason)
+        signal.addEventListener('abort', cancelAdmission, { once: true })
+        try {
+          return await startNativeSubagent(service, {
+            provider: externalTeamProvider(request.adapterId),
+            label: request.prompt.replace(/\s+/gu, ' ').slice(0, 120),
+            request: {
+              prompt: [{ type: 'text', text: request.prompt }, ...(request.delegation?.attachments ?? [])],
+              parent: request.parentAgent,
+              ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+              ...(agentOptions === undefined ? {} : { agentOptions }),
+            },
+            signal: request.background || request.signal === undefined
+              ? admission.signal : AbortSignal.any([admission.signal, request.signal]),
+          })
+        } finally {
+          // After admission, the background child owns its lifetime.
+          signal.removeEventListener('abort', cancelAdmission)
+          turnWatcher.dispose()
+        }
+      })
+    } finally {
+      turnWatcher.dispose()
+    }
     startedChildId = started.childId
     if (request.adapterId === 'dsh' && agentOptions !== undefined) {
       getAdapterRegistry()?.setSession(started.childId, {

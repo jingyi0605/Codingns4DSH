@@ -198,14 +198,25 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
           empty: t('delegate.searchEmpty'),
           noResults: t('delegate.searchNoResults'),
         }),
-        async options(session) {
-          const capability = await callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', { sessionId: session.sessionId })
-          if (!capability.supported) throw new Error(capability.message)
-          const catalog = await callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId: session.sessionId })
-          const list = delegateAdapterOptions(adapterCatalogWithDsh(catalog, options.dshVersion))
-          // 登记给 DOM 增强器，供弹层按标题反查适配器并插入图标。
-          setDelegatePopupOptions(list)
-          return list
+        async options(session, signal) {
+          if (signal.aborted) return []
+          try {
+            const payload = { sessionId: session.sessionId }
+            const capability = await callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', payload, signal)
+            if (signal.aborted) return []
+            if (!capability.supported) {
+              readSessionInput(ctx, session.sessionId)?.notify('error', capability.message)
+              return []
+            }
+            const catalog = await callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', payload, signal)
+            if (signal.aborted) return []
+            const list = delegateAdapterOptions(adapterCatalogWithDsh(catalog, options.dshVersion))
+            setDelegatePopupOptions(list)
+            return list
+          } catch (error) {
+            if (!signal.aborted) readSessionInput(ctx, session.sessionId)?.notify('error', error instanceof Error ? error.message : t('delegate.catalogFailed'))
+            return []
+          }
         },
         async onSelect(option, session) {
           const input = readSessionInput(ctx, session.sessionId)
@@ -348,6 +359,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   let popupToken: { start: number; end: number; draftRev: number } | undefined
   let popupQuery = ''
   let popupRequestId = 0
+  let popupCatalogRequest: AbortController | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
   const cancelRefresh = (): void => {
@@ -358,6 +370,8 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
 
   const close = (): void => {
     popupRequestId += 1
+    popupCatalogRequest?.abort()
+    popupCatalogRequest = undefined
     popup?.remove()
     popup = undefined
     popupEditor = undefined
@@ -367,19 +381,6 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popupModels = []
     popupMode = 'adapter'
     popupQuery = ''
-  }
-
-  const inputFor = (sessionId: string): SessionInputFace | undefined => {
-    try {
-      const conversation = readConversation(ctx)
-      const actx = readSessions(ctx)?.scope(sessionId)
-      if (actx !== undefined && conversation !== undefined) return conversation.input.for(actx)
-      // DSH rc.2 的 InputHub 同时提供按 sessionId 解析的 shell；移动端布局或
-      // 早期装配阶段可能还拿不到 retained Session scope，此路径仍能读写草稿。
-      return conversation?.input.shell?.(sessionId)
-    } catch {
-      return undefined
-    }
   }
 
   const position = (): void => {
@@ -431,14 +432,14 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     return popup
   }
 
-  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; iconId?: string; magpie?: boolean; magpieProviderId?: string; onClick: () => void }[]): void => {
+  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; iconId?: string; magpie?: boolean; magpieProviderId?: string; onClick: () => void }[], showEmpty = true): void => {
     if (popup === undefined) return
     popup.replaceChildren()
     const heading = document.createElement('div')
     heading.textContent = title
     Object.assign(heading.style, { padding: '5px 8px 7px', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px', fontWeight: '600' })
     popup.append(heading)
-    if (rows.length === 0) {
+    if (rows.length === 0 && showEmpty) {
       const empty = document.createElement('div')
       empty.textContent = t('delegate.popupNoResults')
       Object.assign(empty.style, { padding: '8px', color: 'var(--dsw-alias-label-secondary,#a9adb5)' })
@@ -482,7 +483,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   }
 
   const selectModel = (model: { id: string; label: string; detail?: string }): void => {
-    const input = inputFor(popupSessionId)
+    const input = readSessionInput(ctx, popupSessionId)
     const token = popupToken
     const adapter = popupAdapter
     if (input === undefined || token === undefined || adapter === undefined) return
@@ -556,7 +557,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const editor = element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')
     const sessionId = sessionIdFor(element)
     if (!(editor instanceof HTMLElement) || sessionId === undefined || sessionId === '') return
-    const input = inputFor(sessionId)
+    const input = readSessionInput(ctx, sessionId)
     if (input === undefined) return
     const snapshot = input.state.getSnapshot()
     if (snapshot.phase !== undefined && snapshot.phase !== 'plain') { close(); return }
@@ -582,8 +583,19 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popupMode = 'adapter'
     popupAdapter = undefined
     const requestId = ++popupRequestId
-    void callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }).then((catalog) => {
-      if (popup === undefined || popupSessionId !== sessionId || popupMode !== 'adapter' || popupRequestId !== requestId) return
+    popupCatalogRequest?.abort()
+    const controller = new AbortController()
+    popupCatalogRequest = controller
+    const { signal } = controller
+    void (async () => {
+      const capability = await callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', { sessionId }, signal)
+      if (signal.aborted || popup !== root || popupRequestId !== requestId) return
+      if (!capability.supported) {
+        render(capability.message, [], false)
+        return
+      }
+      const catalog = await callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal)
+      if (signal.aborted || popup !== root || popupMode !== 'adapter' || popupRequestId !== requestId) return
       popupOptions = delegateAdapterOptions(adapterCatalogWithDsh(catalog, options.dshVersion))
       setDelegatePopupOptions(popupOptions)
       const rows = popupOptions
@@ -599,7 +611,13 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
           return row
         })
       render(t('delegate.selectAdapter'), rows)
-    }).catch(() => { if (popup === root && popupRequestId === requestId) render(t('delegate.selectAdapter'), []) })
+    })().catch((error: unknown) => {
+      if (!signal.aborted && popup === root && popupRequestId === requestId) {
+        render(error instanceof Error ? error.message : t('delegate.catalogFailed'), [], false)
+      }
+    }).finally(() => {
+      if (popupCatalogRequest === controller) popupCatalogRequest = undefined
+    })
   }
 
   const scheduleRefresh = (target: EventTarget | null): void => {
@@ -688,9 +706,11 @@ function hashTokenAtCaret(draft: string, caret: number): { readonly start: numbe
 
 function readSessionInput(ctx: Context, sessionId: string): SessionInputFace | undefined {
   try {
+    const conversation = readConversation(ctx)
     const actx = readSessions(ctx)?.scope(sessionId)
-    if (actx === undefined) return undefined
-    return readConversation(ctx)?.input.for(actx)
+    if (actx !== undefined && conversation !== undefined) return conversation.input.for(actx)
+    // 移动端布局或早期装配阶段可能还拿不到 retained Session scope。
+    return conversation?.input.shell?.(sessionId)
   } catch {
     return undefined
   }

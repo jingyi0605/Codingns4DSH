@@ -444,6 +444,7 @@ function UserMessageNodeView(props: any): ReactElement | null {
     ? createElement('div', { key: `image-${index}` }, (props.presentation as MessagePresentation).images(props, { images: [{ attachment: attachment.attachment }], align: 'end', compact: compactImages }))
     : createFileAttachment(attachment.file, index))) : null,
   showBubble ? createElement('div', {
+    'data-message-bubble': '',
     style: {
       boxSizing: 'border-box',
       maxWidth: '100%',
