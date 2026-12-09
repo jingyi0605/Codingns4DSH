@@ -1,5 +1,6 @@
 import type { CodingNsCliAdapterDescriptor, CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
+import { buildDelegationInstruction } from '../../shared/delegation-instruction.js'
 import { isHumanUserMessage, isInjectedStepNotice } from './native-step-input.js'
 
 export interface DelegationRewriteTarget {
@@ -98,18 +99,6 @@ export function rewriteDelegationMessages(
     kind: 'rewritten',
     value: { messages: rewritten, targets, task, instruction },
   }
-}
-
-function buildDelegationInstruction(task: string, targets: readonly DelegationRewriteTarget[]): string {
-  const allowed = targets.map((target) => `- ${target.adapterId} (${target.label}, model: ${target.modelId ?? 'adapter default'}, capabilities: ${target.capabilities.length === 0 ? 'none declared' : target.capabilities.join(', ')})`).join('\n')
-  return [
-    '[CodingNS delegation instructions]',
-    `Task: ${task}`,
-    'Allowed external Agents:',
-    allowed,
-    'First create a short role and step plan from the task semantics. Specify the target Agent, responsibility, and dependsOn for every step. The current Agent assigns implementation, testing, and review roles after understanding the task; the Host does not guess them.',
-    'Then use the existing agent_subagent tool to delegate. Every subtask must use one of the stable adapterIds listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.',
-  ].join('\n')
 }
 
 function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number {
