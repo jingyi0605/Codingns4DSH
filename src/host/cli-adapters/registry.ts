@@ -35,6 +35,7 @@ import { CodingNsCliSessionStore } from './session-store.js'
 import { readLegacyImportedAdapterPreferences } from './legacy-session-settings.js'
 import { knownAntigravityContextWindow, knownClaudeContextWindow, knownCodexContextWindow, knownCommandCodeContextWindow, knownOpenCodeContextWindow } from './model-catalog.js'
 import { toCliProviderId } from '../../shared/cli-provider-route.js'
+import { parseDelegationInstruction } from '../../shared/delegation-instruction.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import type { CodingNsSettings, CodingNsCliAdapterPreference } from '../../shared/contracts/config.js'
 import type { DshHostSettingsScope } from '../../dsh-capabilities/host/config-forms-adapter.js'
@@ -729,7 +730,7 @@ export class CodingNsCliAdapterRegistry {
     await this.sessionStore?.flush()
   }
 
-  async *execute(input: CodingNsCliTurnInput & { readonly adapterId: CodingNsCliAdapterId }): AsyncIterable<CodingNsAgentEvent> {
+  async *execute(input: CodingNsCliTurnInput & { readonly adapterId: CodingNsCliAdapterId }, sessionTitle?: string, beforeDispatch?: () => void): AsyncIterable<CodingNsAgentEvent> {
     if (this.maintenanceAdapters.has(input.adapterId)) {
       throw new CodingNsRpcError('CODINGNS_CLI_MANAGEMENT_BUSY', 'This Agent is being installed or updated. Wait for it to finish.')
     }
@@ -817,6 +818,7 @@ export class CodingNsCliAdapterRegistry {
         if (driver.steer !== undefined && suspended.iterator !== null) {
           // Pi、ZCode 等流式/工具分步且具备原生 steer 通道的驱动：直接向活跃进程透传。
           // 若旧回合恰好在切换窗口结束（无活跃回合），退回干净重开新回合，绝不吞消息。
+          beforeDispatch?.()
           try {
             await driver.steer(input.sessionId, input.prompt, input.attachments)
           } catch (error) {
@@ -848,6 +850,7 @@ export class CodingNsCliAdapterRegistry {
         // ZCode's explicit user steer may stop the current turn. Peer input still waits for it.
         const steerPeer = input.adapterId === 'zcode' ? undefined : driver.steer
         if (suspended?.iterator !== null && steerPeer !== undefined) {
+          beforeDispatch?.()
           await steerPeer.call(driver, input.sessionId, input.prompt, input.attachments)
         } else if (steerPeer === undefined) {
           deferredPeerInput = deferredPeerInput ? {
@@ -877,7 +880,9 @@ export class CodingNsCliAdapterRegistry {
         adapterId: input.adapterId,
         ...(input.cwd ? { cwd: input.cwd } : {}),
         status: 'active',
-        ...(resumingSegmentedTurn || restartForSteer || input.externalTurnId !== undefined ? {} : { title: input.prompt }),
+        ...(resumingSegmentedTurn || restartForSteer || input.externalTurnId !== undefined ? {} : {
+          title: sessionTitle ?? parseDelegationInstruction(input.prompt)?.task ?? input.prompt,
+        }),
       })
       // Agent Loop 通常已经创建了同名 DSH 原生会话；直接调用 Registry 时才按需补建。
       // 原生服务失败不能阻断外部 Agent，消息仍由现有 llm/stream 链路处理。
@@ -913,6 +918,7 @@ export class CodingNsCliAdapterRegistry {
         if (suspended.iterator !== null) await closeAgentIterator(suspended.iterator)
         try { this.drivers.get(suspended.adapterId)?.discardSegmentedTurn?.(input.sessionId) } catch { /* 切换适配器不能被旧驱动清理失败阻断 */ }
       }
+      beforeDispatch?.()
       // 通用切分要在复用时立刻撤销登记，否则耗尽后的旧迭代器会被下一条用户消息再次消费。
       if (resumingSegmentedTurn && suspended !== undefined && suspended.iterator !== null) {
         this.segmentedTurns.delete(input.sessionId)
@@ -1419,6 +1425,7 @@ export class CodingNsCliAdapterRegistry {
     sessionId: string,
     messageKey: string,
     resolveInput: () => Promise<{ readonly prompt: string; readonly attachments?: readonly CodingNsCliAttachment[] } | null>,
+    canDispatch?: () => boolean,
   ): Promise<boolean> {
     const adapterId = this.executingSessions.get(sessionId)
     if (adapterId === undefined || !this.canDeliverLiveSteer(sessionId)) return Promise.resolve(false)
@@ -1432,7 +1439,7 @@ export class CodingNsCliAdapterRegistry {
         const resolved = await resolveInput()
         if (resolved === null || resolved.prompt.trim() === '') return false
         const activeAdapterId = this.executingSessions.get(sessionId) ?? this.segmentedTurns.get(sessionId)?.adapterId
-        if (activeAdapterId !== adapterId || this.disposed) return false
+        if (activeAdapterId !== adapterId || this.disposed || canDispatch?.() === false) return false
         await driver.steer!(sessionId, resolved.prompt, resolved.attachments)
         return true
       } catch {

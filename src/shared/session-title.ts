@@ -1,3 +1,5 @@
+import { extractDelegationTitle } from './delegation-instruction.js'
+
 /** 与当前 DSH 默认接纳上限一致，避免模型生成后再次被宿主按字节切断。 */
 export const SESSION_TITLE_MAX_BYTES = 80
 export const SESSION_TITLE_MAX_CJK_CHARACTERS = 24
@@ -31,7 +33,7 @@ export function isCompleteSessionTitle(value: string): boolean {
 
 /** 失败时优先保留完整的首句/短语；无断句边界时明确标注省略，而不是伪装成完整标题。 */
 export function fallbackOptimizedSessionTitle(input: string): string {
-  const clean = input.replace(/(?:\u001b\]|\u009d)(?:(?!\u0007|\u001b\\)[\s\S])*(?:\u0007|\u001b\\|$)/gu, '')
+  const clean = (extractDelegationTitle(input) ?? input).replace(/(?:\u001b\]|\u009d)(?:(?!\u0007|\u001b\\)[\s\S])*(?:\u0007|\u001b\\|$)/gu, '')
     .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/gu, '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/gu, '')
     .replace(/\s+/gu, ' ').trim()

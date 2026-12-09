@@ -1,17 +1,67 @@
+import type { NativeAttachment } from '../../shared/attachments.js'
+
 export interface DelegationAuthorizationTarget {
   readonly adapterId: string
   readonly modelId?: string
 }
 
-const allowedTargets = new Map<string, ReadonlyMap<string, string | undefined>>()
+export interface DelegationAttachmentContext {
+  readonly attachments: readonly NativeAttachment[]
+  readonly signal: AbortSignal
+}
+
+interface DelegationAuthorization extends DelegationAttachmentContext {
+  readonly targets: ReadonlyMap<string, string | undefined>
+  release(): void
+}
+
+const authorizations = new Map<string, DelegationAuthorization>()
+const turnWatchers = new Map<string, Set<AbortController>>()
+const authorizationChanged = 'DELEGATE_AUTHORIZATION_CHANGED: the parent turn ended or changed delegation authorization'
+
+export interface DelegationTurnWatcher {
+  readonly signal: AbortSignal
+  dispose(): void
+}
+
+/** Capture the current turn until admission. Clearing this session invalidates every outstanding watcher. */
+export function watchDelegationTurn(sessionId: string): DelegationTurnWatcher {
+  const id = sessionId.trim()
+  const controller = new AbortController()
+  const watchers = turnWatchers.get(id) ?? new Set<AbortController>()
+  watchers.add(controller)
+  turnWatchers.set(id, watchers)
+  return {
+    signal: controller.signal,
+    dispose() {
+      watchers.delete(controller)
+      if (watchers.size === 0 && turnWatchers.get(id) === watchers) turnWatchers.delete(id)
+    },
+  }
+}
+
+function abortTurnWatchers(id: string, reason?: unknown): void {
+  const watchers = turnWatchers.get(id)
+  if (watchers === undefined) return
+  turnWatchers.delete(id)
+  const abortReason = reason ?? new Error(authorizationChanged)
+  for (const watcher of watchers) watcher.abort(abortReason)
+  watchers.clear()
+}
+
+export function getDelegationAuthorizationCounts(): { readonly authorizations: number; readonly watchedSessions: number } {
+  return { authorizations: authorizations.size, watchedSessions: turnWatchers.size }
+}
 
 /** 记录一次父会话提交中由 carrier 明确授权的目标 Agent。 */
 export function setDelegationAuthorization(
   sessionId: string,
   targets: readonly (string | DelegationAuthorizationTarget)[],
+  attachments: readonly NativeAttachment[] = [],
+  signal?: AbortSignal,
 ): () => void {
   const id = sessionId.trim()
-  if (id === '') return () => {}
+  if (id === '' || signal?.aborted) return () => {}
   const normalized = new Map<string, string | undefined>()
   for (const target of targets) {
     const adapterId = typeof target === 'string' ? target.trim() : target.adapterId.trim()
@@ -19,33 +69,53 @@ export function setDelegationAuthorization(
     const modelId = typeof target === 'string' ? undefined : target.modelId?.trim() || undefined
     if (!normalized.has(adapterId)) normalized.set(adapterId, modelId)
   }
-  if (normalized.size === 0) allowedTargets.delete(id)
-  else allowedTargets.set(id, normalized)
-  return () => {
-    if (allowedTargets.get(id) === normalized) allowedTargets.delete(id)
+  clearDelegationAuthorization(id)
+  if (normalized.size === 0) return () => {}
+  const lifetime = new AbortController()
+  const release = (): void => {
+    if (authorizations.get(id) !== authorization) return
+    authorizations.delete(id)
+    signal?.removeEventListener('abort', release)
+    const reason = signal?.reason ?? new Error(authorizationChanged)
+    abortTurnWatchers(id, reason)
+    lifetime.abort(reason)
   }
+  const authorization = { targets: normalized, attachments, signal: lifetime.signal, release }
+  authorizations.set(id, authorization)
+  signal?.addEventListener('abort', release, { once: true })
+  return release
 }
 
 export function clearDelegationAuthorization(sessionId: string): void {
-  allowedTargets.delete(sessionId.trim())
+  const id = sessionId.trim()
+  if (id === '') return
+  const authorization = authorizations.get(id)
+  if (authorization === undefined) abortTurnWatchers(id)
+  else authorization.release()
 }
 
 export function clearDelegationAuthorizations(): void {
-  allowedTargets.clear()
+  for (const authorization of authorizations.values()) authorization.release()
+  for (const id of turnWatchers.keys()) abortTurnWatchers(id)
 }
 
 export function hasDelegationAuthorization(sessionId: string): boolean {
-  return allowedTargets.has(sessionId.trim())
+  return authorizations.has(sessionId.trim())
 }
 
 export function isDelegationTargetAllowed(sessionId: string, adapterId: string): boolean {
-  const targets = allowedTargets.get(sessionId.trim())
+  const targets = authorizations.get(sessionId.trim())?.targets
   return targets === undefined || targets.has(adapterId.trim())
 }
 
 /** 读取 carrier 明确授权的模型；旧 v1 或未授权模型时返回 undefined。 */
 export function getDelegationModel(sessionId: string, adapterId: string): string | undefined {
-  return allowedTargets.get(sessionId.trim())?.get(adapterId.trim())
+  return authorizations.get(sessionId.trim())?.targets.get(adapterId.trim())
+}
+
+export function getDelegationAttachmentContext(sessionId: string, adapterId: string): DelegationAttachmentContext | undefined {
+  const authorization = authorizations.get(sessionId.trim())
+  return authorization?.targets.has(adapterId.trim()) && authorization.attachments.length > 0 ? authorization : undefined
 }
 
 /**
@@ -56,7 +126,7 @@ export function getDelegationModel(sessionId: string, adapterId: string): string
  * Command Code。多个目标时不猜测，仍要求模型显式传入目标。
  */
 export function getSingleDelegationTarget(sessionId: string): DelegationAuthorizationTarget | undefined {
-  const targets = allowedTargets.get(sessionId.trim())
+  const targets = authorizations.get(sessionId.trim())?.targets
   if (targets === undefined || targets.size !== 1) return undefined
   const entry = targets.entries().next().value as [string, string | undefined] | undefined
   if (entry === undefined) return undefined

@@ -23,6 +23,7 @@
  */
 import { providerIconUrl } from './provider-icons.js'
 import type { DelegateAdapterOption } from './delegate-plan.js'
+import { parseDelegationInstruction } from '../shared/delegation-instruction.js'
 
 /** 被打在真实委派菜单行上的隐藏标记。 */
 export const DELEGATE_MENU_ROW_ATTRIBUTE = 'data-codingns-delegate-row'
@@ -49,7 +50,8 @@ const MENU_OPTION_ID_PREFIX = 'dsh-slash-option-'
 const ITEM_NAME_SELECTOR = '[class*="itemName"]'
 const SECTION_TITLE_SELECTOR = '[class*="sectionTitle"]'
 const LABEL_TEXT_SELECTOR = '[class*="labelText"]'
-const DELEGATION_INSTRUCTION_MARKER = '[CodingNS 委派指令]'
+const TIMELINE_USER_ROW_SELECTOR = '[class*="userRow"], [data-chat-flow-kind="user"], [data-submission-echo]'
+const TIMELINE_EXCLUDED_SELECTOR = 'pre, code, [data-message-attachments], [class*="assistantRow"], [data-chat-flow-kind="assistant"]'
 
 // 隐藏规则排除克隆行：即使克隆意外带上了标记，也不会连克隆一起隐藏。
 const DELEGATE_UI_STYLE_TEXT = `[${DELEGATE_MENU_ROW_ATTRIBUTE}]:not([${DELEGATE_MENU_PROXY_ATTRIBUTE}]){display:none!important}`
@@ -58,20 +60,17 @@ const DELEGATE_UI_STYLE_TEXT = `[${DELEGATE_MENU_ROW_ATTRIBUTE}]:not([${DELEGATE
   + `[${DELEGATE_CHIP_LOGO_ATTRIBUTE}]{width:14px;height:14px;flex:none;align-self:center;object-fit:contain;border-radius:3px;margin-right:2px}`
   // ReferenceInsert 的 session 图标是通用 SVG；已有品牌 Logo 时隐藏它，避免出现双图标。
   + `[data-composer-chip="codingns-delegate"]:has([${DELEGATE_CHIP_LOGO_ATTRIBUTE}]) svg{display:none!important}`
-  + `[${DELEGATE_TIMELINE_CHIP_ATTRIBUTE}]{display:inline-flex;align-items:center;vertical-align:baseline;gap:3px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);white-space:nowrap;font-size:.95em;line-height:1.45}`
-  + `[${DELEGATE_TIMELINE_CHIP_ATTRIBUTE}] img{width:14px;height:14px;flex:none;object-fit:contain;border-radius:3px}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]{box-sizing:border-box;display:flex;flex-direction:column;align-self:stretch;width:100%;max-width:100%;min-width:0;gap:8px;margin:2px 0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2));border-radius:10px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06));line-height:1.5;overflow-wrap:anywhere}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-title]{display:flex;align-items:center;min-width:0;gap:6px;font-weight:600;overflow-wrap:anywhere}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-targets]{display:flex;flex-wrap:wrap;min-width:0;width:100%;max-width:100%;gap:5px}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target]{box-sizing:border-box;display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;max-width:100%;gap:3px;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);font-size:.9em;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target] img{flex:0 0 auto;width:14px;height:14px;object-fit:contain;border-radius:3px}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target] span{min-width:0;overflow-wrap:anywhere;word-break:break-word}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-task]{box-sizing:border-box;width:100%;max-width:100%;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`
-  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-status]{min-width:0;color:var(--dsw-alias-label-secondary,GrayText);font-size:.88em;overflow-wrap:anywhere;word-break:break-word}`
-  + `@media (max-width:768px){[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]{gap:6px;margin:2px 0;padding:8px 10px;border-radius:8px;font-size:.95em}[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-targets]{gap:4px}[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target]{padding:2px 6px;font-size:.88em}}`
+  + `[${DELEGATE_TIMELINE_CHIP_ATTRIBUTE}]{display:inline-flex;align-items:baseline;gap:3px;color:var(--dsw-alias-state-business-primary,#4176e6);white-space:nowrap}`
+  + `[${DELEGATE_TIMELINE_CHIP_ATTRIBUTE}] img{width:14px;height:14px;flex:none;align-self:center;object-fit:contain;border-radius:3px}`
+  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]{display:inline;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`
+  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-targets]{display:inline}`
+  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target]{display:inline-flex;align-items:baseline;gap:3px;margin-right:2px;color:var(--dsw-alias-state-business-primary,#4176e6);white-space:nowrap;user-select:none}`
+  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-target] img{width:14px;height:14px;flex:none;align-self:center;object-fit:contain;border-radius:3px}`
+  + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-task]{display:inline;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`
 
 /** 克隆行 → 真实行；真实行被 React 重建时据此判定需要重建克隆。 */
 const proxySources = new WeakMap<Element, Element>()
+const timelineCardSources = new WeakMap<Element, Node>()
 
 let popupOptions: readonly DelegateAdapterOption[] = []
 let requestRefresh: (() => void) | undefined
@@ -403,26 +402,22 @@ function decorateReferenceChips(dom: Document, iconUrl: (adapterId: string) => s
  * 不触碰 assistant、代码块和普通页面文本，避免把模型内容中的 carrier 改写。
  */
 function decorateTimelineMessages(dom: Document, iconUrl: (adapterId: string) => string | undefined, options: DelegateUiDomOptions): void {
-  const rows = [...dom.querySelectorAll('[class*="userRow"]')]
-  // 发送尚未落成 durable user/message 时，DSH 的队列预览只有
-  // data-submission-echo + preview 类名；也要同步清理，避免用户在短暂回显阶段看到 carrier。
-  for (const row of dom.querySelectorAll('[data-submission-echo]')) {
-    if (!rows.includes(row)) rows.push(row)
-  }
-  for (const row of rows) {
-    const bubble = row.querySelector('[class*="bubble"]') ?? row.querySelector('[class*="preview"]')
-    if (bubble === null) continue
-    decorateTimelineNode(bubble, dom, iconUrl, options)
+  for (const row of dom.querySelectorAll(TIMELINE_USER_ROW_SELECTOR)) {
+    for (const bubble of row.querySelectorAll('[data-message-bubble], [class*="bubble"], [class*="preview"]')) {
+      if (bubble.closest(TIMELINE_USER_ROW_SELECTOR) !== row || bubble.closest(TIMELINE_EXCLUDED_SELECTOR) !== null) continue
+      decorateTimelineNode(bubble, dom, iconUrl, options)
+    }
   }
 }
 
 function decorateTimelineNode(node: Node, dom: Document, iconUrl: (adapterId: string) => string | undefined, options: DelegateUiDomOptions): void {
   if (node.nodeType === 3) {
     const value = node.nodeValue ?? ''
-    if (value.includes('<!--codingns:delegate:') || value.includes(DELEGATION_INSTRUCTION_MARKER)) replaceTimelineTextNode(node, value, dom, iconUrl, options)
+    if (value.includes('<!--codingns:delegate:') || value.trimStart().startsWith('[CodingNS ')) replaceTimelineTextNode(node, value, dom, iconUrl, options)
     return
   }
   if (node.nodeType !== 1
+    || (node as Element).matches(TIMELINE_EXCLUDED_SELECTOR)
     || (node as Element).hasAttribute(DELEGATE_TIMELINE_CHIP_ATTRIBUTE)
     || (node as Element).hasAttribute(DELEGATE_TIMELINE_CARD_ATTRIBUTE)) return
   for (const child of [...node.childNodes]) decorateTimelineNode(child, dom, iconUrl, options)
@@ -451,28 +446,25 @@ export interface DelegationTimelineCard {
   readonly targets: readonly DelegationTimelineTarget[]
 }
 
-const DELEGATION_INSTRUCTION_PATTERN = /\[CodingNS 委派指令\]\s*\n任务：([\s\S]*?)\n允许使用的外部 Agent：\s*\n([\s\S]*?)(?=\n请先根据任务语义制定简短的角色和步骤计划：|\n然后调用已有 agent_subagent 工具执行委派。|$)/u
 const DEFAULT_ADAPTER_MODEL_LABEL = String.fromCodePoint(0x9002, 0x914d, 0x5668, 0x9ed8, 0x8ba4)
-const DELEGATION_TARGET_PATTERN = /^-\s*([^\s（(]+)\s*[（(]([^，,）)]+)(?:[，,]\s*模型：([^，,）)]*))?(?:[，,][^）)]*)?[）)]\s*$/gmu
+const DELEGATION_TARGET_PATTERN = /^-\s*([^\s（(]+)\s*[（(]([^，,）)]+)(?:[，,]\s*(?:model:|模型：)([^，,）)]*))?(?:[，,][^）)]*)?[）)]\s*$/u
 
 /** 解析 Host 改写后的委派指令，提取用户真正关心的任务和目标 Agent。 */
 export function parseDelegationTimelineCard(value: string): DelegationTimelineCard | undefined {
-  const match = DELEGATION_INSTRUCTION_PATTERN.exec(value)
-  if (match === null) return undefined
-  // 旧版 slash 命令可能把命令本身序列化为 `/`，Host instruction 中会留下
-  // `/ 任务`；它不是用户任务的一部分，必须在卡片里隐藏。
-  const task = (match[1] ?? '').trim().replace(/^\/\s*/u, '').trim()
-  if (task === '') return undefined
+  const instruction = parseDelegationInstruction(value)
+  if (instruction === undefined) return undefined
   const targets: DelegationTimelineTarget[] = []
-  for (const target of (match[2] ?? '').matchAll(DELEGATION_TARGET_PATTERN)) {
+  for (const line of instruction.targetLines) {
+    const target = DELEGATION_TARGET_PATTERN.exec(line)
+    if (target === null) continue
     const adapterId = target[1]?.trim() ?? ''
     const label = target[2]?.trim() ?? ''
     const modelId = target[3]?.trim() ?? ''
     if (adapterId === '' || label === '' || targets.some((item) => item.adapterId === adapterId)) continue
-    targets.push({ adapterId, label, ...(modelId !== '' && modelId !== DEFAULT_ADAPTER_MODEL_LABEL ? { modelId } : {}) })
+    targets.push({ adapterId, label, ...(modelId !== '' && modelId !== 'adapter default' && modelId !== DEFAULT_ADAPTER_MODEL_LABEL ? { modelId } : {}) })
   }
   if (targets.length === 0) return undefined
-  return { raw: value, task, targets }
+  return { raw: value, task: instruction.task, targets }
 }
 
 /** 解析时间线文本中的有效 carrier；无效编码原样保留，避免误删用户内容。 */
@@ -501,7 +493,9 @@ export function parseDelegationTimelineCarriers(value: string): readonly Delegat
 function replaceTimelineTextNode(node: Node, value: string, dom: Document, iconUrl: (adapterId: string) => string | undefined, options: DelegateUiDomOptions): void {
   const card = parseDelegationTimelineCard(value)
   if (card !== undefined && node.parentNode !== null) {
-    node.parentNode.replaceChild(buildTimelineCard(dom, card, iconUrl, options.cardTitle, options.cardStatus, options.cardTarget), node)
+    const replacement = buildTimelineCard(dom, card, iconUrl, options.cardTitle, options.cardStatus, options.cardTarget)
+    timelineCardSources.set(replacement, node)
+    node.parentNode.replaceChild(replacement, node)
     return
   }
   const matches = parseDelegationTimelineCarriers(value)
@@ -524,22 +518,21 @@ function buildTimelineCard(
   card: DelegationTimelineCard,
   iconUrl: (adapterId: string) => string | undefined,
   cardTitle: () => string = () => 'Delegation task',
-  cardStatus: () => string = () => 'Delegating',
+  _cardStatus: () => string = () => 'Delegating',
   cardTarget: (value: { readonly label: string; readonly adapterId: string; readonly modelId?: string }) => string = ({ label, adapterId, modelId }) => `${label} (${adapterId}${modelId === undefined ? '' : ` · ${modelId}`})`,
 ): HTMLElement {
-  const root = dom.createElement('div')
+  const root = dom.createElement('span')
   root.setAttribute(DELEGATE_TIMELINE_CARD_ATTRIBUTE, '')
   root.setAttribute(DELEGATE_TIMELINE_CARD_RAW_ATTRIBUTE, card.raw)
 
-  const title = dom.createElement('div')
-  title.setAttribute('data-codingns-delegation-card-title', '')
-  title.textContent = cardTitle()
-
-  const targets = dom.createElement('div')
+  const targets = dom.createElement('span')
   targets.setAttribute('data-codingns-delegation-card-targets', '')
-  for (const target of card.targets) {
+  const tooltipPrefix = cardTitle()
+  for (const [index, target] of card.targets.entries()) {
+    if (index > 0) targets.append(dom.createTextNode(' '))
     const badge = dom.createElement('span')
     badge.setAttribute('data-codingns-delegation-card-target', target.adapterId)
+    badge.setAttribute('title', `${tooltipPrefix}: ${cardTarget(target)}`)
     const logoUrl = iconUrl(target.adapterId)
     if (logoUrl !== undefined && logoUrl !== '') {
       const logo = dom.createElement('img')
@@ -549,18 +542,15 @@ function buildTimelineCard(
       badge.append(logo)
     }
     const label = dom.createElement('span')
-    label.textContent = cardTarget(target)
+    label.textContent = target.modelId === undefined ? target.label : `${target.label} · ${target.modelId}`
     badge.append(label)
     targets.append(badge)
   }
 
-  const task = dom.createElement('div')
+  const task = dom.createElement('span')
   task.setAttribute('data-codingns-delegation-card-task', '')
   task.textContent = card.task
-  const status = dom.createElement('div')
-  status.setAttribute('data-codingns-delegation-card-status', '')
-  status.textContent = cardStatus()
-  root.append(title, targets, task, status)
+  root.append(targets, dom.createTextNode(' '), task)
   return root
 }
 
@@ -633,9 +623,14 @@ function removeDelegateNodes(dom: Document): void {
     if (raw !== null && parent !== null) parent.replaceChild(dom.createTextNode(raw), chip)
   }
   for (const card of dom.querySelectorAll(`[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]`)) {
-    const raw = card.getAttribute(DELEGATE_TIMELINE_CARD_RAW_ATTRIBUTE)
-    const parent = card.parentNode
-    if (raw !== null && parent !== null) parent.replaceChild(dom.createTextNode(raw), card)
+    const source = timelineCardSources.get(card)
+    if (source !== undefined) {
+      card.parentNode?.replaceChild(source, card)
+      timelineCardSources.delete(card)
+    } else {
+      const raw = card.getAttribute(DELEGATE_TIMELINE_CARD_RAW_ATTRIBUTE)
+      if (raw !== null) card.parentNode?.replaceChild(dom.createTextNode(raw), card)
+    }
   }
   for (const row of dom.querySelectorAll(`[${DELEGATE_MENU_ROW_ATTRIBUTE}]`)) row.removeAttribute(DELEGATE_MENU_ROW_ATTRIBUTE)
   // 隐藏规则是插件全局样式，停用时必须一并收回，避免残留选择器影响后续渲染。

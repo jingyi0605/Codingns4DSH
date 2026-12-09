@@ -1,4 +1,5 @@
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
+import { extractDelegationTitle } from '../../shared/delegation-instruction.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import type { DshHostSettingsScope } from '../../dsh-capabilities/host/config-forms-adapter.js'
 import type {
@@ -203,6 +204,7 @@ export class CodingNsCliSessionStore {
     const adapterId = normalizeAdapterId(patch.adapterId ?? previous?.adapterId ?? 'dsh')
     const sameAdapter = previous?.adapterId === adapterId
     const base = sameAdapter ? previous : undefined
+    const title = normalizeSessionTitle(patch.title?.trim()) ?? base?.title
     const antigravityOrchestrator = patch.antigravityOrchestrator ?? base?.antigravityOrchestrator
     const providerSessionId = patch.providerSessionId?.trim()
     // providerSessionId 是 Provider 绑定的身份。即使适配器没变，身份一旦改变，
@@ -230,7 +232,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(patch.teamId) ? { teamId: stringValue(patch.teamId)! } : base?.teamId ? { teamId: base.teamId } : {}),
       ...(stringValue(patch.teamMemberId) ? { teamMemberId: stringValue(patch.teamMemberId)! } : base?.teamMemberId ? { teamMemberId: base.teamMemberId } : {}),
       ...(patch.credentialRefs !== undefined ? { credentialRefs: normalizeCredentialRefs(patch.credentialRefs) } : base?.credentialRefs === undefined ? {} : { credentialRefs: base.credentialRefs }),
-      ...(patch.title?.trim() ? { title: patch.title.trim() } : base?.title ? { title: base.title } : {}),
+      ...(title === undefined ? {} : { title }),
       ...(patch.cwd?.trim() ? { cwd: patch.cwd.trim() } : base?.cwd ? { cwd: base.cwd } : {}),
       ...(patch.lastError?.trim() ? { lastError: patch.lastError.trim() } : {}),
       // archived 是侧栏 tombstone。延迟到达的 turn/end 或驱动 finish 不能把它
@@ -306,6 +308,7 @@ export class CodingNsCliSessionStore {
     const origin = isSessionOrigin(value.origin) ? value.origin : undefined
     const antigravityOrchestrator = value.adapterId === 'antigravity'
       ? readAntigravityOrchestratorSelection(value.antigravityOrchestrator) : undefined
+    const title = normalizeSessionTitle(value.title)
     this.records.set(value.dshSessionId, {
       dshSessionId: value.dshSessionId,
       adapterId: normalizeAdapterId(value.adapterId),
@@ -325,7 +328,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(value.teamId) ? { teamId: stringValue(value.teamId)! } : {}),
       ...(stringValue(value.teamMemberId) ? { teamMemberId: stringValue(value.teamMemberId)! } : {}),
       ...(Array.isArray(value.credentialRefs) ? { credentialRefs: normalizeCredentialRefs(value.credentialRefs) } : {}),
-      ...(stringValue(value.title) ? { title: stringValue(value.title)! } : {}),
+      ...(title === undefined ? {} : { title }),
       ...(stringValue(value.cwd) ? { cwd: stringValue(value.cwd)! } : {}),
       ...(stringValue(value.lastError) ? { lastError: stringValue(value.lastError)! } : {}),
       // active 只描述当前 Host 进程中的执行。进程重启后没有仍在运行的 Turn，
@@ -398,6 +401,11 @@ function isProviderState(value: unknown): value is CodingNsCliProviderSessionSta
     || value === 'unreachable'
     || value === 'unknown'
     || value === 'ephemeral'
+}
+
+function normalizeSessionTitle(value: unknown): string | undefined {
+  const title = stringValue(value)
+  return title === undefined ? undefined : (extractDelegationTitle(title) ?? title) || undefined
 }
 
 function stringValue(value: unknown): string | undefined {

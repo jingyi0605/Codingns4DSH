@@ -16,7 +16,11 @@ import { resolveCodingNsTranslator } from '../src/client/locale.js'
 import { createCodingNsSettingsBridge } from '../src/client/settings-bridge.js'
 import { createCodingNsRpcHandler, createCodingNsSettingsRpcHandler } from '../src/host/rpc.js'
 import { CodingNsRpcTable } from '../src/host/rpc-table.js'
+import { CodingNsCliAdapterRegistry } from '../src/host/cli-adapters/registry.js'
+import { CodingNsCliSessionStore } from '../src/host/cli-adapters/session-store.js'
+import { parseDelegationTimelineCard } from '../src/client/delegate-ui-dom.js'
 import type { CodingNsSettingsOperation } from '../src/dsh-capabilities/settings-store.js'
+import type { CodingNsCliSessionRecord } from '../src/shared/contracts/cli-adapter.js'
 
 type Reply = string | Error | ((options: any) => AsyncIterable<any>)
 
@@ -69,6 +73,92 @@ async function output(stream: AsyncIterable<any>): Promise<string> {
   let text = ''
   for await (const chunk of stream) if (chunk.type === 'text-delta') text += chunk.text
   return text
+}
+
+const englishTarget = ['Allowed external Agents:', '- codex (Codex, model: adapter default, capabilities: stream)']
+const chineseNotice = '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。'
+
+test('flattened delegation fallback titles show the task even when the targets were truncated', () => {
+  const store = new CodingNsCliSessionStore()
+  for (const [index, prefix] of ['[CodingNS delegation instructions] Task:', '[CodingNS 委派指令] 任务：'].entries()) {
+    const title = `${prefix} 问codex这是什么图片...`
+    const id = `truncated-${index}`
+    store.upsert(id, { adapterId: 'codex', title })
+    assert.equal(store.get(id)?.title, '问codex这是什么图片...')
+    assert.equal(parseDelegationTimelineCard(title), undefined)
+  }
+})
+
+test('truncated delegation titles suppress partial protocol lines and bare markers', () => {
+  const store = new CodingNsCliSessionStore()
+  const english = '[CodingNS delegation instructions]'
+  const chinese = '[CodingNS 委派指令]'
+  const cases = [
+    [`${english} Task: Inspect image Allowed ext…`, 'Inspect image'],
+    [`${english} Task: Inspect image Attachments fro…`, 'Inspect image'],
+    [`${chinese} 任务：检查图片\n允许使用的外…`, '检查图片'],
+    [`${english} Task: Inspect image Allowed external Ag...`, 'Inspect image'],
+    [`${chinese} 任务：检查图片 允许使用的外部 Ag…`, '检查图片'],
+    [`${english}\nTask: Inspect image\nAttachments from this...`, 'Inspect image'],
+    [`${chinese} 任务：检查图片 这条消息的附件...`, '检查图片'],
+    [english, ''],
+    [chinese, ''],
+    [`${english} Task: Review Allowed external file access`, 'Review Allowed external file access'],
+    [`${english} Task: Review Attachments from disk`, 'Review Attachments from disk'],
+  ] as const
+  for (const [index, [input, expected]] of cases.entries()) {
+    assert.equal(fallbackOptimizedSessionTitle(input), expected, input)
+    assert.equal(store.upsert(`protocol-${index}`, { adapterId: 'codex', title: input }).title, expected || undefined, input)
+    assert.equal(parseDelegationTimelineCard(input), undefined, input)
+  }
+})
+
+for (const { locale, task, lines } of [
+  { locale: 'English', task: 'Describe this image', lines: [
+    '[CodingNS delegation instructions]', 'Task: Describe this image',
+    'Attachments from this message are automatically forwarded with the first task message to each authorized child session.',
+    ...englishTarget,
+  ] },
+  { locale: 'Chinese', task: '检查这张截图', lines: [
+    '[CodingNS 委派指令]', '任务：检查这张截图', chineseNotice,
+    '允许使用的外部 Agent：', '- codex（Codex，模型：适配器默认，能力：stream）',
+  ] },
+  { locale: 'mixed-language', task: '问codex这是什么图片', lines: [
+    '[CodingNS delegation instructions]', 'Task: 问codex这是什么图片', chineseNotice, ...englishTarget,
+  ] },
+]) {
+  test(`fallback and cliSessions titles use the task from persisted ${locale} instructions`, async () => {
+    const instruction = lines.join('\n')
+    assert.equal(fallbackOptimizedSessionTitle(instruction), task)
+
+    const timestamp = '2026-12-01T00:00:00Z'
+    let persisted: readonly CodingNsCliSessionRecord[] = []
+    const sessionStore = new CodingNsCliSessionStore({ persistence: { async write(records) { persisted = records } } })
+    sessionStore.sync([{
+      dshSessionId: 'old-session', adapterId: 'codex', status: 'idle', createdAt: timestamp, updatedAt: timestamp, title: instruction,
+    }])
+    const registry = new CodingNsCliAdapterRegistry([{
+      descriptor: { id: 'codex', name: 'Codex' },
+      async detect() { return { installed: true, version: '1.0.0', command: 'codex' } },
+      async listModels() { return { groups: [], currentModel: null, currentEffort: null } },
+      async *executeTurn(input) {
+        assert.equal(input.prompt, instruction)
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }], undefined, { sessionStore })
+    try {
+      assert.equal((await registry.listSessions()).find(record => record.dshSessionId === 'old-session')?.title, task)
+      const events = await Array.fromAsync(registry.execute({
+        adapterId: 'codex', sessionId: 'new-session', prompt: instruction,
+        messages: [{ role: 'user', content: [{ type: 'text', text: instruction }] }],
+      }))
+      assert.equal(events.at(-1)?.type, 'finish')
+      await sessionStore.flush()
+      assert.deepEqual(persisted.map(record => [record.dshSessionId, record.title]).sort(), [['new-session', task], ['old-session', task]])
+    } finally {
+      await registry.dispose()
+    }
+  })
 }
 
 test('首轮自动标题保留宿主的输出预算，转到原生模型后仍能生成标题', async () => {

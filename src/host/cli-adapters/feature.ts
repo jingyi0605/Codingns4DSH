@@ -57,10 +57,11 @@ import { dispatchBridgeSearch } from '../cli-bridge/search-dispatch.js'
 import { dispatchBridgeFetch } from '../cli-bridge/fetch-dispatch.js'
 import { startSubagentBridgeServer, type SubagentBridgeServer } from '../cli-bridge/bridge-server.js'
 import { getSubagentBridge, setSubagentBridge } from '../cli-bridge/bridge-holder.js'
-import { delegateCapability, dispatchDelegateSubagent, type DelegateAgentRegistry } from './delegate-dispatch.js'
+import { subagentBridgeActive } from '../cli-bridge/injections.js'
+import { delegateCapability, dispatchDelegateSubagent, isDelegationBridgeUnavailable, type DelegateAgentRegistry } from './delegate-dispatch.js'
 import { guardNativeSubagentParentTurn, markNativeSubagentParentTurnStarted, setMaxNativeSubagentsPerParent } from './native-subagent-dispatch.js'
 import { containsDelegationCarrier, delegationAdapterIds, rewriteDelegationMessages } from './delegation-mention-rewrite.js'
-import { clearDelegationAuthorization, clearDelegationAuthorizations, setDelegationAuthorization } from './delegation-authorization.js'
+import { clearDelegationAuthorization, clearDelegationAuthorizations, hasDelegationAuthorization, setDelegationAuthorization, watchDelegationTurn } from './delegation-authorization.js'
 import { debugInfo } from '../../shared/debug.js'
 import { hasLegacySessionAdapterHint } from './legacy-session-adapter.js'
 import {
@@ -80,7 +81,7 @@ import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/session-model-selection-adapter.js'
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
 import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/host/external-compaction-pressure-adapter.js'
-import { hostBrowserText, resolveHostPushLocale } from '../browser-text.js'
+import { hostBrowserText, resolveHostPushLocale, type HostLocale } from '../browser-text.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
 import { createSessionPromptTranslation } from '../features/session-prompt-translation.js'
@@ -92,6 +93,7 @@ import { antigravityPerformanceProjection } from './antigravity-performance-proj
 import { countSessionTurnSteps } from './session-performance-projection.js'
 import type { SessionPerformanceAdapter } from '../../dsh-capabilities/host/session-performance-adapter.js'
 import { fromCliProviderId, toCliProviderId } from '../../shared/cli-provider-route.js'
+import { extractDelegationTitle, parseDelegationInstruction } from '../../shared/delegation-instruction.js'
 import { DshAgentTeamAdapter, type TeamAgent } from '../../dsh-capabilities/host/agent-team-adapter.js'
 import { CodingNsTeamDispatcher } from '../cli-bridge/team-dispatch.js'
 import { createAgentTeamTool } from '../cli-bridge/team-tool.js'
@@ -406,6 +408,7 @@ export function createCliAdaptersFeature(options: {
             const sessionId = nativeSessionId(session)
             const eventType = nativeEventType(event)
             if (sessionId === undefined || eventType === undefined) return
+            if (eventType === 'turn/start' || eventType === 'turn/end') clearDelegationAuthorization(sessionId)
             // 旧会话可能不在启动时的 SessionStore.list() 中，直到用户点击
             // 侧栏才加载。加载事件本身携带完整快照，此时补做一次迁移；
             // fork 子会话的绑定来自父会话，必须把祖先链一起交给迁移。
@@ -451,7 +454,27 @@ export function createCliAdaptersFeature(options: {
           .getProfile(context.services.dshContext).capabilities.get('session.prompt-assembly')?.value as SessionPromptAdapter | undefined
         if (adapter !== undefined) context.resources.add(adapter.install((assembly, scope) => promptTranslation.translateAssembly(assembly, scope)))
       }
-      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, nativeSessions, teamInputs)
+      const delegationLocale = () => resolveHostPushLocale(context.services.settingsProvider)
+      const delegationTurnEnded = new DOMException('The delegation turn has ended.', 'AbortError')
+      const readRouteSession = (sessionId: string): CodingNsCliSessionConfig => {
+        if (sessionId === '') return { adapterId: 'dsh' }
+        const configured = registry.getSession(sessionId)
+        if (configured.adapterId !== 'dsh' || configured.providerId !== undefined) return configured
+        // A newly opened fork may still need to inherit its parent's persisted binding.
+        if (nativeSessions !== undefined) {
+          const session = nativeSessions.get(sessionId)
+          if (session !== undefined) sessionStore.migrateLegacySessions(collectMigrationChain(nativeSessions, session))
+        }
+        return registry.getSession(sessionId)
+      }
+      const resolveDelegateParent = (sessionId: string): string => {
+        const session = readRouteSession(sessionId)
+        const liveSelection = readLiveAgentModelSelection(context.services.dshContext, sessionId)
+        const providerId = liveSelection?.providerId
+          ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
+        return resolveParentAdapter(registry, session, providerId, () => readSessionModelSource(nativeSessions, sessionId), undefined, liveSelection !== undefined)
+      }
+      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs)
       const interactionTranslation = createInteractionTranslation(translation, sessionId => registry.getSession(sessionId))
       context.resources.add(() => interactionTranslation.dispose())
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
@@ -604,9 +627,12 @@ export function createCliAdaptersFeature(options: {
           }
           // `/委派` 的 Host 边界：先给 Client 一个可读的能力诊断，再落地异步派发。
           case 'delegate/capability': {
+            const sessionId = readAgentSessionId(payload)
             return delegateCapability({
-              agents: readOptionalContextService(context.services.dshContext, 'agents') as DelegateAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
+              sessionId,
+              resolveParentAdapter: resolveDelegateParent,
+              locale: delegationLocale(),
             })
           }
           case 'delegate': {
@@ -614,6 +640,8 @@ export function createCliAdaptersFeature(options: {
             return dispatchDelegateSubagent(request, {
               agents: readOptionalContextService(context.services.dshContext, 'agents') as DelegateAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
+              resolveParentAdapter: resolveDelegateParent,
+              locale: delegationLocale(),
             })
           }
           default: throw new Error(`未知 CLI RPC: cli/${action}`)
@@ -798,46 +826,26 @@ export function createCliAdaptersFeature(options: {
 
       const events = context.services.events
       if (events !== undefined) {
-        const stream = async function* (value: Record<string, unknown> | null, sessionId: string, messages: CodingNsCliMessage[], next: () => AsyncIterable<unknown>) {
-          // fork 子会话继承父会话历史，但可能还没被任何 RPC 触碰过；用户直接在
-          // 子会话里发消息时，这里必须补一次迁移，否则子会话会被当成默认 DSH
-          // 会话，用户看到的仍是 DSH 主模型而不是原来的外部 Agent。子会话的
-          // 绑定来自父会话，所以父会话必须一起进入同一批迁移。
-          if (sessionId !== '' && nativeSessions !== undefined) {
-            const nativeSession = nativeSessions.get(sessionId)
-            if (nativeSession !== undefined) {
-              sessionStore.migrateLegacySessions(collectMigrationChain(nativeSessions, nativeSession))
+        const stream = async function* (value: Record<string, unknown> | null, sessionId: string, messages: CodingNsCliMessage[], next: () => AsyncIterable<unknown>, route: {
+          readonly storedConfig: CodingNsCliSessionConfig
+          readonly adapterId: string
+          readonly dshSelection: ReturnType<typeof readDshSelection>
+          readonly liveSelection: ReturnType<typeof readLiveAgentModelSelection>
+        }, checkDelegation?: () => void) {
+          const { storedConfig, adapterId, dshSelection, liveSelection } = route
+          const changedExternalAdapter = adapterId !== 'dsh' && storedConfig.adapterId !== adapterId
+          const externalSelection = liveSelection ?? (changedExternalAdapter ? dshSelection : undefined)
+          let config: CodingNsCliSessionConfig = storedConfig.adapterId === adapterId ? storedConfig : { adapterId }
+          // 只采用所选适配器的模型和思考强度，保留 Team 成员自己的配置。
+          if (adapterId !== 'dsh' && externalSelection !== undefined && !storedConfig.teamId
+            && (fromCliProviderId(externalSelection.providerId) ?? externalSelection.providerId) === adapterId) {
+            config = { ...config,
+              ...(externalSelection.modelId === undefined ? {} : { modelId: externalSelection.modelId }),
+              ...(externalSelection.effortId === undefined ? {} : { effortId: externalSelection.effortId }),
             }
           }
-          const storedConfig = sessionId ? registry.getSession(sessionId) : { adapterId: 'dsh' }
-          // DSH 原生请求仍会携带当前模型提供方。旧会话在重载后可能暂时
-          // 被恢复成 dsh，但 provider 已明确指向外部 Agent；继续旁路会让
-          // 第二轮直接落入 DSH 空流，并丢失外部驱动的 usage/context 修正。
-          const dshSelection = readDshSelection(value)
-          const selectedExternalAdapter = storedConfig.adapterId === 'dsh' && storedConfig.teamId ? undefined : selectExternalAdapter(
-            fromCliProviderId(dshSelection.providerId),
-            inferMessageAdapter(messages),
-            registry,
-          )
-          // DSH 的 modelSelection 只描述 DSH 自己那条模型路由（例如 glor/deepseek）。
-          // 只有它明确指向即将接管的外部适配器时，model/effort 才属于该适配器；
-          // 当适配器是从会话历史推断出来的（fork 子会话继承父会话的外部消息，而
-          // provider 仍是 DSH 主模型）时，沿用该 model 会把别的 Provider 的模型名
-          // 写进外部 Agent——Codex 会用它 thread/start 并直接 404，整个会话从此
-          // 无法继续。此时必须留空，由适配器自己的偏好决定模型。
-          const selectionOwnedByAdapter = selectedExternalAdapter !== undefined
-            && (fromCliProviderId(dshSelection.providerId) ?? dshSelection.providerId) === selectedExternalAdapter
-          let config: CodingNsCliSessionConfig = storedConfig.adapterId === 'dsh' && selectedExternalAdapter !== undefined
-            ? {
-                adapterId: selectedExternalAdapter,
-                ...(selectionOwnedByAdapter && dshSelection.modelId !== undefined ? { modelId: dshSelection.modelId } : {}),
-                ...(selectionOwnedByAdapter && dshSelection.effortId !== undefined ? { effortId: dshSelection.effortId } : {}),
-              }
-            : storedConfig
-          // DSH 首轮请求可能只通过 provider 临时选择外部 Agent，第二轮请求通常不再携带
-          // provider。必须在路由决定后立即持久化绑定，否则下一轮会在进入 Registry 前退回 dsh。
-          // 采用规范化结果，让本轮也使用适配器自己的模型偏好，而不是 DSH 主模型。
-          if (sessionId !== '' && storedConfig.adapterId === 'dsh' && selectedExternalAdapter !== undefined) {
+          // 持久化新绑定，让省略 provider 的后续请求能恢复路由。
+          if (sessionId !== '' && changedExternalAdapter) {
             config = registry.setSession(sessionId, config)
           }
           // Team 模式被手动关闭时没有 Team 令牌，外部成员这一回合按普通会话继续；
@@ -864,6 +872,7 @@ export function createCliAdaptersFeature(options: {
             turnInput.credentialCarriers,
             config.adapterId === 'dsh',
           )
+          checkDelegation?.()
           if (config.adapterId === 'dsh') {
             if (credentialResolution !== undefined && context.services.credentialBroker?.nativeToolAvailable() !== true) {
               throw new CodingNsRpcError('CREDENTIAL_INJECTION_UNSUPPORTED', 'Native DSH credential tool is unavailable')
@@ -905,12 +914,15 @@ export function createCliAdaptersFeature(options: {
           let translatedPrompt = turnInput.translationPrompt
           if (turnInput.translatePrompt && turnInput.translationPrompt.trim() !== '' && translationLanguage !== undefined) {
             try {
-              translatedPrompt = (await translationRecovery.translateInput(sessionId, config.adapterId, turnInput.translationPrompt, requestSignal)).translated
+              const delegation = parseDelegationInstruction(turnInput.translationPrompt)
+              const result = await translationRecovery.translateInput(sessionId, config.adapterId, delegation?.task ?? turnInput.translationPrompt, requestSignal)
+              translatedPrompt = delegation?.withTask(result.translated) ?? result.translated
             } catch (error) {
               if (!(error instanceof SessionTranslationCancelled) && !requestSignal?.aborted) throw error
               yield { type: 'finish', reason: { kind: 'stop' } }
               return
             }
+            checkDelegation?.()
           }
           const userPrompt = turnInput.translatePrompt
             ? [translatedPrompt, translationLanguage === undefined ? turnInput.untranslatedPrompt : attachmentNotices(turnInput.attachments, translationLanguage)].filter((part) => part.trim() !== '').join('\n\n')
@@ -939,6 +951,7 @@ export function createCliAdaptersFeature(options: {
           if (config.adapterId === 'antigravity' && config.modelId?.includes('/') === true) {
             modelContextWindow = await readMagpieContextWindow('antigravity', config.modelId, requestSignal)
           }
+          checkDelegation?.()
           // 只有 Provider 驱动明确声明可以维护连续事件流，才把工具边界映射为 DSH step。
           // Command Code、Codex 自己维护 assistant 消息边界；OpenCode 由 Registry
           // 挂起并续读同一条 SSE。其他驱动仍把整轮保持在一个 step，避免 token-meter
@@ -1010,7 +1023,12 @@ export function createCliAdaptersFeature(options: {
           // 真正的收尾由最后一段的 finish、原生 turn/end 与 agent/status idle 补齐。
           let suspendedForNextStep = false
           try {
-            for await (const chunk of registry.execute({ ...input, adapterId: config.adapterId })) {
+            const humanMessage = messages[findLatestHumanMessage(messages)]
+            const task = parseDelegationInstruction(extractText(humanMessage?.content))?.task
+            const original = readInputTranslation(humanMessage?.source)?.original
+            const originalTask = original === undefined ? task : parseDelegationInstruction(original)?.task ?? original
+            const sessionTitle = task === undefined || originalTask === undefined ? undefined : parseCredentialCarriers(originalTask).text
+            for await (const chunk of registry.execute({ ...input, adapterId: config.adapterId }, sessionTitle, checkDelegation)) {
               if (chunk.type === 'step-boundary') {
                 if (input.signal?.aborted) {
                   discardSuspendedTurn()
@@ -1032,6 +1050,7 @@ export function createCliAdaptersFeature(options: {
             const reason = input.signal?.aborted ? 'cancel' : 'stop'
             for (const dshChunk of await projector.complete(reason)) yield dshChunk
           } catch (error) {
+            if (error === delegationTurnEnded || isDelegationBridgeError(error)) throw error
             const message = safeError(error)
             for (const dshChunk of await projector.fail(message, input.signal?.aborted ?? false)) yield dshChunk
           } finally {
@@ -1050,21 +1069,57 @@ export function createCliAdaptersFeature(options: {
           }
           const sessionId = readAgentSessionId(value)
           let messages = Array.isArray(value?.messages) ? value.messages.filter(isMessage) : []
-          let releaseDelegation: (() => void) | undefined
-          if (containsDelegationCarrier(messages)) {
-            const delegation = rewriteDelegationMessages(messages, await registry.catalogForUse(delegationAdapterIds(messages)))
-            if (delegation.kind === 'error') {
-              yield* delegationErrorStream(`${delegation.error.code}: ${delegation.error.message}`)
-              return
-            }
-            if (delegation.kind === 'rewritten') {
-              releaseDelegation = setDelegationAuthorization(sessionId, delegation.value.targets)
-              messages = [...delegation.value.messages]
+          const storedConfig = readRouteSession(sessionId)
+          const dshSelection = readDshSelection(value)
+          const requestedProvider = readDshSelection(value, false).providerId
+          const liveSelection = requestedProvider === undefined
+            ? readLiveAgentModelSelection(context.services.dshContext, sessionId, value?.agent) : undefined
+          const providerId = requestedProvider ?? liveSelection?.providerId
+            ?? (storedConfig.adapterId === 'dsh' ? storedConfig.providerId : undefined)
+          const adapterId = resolveParentAdapter(registry, storedConfig, providerId,
+            () => readMessageModelSource(messages) ?? readSessionModelSource(nativeSessions, sessionId), dshSelection.providerId, liveSelection !== undefined)
+          const hasCarrier = containsDelegationCarrier(messages)
+          const isDelegation = hasCarrier || hasDelegationAuthorization(sessionId) || containsDelegationInstruction(messages)
+          if (hasCarrier) clearDelegationAuthorization(sessionId)
+          const signal = isAbortSignal(value?.signal) ? AbortSignal.any([lifetime.signal, value.signal]) : lifetime.signal
+          let watcher = isDelegation ? watchDelegationTurn(sessionId) : undefined
+          const checkDelegation = (): void => {
+            signal.throwIfAborted()
+            if (watcher?.signal.aborted) throw delegationTurnEnded
+            if (isDelegationBridgeUnavailable(sessionId, adapterId)) {
+              const code = 'DELEGATE_BRIDGE_UNAVAILABLE'
+              throw new CodingNsRpcError(code, `${code}: ${hostBrowserText(delegationLocale(), 'delegate.bridgeUnavailable')}`)
             }
           }
+          let releaseDelegation: (() => void) | undefined
           try {
-            yield* stream(value, sessionId, messages, next)
+            if (isDelegation) checkDelegation()
+            if (hasCarrier) {
+              const catalog = await registry.catalogForUse(delegationAdapterIds(messages))
+              checkDelegation()
+              const delegation = rewriteDelegationMessages(messages, catalog, delegationLocale())
+              if (delegation.kind === 'error') {
+                yield* delegationErrorStream(`${delegation.error.code}: ${delegation.error.message}`)
+                return
+              }
+              if (delegation.kind === 'rewritten') {
+                watcher?.dispose()
+                releaseDelegation = setDelegationAuthorization(sessionId, delegation.value.targets, delegation.value.attachments, signal)
+                watcher = watchDelegationTurn(sessionId)
+                messages = [...delegation.value.messages]
+              }
+            }
+            yield* stream(value, sessionId, messages, next, { storedConfig, adapterId, dshSelection, liveSelection }, isDelegation ? checkDelegation : undefined)
+          } catch (error) {
+            if (error === delegationTurnEnded) {
+              yield { type: 'finish', reason: { kind: 'cancel' } }
+              return
+            }
+            if (!isDelegationBridgeError(error)) throw error
+            if (!watcher?.signal.aborted) clearDelegationAuthorization(sessionId)
+            yield* delegationErrorStream(error.message, error.code)
           } finally {
+            watcher?.dispose()
             releaseDelegation?.()
           }
         }, { global: true })
@@ -1144,6 +1199,9 @@ function registerDelegationAgentHooks(
   translationRecovery: ReturnType<typeof createSessionTranslationRecovery>,
   promptTranslation: ReturnType<typeof createSessionPromptTranslation>,
   credentialBroker: CodingNsHostServices['credentialBroker'],
+  delegationLocale: () => HostLocale,
+  lifetimeSignal: AbortSignal,
+  readRouteSession: (sessionId: string) => CodingNsCliSessionConfig,
   nativeSessions?: CodingNsHostServices['nativeSessions'],
   teamInputs?: TeamInputTracker,
 ): void {
@@ -1203,65 +1261,91 @@ function registerDelegationAgentHooks(
 
   register('agent/pre-step', async (payload: unknown, next: () => Promise<unknown>) => {
     const record = asRecord(payload)
-    const sessionId = readAgentSessionId(record?.agent)
-    selectExternalModelBeforeStep(record?.agent, sessionId, registry)
-    let messages = Array.isArray(record?.messages) ? record.messages.filter(isMessage) : []
-    let delegation: ReturnType<typeof rewriteDelegationMessages> | undefined
-    if (containsDelegationCarrier(messages)) {
-      delegation = rewriteDelegationMessages(messages, await registry.catalogForUse(delegationAdapterIds(messages)))
-      if (delegation.kind === 'error') clearDelegationAuthorization(sessionId)
-      else if (delegation.kind === 'rewritten') messages = [...delegation.value.messages]
-    }
-
-    let translatedInput: readonly (CodingNsCliMessage | undefined)[] | undefined
-    try {
-      translatedInput = await translatePreStepInput(
-        translation,
-        translationRecovery,
-        registry,
-        sessionId,
-        messages,
-        dshContext,
-        isAbortSignal(record?.signal) ? record.signal : undefined,
-        nativePreStepContext(translation, registry, sessionId, nativeSessions),
-      )
-    } catch (error) {
-      if (error instanceof SessionTranslationCancelled || record?.signal?.aborted === true) return { kind: 'reject' }
-      throw error
-    }
-    const decision = await next()
-    if (!isEnterPreStepDecision(decision)) return decision
-    // Match producer-owned messages by identity. Downstream middleware may insert
-    // instructions before the human message, so a positional prefix loses data.
+    const signal = isAbortSignal(record?.signal) ? AbortSignal.any([lifetimeSignal, record.signal]) : lifetimeSignal
+    if (signal.aborted) return { kind: 'reject' }
+    const sessionId = readAgentSessionId(record?.agent) || readAgentSessionId(record)
+    const requestedProvider = readDshSelection(record, false).providerId
     const incoming = Array.isArray(record?.messages) ? record.messages.filter(isMessage) : []
-    const replaced = new Set<number>()
-    const replacements = translatedInput ?? messages
-    const accepted = delegation?.kind === 'rewritten' || translatedInput !== undefined
-      ? decision.messages.flatMap(message => {
-        const index = incoming.findIndex((original, position) => !replaced.has(position) && (
+    const hasCarrier = containsDelegationCarrier(incoming)
+    if (requestedProvider === undefined || fromCliProviderId(requestedProvider) !== undefined) {
+      const currentProvider = requestedProvider === undefined
+        ? readLiveAgentModelSelection(dshContext, sessionId, record?.agent)?.providerId : undefined
+      const preserveLiveSelection = currentProvider !== undefined
+        && (fromCliProviderId(currentProvider) !== undefined || hasCarrier || containsDelegationInstruction(incoming))
+      selectExternalModelBeforeStep(record?.agent, sessionId, registry, preserveLiveSelection)
+    }
+    if (record?.step === 1 || hasCarrier) clearDelegationAuthorization(sessionId)
+    const watcher = hasCarrier ? watchDelegationTurn(sessionId) : undefined
+    const stale = () => signal.aborted || watcher?.signal.aborted === true
+    const translateInput = (messages: readonly CodingNsCliMessage[]) => translatePreStepInput(
+      translation, translationRecovery, registry, sessionId, messages, dshContext, signal,
+      nativePreStepContext(translation, registry, sessionId, nativeSessions),
+    )
+    try {
+      // Ordinary input translation can hold the claimed submission before downstream hooks run.
+      let replacements = hasCarrier ? undefined : await translateInput(incoming)
+      if (stale()) return { kind: 'reject' }
+      const decision = await next()
+      if (!isEnterPreStepDecision(decision)) return decision
+      if (stale()) return { kind: 'reject' }
+      let adapterId = 'dsh'
+      if (hasCarrier) {
+        const session = readRouteSession(sessionId)
+        const liveSelection = requestedProvider === undefined ? readLiveAgentModelSelection(dshContext, sessionId, record?.agent) : undefined
+        const providerId = requestedProvider ?? liveSelection?.providerId
+          ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
+        adapterId = resolveParentAdapter(registry, session, providerId,
+          () => readMessageModelSource(decision.messages) ?? readSessionModelSource(nativeSessions, sessionId), readDshSelection(record).providerId, liveSelection !== undefined)
+        if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
+      }
+      const used = new Set<number>()
+      const positions = hasCarrier || replacements !== undefined ? decision.messages.map(message => {
+        const index = incoming.findIndex((original, position) => !used.has(position) && (
           original === message || typeof original.id === 'string' && original.id === message.id
-          // Legacy callers can return detached messages without durable IDs.
           || original.id === undefined && message.id === undefined && original.role === message.role
             && original.source?.kind === message.source?.kind && original.source?.form === message.source?.form
             && JSON.stringify(original.content) === JSON.stringify(message.content)
         ))
-        if (index >= 0) replaced.add(index)
+        if (index >= 0) used.add(index)
+        return index
+      }) : []
+      let delegation: ReturnType<typeof rewriteDelegationMessages> | undefined
+      if (hasCarrier) {
+        // Use accepted content and retain any attachment or metadata added by another pre-step hook.
+        const claimed = decision.messages.filter((_message, index) => positions[index]! >= 0)
+        const catalog = await registry.catalogForUse(delegationAdapterIds(claimed))
+        if (stale()) return { kind: 'reject' }
+        if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
+        delegation = rewriteDelegationMessages(claimed, catalog, delegationLocale())
+        // Keep the carrier intact so llm/stream can report the delegation error.
+        if (delegation.kind === 'error') return decision
+        const rewritten = delegation.kind === 'rewritten' ? delegation.value.messages : claimed
+        replacements = await translateInput(rewritten) ?? (rewritten === claimed ? undefined : rewritten)
+        if (stale()) return { kind: 'reject' }
+        if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
+      }
+      let claimedIndex = 0
+      const accepted = replacements === undefined ? decision.messages : decision.messages.flatMap((message, position) => {
+        const index = positions[position]!
         if (index < 0) return [message]
-        const replacement = replacements[index]
+        const replacement = replacements[hasCarrier ? claimedIndex++ : index]
         return replacement === undefined ? [] : [replacement]
-      }) : decision.messages
-    try {
-      const scope = sessionPromptScope(record?.agent, isAbortSignal(record?.signal) ? record.signal : undefined)
+      })
+      const scope = sessionPromptScope(record?.agent, signal)
       const translated = await promptTranslation.translateMessages(accepted, scope)
-      if (scope.signal?.aborted) return { kind: 'reject' }
+      if (stale()) return { kind: 'reject' }
+      if (hasCarrier && isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
       if (registry.getSession(sessionId).adapterId !== 'dsh') teamInputs?.accept(sessionId, translated)
-      if (delegation?.kind === 'rewritten' && [...replaced].some(index => messages[index] !== incoming[index])) {
-        setDelegationAuthorization(sessionId, delegation.value.targets)
+      if (delegation?.kind === 'rewritten') {
+        watcher?.dispose()
+        setDelegationAuthorization(sessionId, delegation.value.targets, delegation.value.attachments, signal)
       }
       return { ...decision, messages: translated }
     } catch (error) {
-      if (error instanceof SessionTranslationCancelled || record?.signal?.aborted === true) return { kind: 'reject' }
+      if (error instanceof SessionTranslationCancelled || stale()) return { kind: 'reject' }
       throw error
+    } finally {
+      watcher?.dispose()
     }
   })
 
@@ -1327,7 +1411,7 @@ function readAgentSessionId(value: unknown): string {
 }
 
 /** Select an external route before DSH freezes the current step's native model choice. */
-function selectExternalModelBeforeStep(agent: unknown, sessionId: string, registry: CodingNsCliAdapterRegistry): void {
+function selectExternalModelBeforeStep(agent: unknown, sessionId: string, registry: CodingNsCliAdapterRegistry, preserveLiveSelection: boolean): void {
   if (sessionId === '') return
   let session: CodingNsCliSessionConfig
   try {
@@ -1335,6 +1419,7 @@ function selectExternalModelBeforeStep(agent: unknown, sessionId: string, regist
   } catch {
     return
   }
+  if (!session.teamId && preserveLiveSelection) return
   selectExternalModelForAgent(agent, session, registry)
 }
 
@@ -1367,6 +1452,20 @@ function selectExternalModelForAgent(
 function supportsAgentModelSelection(agent: Record<string, any> | null): boolean {
   const model = asRecord(agent?.model)
   return typeof model?.current === 'function' && typeof model?.select === 'function'
+}
+
+function readAgentModelSelection(agent: unknown): ReturnType<typeof readDshSelection> | undefined {
+  const model = asRecord(asRecord(agent)?.model)
+  if (typeof model?.current !== 'function') return undefined
+  const selection = readDshSelection(asRecord(model.current()))
+  return selection.providerId === undefined ? undefined : selection
+}
+
+function readLiveAgentModelSelection(dshContext: CodingNsHostServices['dshContext'], sessionId: string, agent?: unknown): ReturnType<typeof readDshSelection> | undefined {
+  const selection = readAgentModelSelection(agent)
+  if (selection !== undefined || sessionId === '') return selection
+  const agents = asRecord(readOptionalContextService(dshContext, 'agents'))
+  return typeof agents?.get === 'function' ? readAgentModelSelection(agents.get(sessionId)) : undefined
 }
 
 /** Select a route immediately after the Client binds an external adapter to a live Session. */
@@ -1508,11 +1607,15 @@ async function* guardDshNativeStream(next: () => AsyncIterable<unknown>): AsyncI
 }
 
 /** carrier 解析失败也必须以可读的 DSH 错误事件结束当前轮次。 */
-async function* delegationErrorStream(message: string): AsyncIterable<unknown> {
+async function* delegationErrorStream(message: string, code = 'DELEGATE_ERROR'): AsyncIterable<unknown> {
   yield { type: 'block-start', index: 1, blockType: 'text' }
   yield { type: 'text-delta', index: 1, text: message }
   yield { type: 'block-end', index: 1, block: { type: 'text', text: message } }
-  yield { type: 'finish', reason: { kind: 'error', failure: { message, code: 'DELEGATE_ERROR' } } }
+  yield { type: 'finish', reason: { kind: 'error', failure: { message, code } } }
+}
+
+function isDelegationBridgeError(error: unknown): error is CodingNsRpcError {
+  return error instanceof CodingNsRpcError && error.code === 'DELEGATE_BRIDGE_UNAVAILABLE'
 }
 
 function isDshFinishChunk(value: unknown): boolean {
@@ -1638,13 +1741,13 @@ function readPrompt(value: unknown): string {
 }
 
 /** 从 DSH 原生 llm/stream 请求头捕获当前模型和思考强度。 */
-function readDshSelection(value: Record<string, any> | null): { modelId?: string; effortId?: string; providerId?: string } {
+function readDshSelection(value: Record<string, any> | null, includeLastUsed = true): { modelId?: string; effortId?: string; providerId?: string } {
   const candidates = [
     value,
     asRecord(value?.request),
     asRecord(value?.config),
     asRecord(value?.header),
-    ...readModelSelectionCandidates(value),
+    ...readModelSelectionCandidates(value, includeLastUsed),
   ]
   const read = (keys: readonly string[]): string | undefined => {
     for (const candidate of candidates) {
@@ -1789,7 +1892,7 @@ export function formatCredentialEnvironmentNotice(environmentNames: readonly str
 }
 
 /** Prefer the pending/next DSH route because lastUsed may still be stale. */
-function readModelSelectionCandidates(value: Record<string, any> | null): Record<string, any>[] {
+function readModelSelectionCandidates(value: Record<string, any> | null, includeLastUsed: boolean): Record<string, any>[] {
   const result: Record<string, any>[] = []
   for (const candidate of [value, asRecord(value?.request), asRecord(value?.config), asRecord(value?.header), asRecord(asRecord(value?.record)?.rows)]) {
     const selection = asRecord(candidate?.modelSelection)
@@ -1799,7 +1902,7 @@ function readModelSelectionCandidates(value: Record<string, any> | null): Record
     const pending = asRecord(selection?.pending)
     if (pending !== null) result.push(pending)
     if (next !== null) result.push(next)
-    if (lastUsed !== null) result.push(lastUsed)
+    if (includeLastUsed && lastUsed !== null) result.push(lastUsed)
   }
   return result
 }
@@ -1901,30 +2004,48 @@ function forkedSessionId(value: unknown): string | undefined {
     : undefined
 }
 
-function selectExternalAdapter(
-  selectedProvider: string | undefined,
-  messageAdapter: string | undefined,
+function resolveParentAdapter(
   registry: CodingNsCliAdapterRegistry,
-): string | undefined {
-  for (const candidate of [selectedProvider, messageAdapter]) {
-    if (candidate !== undefined && candidate !== 'dsh' && registry.isEnabled(candidate)) return candidate
-  }
-  return undefined
+  session: CodingNsCliSessionConfig,
+  providerId: string | undefined,
+  readModelSource: () => Record<string, unknown> | null,
+  lastUsedProvider?: string,
+  preferSelectedExternal = false,
+): string {
+  if (session.teamId) return session.adapterId
+  const selected = fromCliProviderId(providerId)
+  if (providerId !== undefined && selected === undefined) return 'dsh'
+  if (preferSelectedExternal && selected !== undefined && registry.isEnabled(selected)) return selected
+  if (session.adapterId !== 'dsh') return session.adapterId
+  const source = providerId === undefined ? readModelSource() : null
+  const legacyProvider = readOptionalText(source?.provider)
+  const candidate = selected ?? (source === null ? fromCliProviderId(lastUsedProvider)
+    : fromCliProviderId(legacyProvider) ?? readOptionalText(source.adapterId) ?? (source.plugin === 'codingns4dsh' ? legacyProvider : undefined))
+  return candidate !== undefined && registry.isEnabled(candidate) ? candidate : 'dsh'
 }
 
-/** 从当前会话历史恢复外部路由，覆盖 DSH 第二轮省略 provider 的请求形态。 */
-function inferMessageAdapter(messages: readonly CodingNsCliMessage[]): string | undefined {
+function readMessageModelSource(messages: readonly CodingNsCliMessage[]): Record<string, unknown> | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const source = asRecord((messages[index] as unknown as Record<string, unknown>).source)
-    if (source?.kind !== 'model') continue
-    const provider = typeof source.provider === 'string' ? source.provider.trim() : undefined
-    // Legacy raw providers need explicit plugin metadata; native API brands can
-    // have the same names as CLI adapters. The latest model source is decisive.
-    return fromCliProviderId(provider)
-      ?? (typeof source.adapterId === 'string' ? source.adapterId : undefined)
-      ?? (source.plugin === 'codingns4dsh' ? provider : undefined)
+    const source = asRecord(messages[index]?.source)
+    if (source?.kind === 'model') return source
   }
-  return undefined
+  return null
+}
+
+/** A capability RPC has no request messages. Read the latest durable model reply. */
+function readSessionModelSource(nativeSessions: CodingNsHostServices['nativeSessions'], sessionId: string): Record<string, unknown> | null {
+  const session = asRecord(readNativeSession(nativeSessions, sessionId))
+  try {
+    const events: unknown = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : session?.events
+    if (!Array.isArray(events)) return null
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = asRecord(events[index])
+      if (event?.type !== 'assistant/message' && event?.type !== 'message/append') continue
+      const source = asRecord(asRecord(asRecord(event.data)?.message)?.source)
+      if (source?.kind === 'model') return source
+    }
+  } catch { /* A closed session has no readable history. */ }
+  return null
 }
 
 async function setAdapterEnabled(
@@ -1984,12 +2105,15 @@ function forwardLiveInboxSteer(
     if (!isMessage(raw) || !isHumanUserMessage(raw)) continue
     const messageKey = nonEmptyString(raw.id) ?? nonEmptyString(raw.source?.rpcId)
     if (messageKey === undefined) continue
+    const isDelegation = containsDelegationCarrier([raw]) || parseDelegationInstruction(extractText(raw.content)) !== undefined
+    const canSteer = isDelegation ? () => subagentBridgeActive(sessionId) : undefined
+    if (canSteer?.() === false) continue
     void registry.deliverLiveSteer(sessionId, messageKey, async () => {
       const direct = extractMessageInput(raw.content, dshContext)
       const translatedRecord = readInputTranslation(raw.source)
       let prompt: string
       if (translatedRecord !== undefined) {
-        prompt = translatedRecord.translated
+        prompt = translatedInputText(raw, translatedRecord.translated)
       } else {
         const config = registry.getSession(sessionId)
         const translationLanguage = translation?.enabled
@@ -1999,8 +2123,9 @@ function forwardLiveInboxSteer(
           : undefined
         if (translationLanguage !== undefined && direct.translationPrompt.trim() !== '') {
           try {
-            const translated = (await translationRecovery.translateInput(sessionId, config.adapterId, direct.translationPrompt, signal)).translated
-            prompt = [translated, attachmentNotices(direct.attachments, translationLanguage)]
+            const delegation = parseDelegationInstruction(direct.translationPrompt)
+            const translated = (await translationRecovery.translateInput(sessionId, config.adapterId, delegation?.task ?? direct.translationPrompt, signal)).translated
+            prompt = [delegation?.withTask(translated) ?? translated, attachmentNotices(direct.attachments, translationLanguage)]
               .filter((part) => part.trim() !== '')
               .join('\n\n')
           } catch (error) {
@@ -2016,7 +2141,7 @@ function forwardLiveInboxSteer(
         prompt,
         ...(direct.attachments.length === 0 ? {} : { attachments: direct.attachments }),
       }
-    })
+    }, canSteer)
   }
 }
 
@@ -2065,16 +2190,20 @@ async function translatePreStepInput(
   const current = messageIndex < 0 ? undefined : messages[messageIndex]
   if (current === undefined || readInputTranslation(current.source) !== undefined) return undefined
 
+  const delegation = parseDelegationInstruction(extractText(replaceCredentialCarriersInContent(current.content)))
+  const delegationTask = delegation?.task
   if (nativeSession !== undefined) {
     // DSH 原生会话：消息本身就是发给 Provider 的正文，直接替换为译文并把原文留在元数据。
     if (nativeSession.translationEnabled !== true || !isSessionTranslationInputEnabled(translation, nativeSession.adapterId)) return undefined
     const input = extractTurnInput(messages, dshContext)
     if (input.prompt.trim() === '') return undefined
-    const result = await translationRecovery.translateInput(sessionId, nativeSession.adapterId, input.translationPrompt, signal)
-    const translated = [result.translated, attachmentNotices(input.attachments, readInputTargetLanguage(translation))].filter((part) => part.trim() !== '').join('\n\n').trim()
+    const result = await translationRecovery.translateInput(sessionId, nativeSession.adapterId, delegationTask ?? input.translationPrompt, signal)
+    const translated = delegation === undefined
+      ? [result.translated, attachmentNotices(input.attachments, readInputTargetLanguage(translation))].filter((part) => part.trim() !== '').join('\n\n').trim()
+      : result.translated.trim()
     if (translated === '') return undefined
     const record: SessionTranslationInputRecord = {
-      original: input.prompt,
+      original: delegationTask ?? input.prompt,
       translated,
       ...(result.sourceLanguage === undefined ? {} : { sourceLanguage: result.sourceLanguage }),
       targetLanguage: readInputTargetLanguage(translation),
@@ -2087,7 +2216,9 @@ async function translatePreStepInput(
     const next = [...messages]
     next[messageIndex] = {
       ...current,
-      content: result.failed ? current.content : replaceInputTranslationContent(nativeTranslationContent(current.content, dshContext), translated),
+      content: result.failed ? current.content : delegation === undefined
+        ? replaceInputTranslationContent(nativeTranslationContent(current.content, dshContext), translated)
+        : replaceInputTranslationContent(current.content, delegation.withTask(translated)),
       source: { ...(current.source ?? {}), kind: 'user', codingnsTranslationInput: record },
     }
     return next
@@ -2104,8 +2235,8 @@ async function translatePreStepInput(
   const input = extractTurnInput(messages, dshContext)
   if (input.prompt.trim() === '') return undefined
 
-  const result = await translationRecovery.translateInput(sessionId, session.adapterId, input.translationPrompt, signal)
-  const translated = [result.translated, attachmentNotices(input.attachments, readInputTargetLanguage(translation))]
+  const result = await translationRecovery.translateInput(sessionId, session.adapterId, delegationTask ?? input.translationPrompt, signal)
+  const translated = [delegation?.withTask(result.translated) ?? result.translated, attachmentNotices(input.attachments, readInputTargetLanguage(translation))]
     .filter((part) => part.trim() !== '')
     .join('\n\n')
     .trim()
@@ -2478,7 +2609,7 @@ function extractTurnInput(
     const parts = acceptedPeerInput.map(message => {
       const part = extractMessageInput(message.content, dshContext)
       const translated = isHumanUserMessage(message) ? readInputTranslation(message.source) : undefined
-      return translated ? { ...part, prompt: translated.translated } : part
+      return translated ? { ...part, prompt: translatedInputText(message, translated.translated) } : part
     })
     const prompt = parts.map(part => part.prompt).filter(text => text.trim() !== '').join('\n\n')
     return {
@@ -2514,7 +2645,7 @@ function extractTurnInput(
         : messages.filter((_candidate, candidateIndex) => !referenceIndexes.includes(candidateIndex))
       const translatedInput = readInputTranslation(message.source)
       if (translatedInput !== undefined) {
-        const prompt = [translatedInput.translated, ...referenceText].join('\n\n')
+        const prompt = [translatedInputText(message, translatedInput.translated), ...referenceText].join('\n\n')
       return {
           prompt,
           translationPrompt: prompt,
@@ -2555,6 +2686,10 @@ function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number
   return -1
 }
 
+function containsDelegationInstruction(messages: readonly CodingNsCliMessage[]): boolean {
+  return parseDelegationInstruction(extractText(messages[findLatestHumanMessage(messages)]?.content)) !== undefined
+}
+
 function readInputTranslation(value: CodingNsCliMessage['source']): SessionTranslationInputRecord | undefined {
   const candidate = value?.codingnsTranslationInput
   if (!isRecord(candidate) || typeof candidate.original !== 'string' || typeof candidate.translated !== 'string') return undefined
@@ -2574,6 +2709,12 @@ function readInputTranslation(value: CodingNsCliMessage['source']): SessionTrans
   }
 }
 
+function translatedInputText(message: CodingNsCliMessage, translated: string): string {
+  if (parseDelegationInstruction(translated) !== undefined) return translated
+  const delegation = parseDelegationInstruction(extractText(replaceCredentialCarriersInContent(message.content)))
+  return delegation?.withTask(translated) ?? translated
+}
+
 /** 把历史消息还原为 Provider 可见的纯译文，并移除内部翻译元数据。 */
 function stripInputTranslationDisplay(messages: readonly CodingNsCliMessage[]): readonly CodingNsCliMessage[] {
   return messages.map((message) => {
@@ -2588,7 +2729,7 @@ function stripInputTranslationDisplay(messages: readonly CodingNsCliMessage[]): 
       })()
     return {
       ...message,
-      content: replaceInputTranslationContent(message.content, record.translated),
+      content: replaceInputTranslationContent(message.content, translatedInputText(message, record.translated)),
       ...(cleanSource === undefined ? {} : { source: cleanSource }),
     }
   })
@@ -3129,7 +3270,7 @@ function readOptionalDshService(context: unknown, name: string): unknown {
 
 function cleanDisplayName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const name = value.trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 240)
+  const name = (extractDelegationTitle(value)?.replace(/\s+/gu, ' ') ?? value).trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 240)
   return name === '' ? undefined : name
 }
 

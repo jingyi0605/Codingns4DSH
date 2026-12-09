@@ -8,6 +8,7 @@ import {
   DELEGATE_CHIP_LOGO_ATTRIBUTE,
   DELEGATE_POPUP_LOGO_ATTRIBUTE,
   DELEGATE_TIMELINE_CARD_ATTRIBUTE,
+  DELEGATE_TIMELINE_CHIP_ATTRIBUTE,
   DELEGATE_UI_STYLE_ID,
   parseDelegationTimelineCard,
   parseDelegationTimelineCarriers,
@@ -70,7 +71,20 @@ class FakeElement {
   attributes: Map<string, string>
   listeners: Map<string, Array<(event: unknown) => void>>
   parent: FakeElement | null
+  style = {}
   private ownText = ''
+
+  get nodeType(): number {
+    return this.tagName === '#TEXT' ? 3 : this.tagName === '#FRAGMENT' ? 11 : 1
+  }
+
+  get nodeValue(): string | null {
+    return this.nodeType === 3 ? this.textContent : null
+  }
+
+  get childNodes(): FakeElement[] {
+    return this.children
+  }
 
   /** 与真实 DOM 一致：没有自有文本时聚合子节点文本。 */
   get textContent(): string {
@@ -107,6 +121,16 @@ class FakeElement {
     return child
   }
 
+  append(...children: FakeElement[]): void {
+    for (const child of children) this.appendChild(child)
+  }
+
+  replaceChild(replacement: FakeElement, oldChild: FakeElement): void {
+    const children = replacement.nodeType === 11 ? [...replacement.children] : [replacement]
+    for (const child of children) this.insertBefore(child, oldChild)
+    oldChild.remove()
+  }
+
   insertBefore<T extends FakeElement>(child: T, reference: FakeElement | null): T {
     child.parent = this
     if (reference === null) {
@@ -124,6 +148,15 @@ class FakeElement {
     const index = this.parent.children.indexOf(this)
     if (index >= 0) this.parent.children.splice(index, 1)
     this.parent = null
+  }
+
+  replaceChildren(...children: FakeElement[]): void {
+    for (const child of [...this.children]) child.remove()
+    this.append(...children)
+  }
+
+  getBoundingClientRect() {
+    return { left: 0, top: 0, bottom: 24, width: 240 }
   }
 
   cloneNode(deep?: boolean): FakeElement {
@@ -175,6 +208,10 @@ class FakeElement {
 
   matches(selector: string): boolean {
     return matchesSelector(this, selector)
+  }
+
+  closest(selector: string): FakeElement | null {
+    return this.matches(selector) ? this : this.parent?.closest(selector) ?? null
   }
 
   querySelector(selector: string): FakeElement | null {
@@ -233,6 +270,16 @@ class FakeDocument {
     return new FakeElement(tagName, this)
   }
 
+  createTextNode(value: string): FakeElement {
+    const node = this.createElement('#text')
+    node.textContent = value
+    return node
+  }
+
+  createDocumentFragment(): FakeElement {
+    return this.createElement('#fragment')
+  }
+
   querySelector(selector: string): FakeElement | null {
     return this.querySelectorAll(selector)[0] ?? null
   }
@@ -244,6 +291,7 @@ class FakeDocument {
 
 /** 支持 tag、[attr]、[attr="v"]、[attr^="v"]、[attr*="v"] 与 tag[attr="v"]。 */
 function matchesSelector(element: FakeElement, selector: string): boolean {
+  if (selector.includes(',')) return selector.split(',').some(part => matchesSelector(element, part))
   const parsed = parseSelector(selector)
   if (parsed === null) return false
   if (parsed.tag !== undefined && element.tagName !== parsed.tag.toUpperCase()) return false
@@ -405,6 +453,107 @@ test('委派使用原生输入提示插槽并保留 DSH 管理的节点', async 
   assert.equal(placeholder.firstChild, nativeNode)
 })
 
+test('the # and /delegate menus show the Host diagnostic, and @ exposes no delegate candidates', async (testContext) => {
+  const dom = new FakeDocument()
+  const events = new FakeElement('document', dom)
+  const view = new FakeElement('window', dom)
+  Object.assign(dom, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: () => undefined,
+  })
+  Object.assign(view, { innerWidth: 800, innerHeight: 600, getSelection: () => null, removeEventListener: () => undefined })
+  for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'external-parent' }))
+  const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  const notices: [string, string][] = []
+  const input = {
+    state: { getSnapshot: () => ({ draft: '#', draftRev: 1, phase: 'plain' }) },
+    caretSpan: () => ({ start: 1, end: 1, draftRev: 1 }),
+    notify: (level: string, message: string) => notices.push([level, message]),
+  }
+  const ctx = new Context()
+  const session = { sessionId: 'external-parent' }
+  let menu: { name: string; ui: { options(session: { sessionId: string }, signal: AbortSignal): Promise<readonly unknown[]> } } | undefined
+  let referenceSource: { trigger: string; showGroupTitle: boolean; candidates(session: { sessionId: string }, request: { query: string; signal: AbortSignal }): Promise<readonly unknown[]> } | undefined
+  ctx.provide('commandUi', { register(contribution: NonNullable<typeof menu>) {
+    menu = contribution
+    return () => undefined
+  } })
+  ctx.provide('inputTriggers', { registerSource(source: NonNullable<typeof referenceSource>) {
+    referenceSource = source
+    return () => undefined
+  } })
+  ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
+  const calls: string[] = []
+  const signals: AbortSignal[] = []
+  let capabilityFailure: (() => Promise<never>) | undefined
+  const message = 'Enable Managed subagents in settings to use /delegate in an external Agent session.'
+  const dispose = registerDelegateCommand(ctx, {
+    rpc: { call: async (_channel, action, payload, signal) => {
+      calls.push(action)
+      assert.deepEqual(payload, session)
+      assert.ok(signal instanceof AbortSignal)
+      signals.push(signal)
+      if (capabilityFailure !== undefined) return capabilityFailure()
+      return { ok: true, value: { supported: false, code: 'CODINGNS_DELEGATE_UNAVAILABLE', message } }
+    } },
+    locale: { bind: () => (key: string) => key } as never,
+  })
+  try {
+    await nextTurn()
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    const popup = dom.querySelector('[data-codingns-delegate-hash-popup]')
+    assert.equal(popup?.textContent, message)
+    assert.equal(popup?.querySelector('[role="option"]'), null)
+    assert.deepEqual(calls, ['cli/delegate/capability'])
+
+    const signal = new AbortController().signal
+    assert.equal(referenceSource?.trigger, '@')
+    assert.equal(referenceSource?.showGroupTitle, false)
+    assert.deepEqual(await referenceSource?.candidates(session, { query: 'codex', signal }), [])
+    assert.equal(menu?.name, 'delegate')
+    assert.deepEqual(await menu?.ui.options(session, signal), [])
+    assert.deepEqual(notices, [['error', message]])
+    assert.deepEqual(calls, ['cli/delegate/capability', 'cli/delegate/capability'])
+    assert.equal(signals[1], signal)
+
+    capabilityFailure = async () => { throw new Error('Host connection interrupted') }
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    assert.equal(popup?.textContent, 'Host connection interrupted')
+    assert.deepEqual(await menu?.ui.options(session, signal), [])
+    assert.deepEqual(notices.at(-1), ['error', 'Host connection interrupted'])
+
+    const deferred = Promise.withResolvers<never>()
+    capabilityFailure = () => deferred.promise
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    const hashSignal = signals.at(-1)!
+    events.dispatchEvent({ type: 'keydown', key: 'Escape' } as never)
+    assert.equal(hashSignal.aborted, true)
+    const controller = new AbortController()
+    const slashOptions = menu!.ui.options(session, controller.signal)
+    assert.equal(signals.at(-1), controller.signal)
+    controller.abort()
+    deferred.reject(new Error('Cancelled request'))
+    assert.deepEqual(await slashOptions, [])
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+    assert.equal(notices.length, 2)
+    assert.ok(calls.every(action => action === 'cli/delegate/capability'))
+  } finally {
+    dispose()
+    await nextTurn()
+  }
+})
+
 test('点击「添加」分类里的委派行会转发交互到真实行', async () => {
   const dom = new FakeDocument()
   const { listbox, delegateRow } = slashMenu(dom)
@@ -545,13 +694,49 @@ test('时间线 carrier 解析出稳定 Agent 标识和展示名称', () => {
   assert.equal(mention?.raw, '@Codex<!--codingns:delegate:v1:codex:Codex-->')
 })
 
+test('带图消息的回显和时间线只替换 carrier 文本，停用时保留原图片节点', async () => {
+  const dom = new FakeDocument()
+  const carrier = '@Codex<!--codingns:delegate:v1:codex:Codex-->'
+  const rows = [element(dom, 'div', { 'data-submission-echo': '' }), element(dom, 'div', { class: 'x_userRow' })]
+  const attachments = rows.map((row, index) => {
+    const bubble = row.appendChild(element(dom, 'div', { class: index === 0 ? 'x_preview' : 'x_bubble' }))
+    const image = element(dom, 'img', { src: '/attachments/screenshot.png' })
+    bubble.append(dom.createTextNode(`${carrier} inspect`), image)
+    dom.body.appendChild(row)
+    return { bubble, image }
+  })
+  const controller = startDelegateUiDom({
+    document: dom as never,
+    MutationObserver: FakeObserver as never,
+    menuLabel: () => '委派',
+    popupPlaceholder: () => '搜索外部 Agent',
+    iconUrlForAdapter: () => undefined,
+  })
+  try {
+    controller.refresh()
+    await nextTurn()
+    for (const { bubble, image } of attachments) {
+      assert.equal(bubble.querySelector(`[${DELEGATE_TIMELINE_CHIP_ATTRIBUTE}]`)?.textContent, '@Codex')
+      assert.equal(bubble.textContent, '@Codex inspect')
+      assert.equal(bubble.querySelector('img'), image)
+    }
+  } finally {
+    controller.dispose()
+  }
+  for (const { bubble, image } of attachments) {
+    assert.equal(bubble.textContent, `${carrier} inspect`)
+    assert.equal(bubble.querySelector('img'), image)
+  }
+})
+
 test('Host 改写后的委派指令解析为任务卡片数据', () => {
   const instruction = [
     '[CodingNS 委派指令]',
     '任务：/ 检查登录流程并补充回归测试',
+    '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。',
     '允许使用的外部 Agent：',
-    '- command-code（Command Code，能力：stream、tool-events）',
-    '- codex（Codex，能力：models）',
+    '- command-code（Command Code，模型：适配器默认，能力：stream、tool-events）',
+    '- codex（Codex，模型：gpt-5.4，能力：models）',
     '请先根据任务语义制定简短的角色和步骤计划：明确每一步的目标 Agent、职责和 dependsOn。',
     '然后调用已有 agent_subagent 工具执行委派。',
   ].join('\n')
@@ -560,10 +745,110 @@ test('Host 改写后的委派指令解析为任务卡片数据', () => {
     task: '检查登录流程并补充回归测试',
     targets: [
       { adapterId: 'command-code', label: 'Command Code' },
-      { adapterId: 'codex', label: 'Codex' },
+      { adapterId: 'codex', label: 'Codex', modelId: 'gpt-5.4' },
     ],
   })
   assert.equal(parseDelegationTimelineCard('[CodingNS 委派指令]\n任务：空目标\n允许使用的外部 Agent：\n'), undefined)
+})
+
+function englishInstruction(task: string, attachmentNotice: string): string {
+  return [
+    '[CodingNS delegation instructions]', `Task: ${task}`, attachmentNotice, 'Allowed external Agents:',
+    '- codex (Codex, model: gpt-5.4, capabilities: models, stream)',
+    '- dsh (DeepSeek Harness, model: adapter default, capabilities: reasoning)',
+    'First create a short role and step plan from the task semantics.',
+    'Then use the existing agent_subagent tool to delegate.',
+  ].join('\n')
+}
+
+test('English delegation cards strip current and previously persisted attachment notices', () => {
+  for (const [task, notice] of [
+    ['Review the attached content.', 'Attachments from this message are automatically forwarded with the first task message to each authorized child session.'],
+    ['Review the attached content.', 'Attachments from this message are automatically included in the initial prompt of each authorized child session.'],
+    ['问codex这是什么图片\n也请检查文件', '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。'],
+  ]) {
+    const raw = englishInstruction(task!, notice!).replaceAll('\n', '\r\n')
+    assert.deepEqual(parseDelegationTimelineCard(raw), { raw, task, targets: [
+      { adapterId: 'codex', label: 'Codex', modelId: 'gpt-5.4' },
+      { adapterId: 'dsh', label: 'DeepSeek Harness' },
+    ] })
+  }
+})
+
+test('the Chinese attachment-only fallback yields a task and omits the adapter default model', () => {
+  const raw = [
+    '[CodingNS 委派指令]', '任务：查看所附内容。',
+    '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。',
+    '允许使用的外部 Agent：', '- codex（Codex，模型：适配器默认，能力：stream）',
+  ].join('\n')
+  assert.deepEqual(parseDelegationTimelineCard(raw), { raw, task: '查看所附内容。', targets: [{ adapterId: 'codex', label: 'Codex' }] })
+})
+
+test('native and translated user rows render the persisted mixed-language instruction and restore the original text node', async () => {
+  const dom = new FakeDocument()
+  const raw = [
+    '[CodingNS delegation instructions]', 'Task: 问codex这是什么图片',
+    '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。',
+    'Allowed external Agents:', '- codex (Codex, model: adapter default, capabilities: ...)',
+    'First create a short role and step plan from the task semantics.',
+    'Then use the existing agent_subagent tool to delegate.',
+  ].join('\n')
+  assert.deepEqual(parseDelegationTimelineCard(raw), { raw, task: '问codex这是什么图片', targets: [{ adapterId: 'codex', label: 'Codex' }] })
+  const rows = [
+    { userAttrs: { class: 'x_userRow' }, assistantAttrs: { class: 'x_assistantRow' } },
+    { userAttrs: { 'data-chat-flow-kind': 'user' }, assistantAttrs: { 'data-chat-flow-kind': 'assistant' } },
+  ].map(({ userAttrs, assistantAttrs }) => {
+    const user = dom.body.appendChild(element(dom, 'div', userAttrs))
+    const attachments = user.appendChild(element(dom, 'div', { 'data-message-attachments': '' }))
+    const image = attachments.appendChild(element(dom, 'img', { src: '/attachments/image.png' }))
+    const caption = attachments.appendChild(element(dom, 'div', { class: 'x_preview' }))
+    caption.append(dom.createTextNode(raw))
+    const bubble = user.appendChild(element(dom, 'div', { 'data-message-bubble': '' }))
+    const code = bubble.appendChild(element(dom, 'code'))
+    const pre = bubble.appendChild(element(dom, 'pre'))
+    code.append(dom.createTextNode(raw))
+    pre.append(dom.createTextNode(raw))
+    const originalText = dom.createTextNode(raw)
+    bubble.append(originalText)
+    const assistant = dom.body.appendChild(element(dom, 'div', assistantAttrs))
+    const assistantBubble = assistant.appendChild(element(dom, 'div', { 'data-message-bubble': '' }))
+    assistantBubble.append(dom.createTextNode(raw))
+    return { user, attachments, image, caption, bubble, code, pre, originalText, assistantBubble }
+  })
+  const controller = startDelegateUiDom({
+    document: dom as never, MutationObserver: FakeObserver as never,
+    menuLabel: () => 'Delegate', popupPlaceholder: () => 'Search agents', iconUrlForAdapter: () => undefined,
+  })
+  try {
+    await nextTurn()
+    controller.refresh()
+    await nextTurn()
+    const cards = dom.querySelectorAll(`[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]`)
+    assert.equal(cards.length, rows.length)
+    for (const [index, { user, attachments, image, caption, bubble, code, pre, assistantBubble }] of rows.entries()) {
+      const card = cards[index]!
+      assert.equal(card.parentNode, bubble)
+      assert.equal(card.tagName, 'SPAN')
+      assert.equal(card.querySelector('[data-codingns-delegation-card-title]'), null)
+      assert.equal(card.querySelector('[data-codingns-delegation-card-status]'), null)
+      assert.equal(card.textContent, 'Codex 问codex这是什么图片')
+      assert.equal(card.querySelector('[data-codingns-delegation-card-task]')?.textContent, '问codex这是什么图片')
+      const badge = card.querySelector('[data-codingns-delegation-card-target="codex"]')
+      assert.equal(badge?.textContent, 'Codex')
+      assert.equal(badge?.getAttribute('title'), 'Delegation task: Codex (codex)')
+      assert.equal(user.querySelector('[data-message-attachments]'), attachments)
+      assert.equal(attachments.querySelector('img'), image)
+      for (const excluded of [caption, code, pre, assistantBubble]) assert.equal(excluded.textContent, raw)
+    }
+  } finally {
+    controller.dispose()
+  }
+  assert.equal(dom.querySelectorAll(`[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]`).length, 0)
+  for (const { bubble, originalText, attachments, image } of rows) {
+    assert.ok(bubble.childNodes.at(-1) === originalText, 'dispose restores the original text node')
+    assert.equal(originalText.textContent, raw)
+    assert.equal(attachments.querySelector('img'), image)
+  }
 })
 
 test('界面增强对不认识的菜单结构完全静默，停用后移除全部插件节点', async () => {
