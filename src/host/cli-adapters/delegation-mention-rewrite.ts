@@ -1,6 +1,8 @@
 import type { CodingNsCliAdapterDescriptor, CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
+import type { NativeAttachment } from '../../shared/attachments.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
-import { buildDelegationInstruction } from '../../shared/delegation-instruction.js'
+import { buildDelegationInstruction, DELEGATION_ATTACHMENT_NOTICE } from '../../shared/delegation-instruction.js'
+import { hostBrowserText, type HostLocale } from '../browser-text.js'
 import { isHumanUserMessage, isInjectedStepNotice } from './native-step-input.js'
 
 export interface DelegationRewriteTarget {
@@ -16,6 +18,7 @@ export interface DelegationRewriteResult {
   readonly targets: readonly DelegationRewriteTarget[]
   readonly task: string
   readonly instruction: string
+  readonly attachments: readonly NativeAttachment[]
 }
 
 export interface DelegationRewriteError {
@@ -45,6 +48,7 @@ export function delegationAdapterIds(messages: readonly CodingNsCliMessage[]): s
 export function rewriteDelegationMessages(
   messages: readonly CodingNsCliMessage[],
   catalog: readonly CodingNsCliAdapterDescriptor[],
+  locale: HostLocale = 'en',
 ): DelegationRewriteOutcome {
   const index = findLatestHumanMessage(messages)
   if (index < 0) return { kind: 'none', messages }
@@ -80,8 +84,9 @@ export function rewriteDelegationMessages(
       },
     }
   }
-  const task = parsed.text.replace(/^\/(?:delegate|委派)\s*/u, '').trim()
-  if (targets.length === 0 || task === '') {
+  const task = parsed.text.replace(/^\/(?:delegate|委派)?(?=\s|$)\s*/u, '').trim()
+  const attachments = delegationAttachments(message.content)
+  if (targets.length === 0 || (task === '' && attachments.length === 0)) {
     return {
       kind: 'error',
       error: {
@@ -91,13 +96,17 @@ export function rewriteDelegationMessages(
       },
     }
   }
-  const instruction = buildDelegationInstruction(task, targets)
-  const rewrittenMessage = replaceText(message, instruction)
+  const instruction = buildDelegationInstruction(
+    task || hostBrowserText(locale, 'delegate.attachmentTask'),
+    targets,
+    attachments.length > 0 ? DELEGATION_ATTACHMENT_NOTICE : undefined,
+  )
+  const rewrittenMessage = replaceDelegationText(message, instruction)
   const rewritten = [...messages]
   rewritten[index] = rewrittenMessage
   return {
     kind: 'rewritten',
-    value: { messages: rewritten, targets, task, instruction },
+    value: { messages: rewritten, targets, task, instruction, attachments },
   }
 }
 
@@ -114,22 +123,33 @@ function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number
 function extractText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
-  return content.filter(isRecord).map((part) => typeof part.text === 'string' ? part.text : '').join('\n')
+  return content.filter(isTextBlock).map(part => part.text).join('\n')
 }
 
-function replaceText(message: CodingNsCliMessage, text: string): CodingNsCliMessage {
-  if (typeof message.content === 'string') return { ...message, content: text }
+/** Read references already admitted by DSH in a user message. */
+function delegationAttachments(content: unknown): readonly NativeAttachment[] {
+  return Array.isArray(content) ? content.filter((part): part is NativeAttachment =>
+    isRecord(part) && (part.type === 'image' || part.type === 'file')
+    && isRecord(part.attachment) && typeof part.attachment.attachmentId === 'string'
+    && part.attachment.attachmentId !== '') : []
+}
+
+function replaceDelegationText(message: CodingNsCliMessage, text: string): CodingNsCliMessage {
   if (!Array.isArray(message.content)) return { ...message, content: text }
   let replaced = false
-  const content = message.content.map((part) => {
-    if (!isRecord(part) || typeof part.text !== 'string') return part
-    if (replaced) return { ...part, text: '' }
+  const content = message.content.flatMap((part) => {
+    if (!isTextBlock(part)) return [part]
+    if (replaced) return []
     replaced = true
-    return { ...part, text }
-  }).filter((part) => !isRecord(part) || part.text !== '')
+    return [{ ...part, text }]
+  })
   return { ...message, content: replaced ? content : [{ type: 'text', text }, ...content] }
 }
 
-function isRecord(value: unknown): value is Record<string, any> {
+function isTextBlock(part: unknown): part is { readonly text: string } {
+  return isRecord(part) && (part.type === 'text' || part.type === undefined) && typeof part.text === 'string'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

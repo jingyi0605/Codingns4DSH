@@ -3,7 +3,7 @@ import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from './native-team-subagent.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, NATIVE_SUBAGENT_TIMEOUT_MS, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from './native-subagent-dispatch.js'
-import { getDelegationModel, getSingleDelegationTarget, isDelegationTargetAllowed } from './delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { getAdapterRegistry } from './registry-holder.js'
 
 export function createAgentSubagentTool(options: { readonly nativeSessions?: CodingNsNativeSessionBridge | undefined } = {}): Record<string, unknown> {
@@ -138,11 +138,14 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
       // agent.session.header），因此必须传 exec.agent 本身；传 `{ id }` 占位对象会在
       // resolveChildDepth 抛 TypeError。这里同时要求能解析出父会话 id，供选择键去重。
       if (!hasNativeSubagentStart(native) || parentAgent === undefined || parentId === undefined || options.nativeSessions === undefined) throw new Error('DSH 原生 Subagent 能力不可用，当前 Host 未提供可续子会话')
+      const turnWatcher = watchDelegationTurn(parentId)
       const result = await dispatchNativeSubagent(native, options.nativeSessions, {
         adapterId,
         prompt,
         parentAgent,
         parentId,
+        turnWatcher,
+        delegation: getDelegationAttachmentContext(parentId, adapterId),
         ...(modelId === undefined ? {} : { modelId }),
         ...(cwd === undefined ? {} : { cwd }),
         background: args.run_in_background !== false,
@@ -150,7 +153,7 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
         // 直接拒绝式单飞守卫，否则并行调用会随机收到“创建正在进行中”。
         select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, action),
         signal: exec.signal,
-      })
+      }).finally(turnWatcher.dispose)
       if (result.background) {
         return { agent: result.adapterId, childSessionId: result.childSessionId, providerSessionId: result.childSessionId, ok: true, completed: false, status: result.status, background: true, result: result.text }
       }

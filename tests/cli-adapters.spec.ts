@@ -2568,7 +2568,11 @@ test('CLI 功能模块按会话配置接管 llm/stream，并保留默认 DSH 流
       }
     },
   }
-  const features = new FeatureRegistry({ rpc: table, events })
+  const settings = {
+    get: () => ({ ...DEFAULT_CODINGNS_SETTINGS, subagentBridge: { ...DEFAULT_CODINGNS_SETTINGS.subagentBridge, enabled: true } }),
+    watch: () => () => undefined,
+  }
+  const features = new FeatureRegistry({ rpc: table, events, settings: settings as never })
   features.register(createCliAdaptersFeature({ registry }))
   await features.start('cliAdapters')
   await table.resolve('cli/session/set')?.handler('session/set', { sessionId: 's1', adapterId: 'fake' })

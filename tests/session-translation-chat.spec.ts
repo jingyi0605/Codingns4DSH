@@ -71,22 +71,25 @@ test('alpha.3 renders ordinary and translated user content through native factor
   const dispose = registerSessionTranslationChatUi(services, { primitives: {} })
   const calls: { name: string; props: any }[] = []
   const loadImage = () => undefined
+  const image = { attachmentId: 'image', name: 'screenshot.png' }
+  const file = { attachmentId: 'file', name: 'notes.txt' }
+  const original = '@Codex<!--codingns:delegate:v1:codex:Codex--> inspect the screenshot'
   const renderFactorySlot = (name: string, props: any) => {
     calls.push({ name, props })
     return createElement('span', { 'data-native-content': true }, props.content?.text ?? 'native image')
   }
-  for (const source of [undefined, { kind: 'user', codingnsTranslationInput: inputRecord }]) {
+  for (const source of [undefined, { kind: 'user', codingnsTranslationInput: { ...inputRecord, original } }]) {
     const html = render(probe.registered.get('user')!.component, {
-      node: { id: 'user', data: { content: [{ type: 'text', text: 'message' }, { type: 'image', attachment: { attachmentId: 'image' } }], source, referenceLabels: ['session'], skillNames: ['skill'] } },
+      node: { id: 'user', data: { content: [{ type: 'text', text: original }, { type: 'image', attachment: image }, { type: 'file', attachment: file }], source, referenceLabels: ['session'], skillNames: ['skill'] } },
       renderFactorySlot, loadImage,
     })
     assert.match(html, /data-native-content/)
-    assert.match(html, /message/)
+    assert.match(html, /inspect the screenshot/)
     const call = calls.at(-1)!
     assert.equal(call.name, 'conversation.chat.user.content')
     assert.equal(call.props.loadImage, loadImage)
     assert.deepEqual(call.props.facts, { sessionLabels: ['session'], skillNames: ['skill'] })
-    assert.deepEqual(call.props.content.attachments, [{ type: 'image', image: { attachment: { attachmentId: 'image' } } }])
+    assert.deepEqual(call.props.content.attachments, [{ type: 'image', image: { attachment: image } }, { type: 'file', file }])
   }
   render(probe.registered.get('assistant-step')!.component, {
     node: { id: 'assistant', location: { kind: 'step', turn: { status: 'closed' } }, data: { status: 'settled', turn: 1, step: 1, blocks: [{ kind: 'image', attachment: { attachmentId: 'result' } }] } },
@@ -416,6 +419,7 @@ test('会话翻译渲染器在无翻译记录时仍渲染用户消息与 AI 正�
     sessionId: 'translation-chat',
   })
   assert.ok(userHtml.includes('对话测试'), `无翻译记录的用户消息必须渲染正文：${userHtml}`)
+  assert.match(userHtml, /data-message-bubble=""/u)
   assert.equal(userHtml.includes('data-codingns-translation-action'), false)
 
   // AI 正文同理：没有 codingnsTranslation 记录时也要完整渲染 text / reasoning 块。
