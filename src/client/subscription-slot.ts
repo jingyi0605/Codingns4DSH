@@ -571,7 +571,11 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
   const providerBalancePlan = providerBalance?.planName?.trim() || null
   const activeGroup = usage.activeGroupId === undefined ? undefined : usage.groups?.find((group) => group.id === usage.activeGroupId)
   const activeGroupLabel = activeGroup === undefined ? null : formatSubscriptionGroupLabel(activeGroup, t)
-  const triggerTitle = activeGroupLabel === null ? undefined : remaining === null ? activeGroupLabel : `${activeGroupLabel} · ${formatPercent(remaining)}%`
+  const groupTitle = activeGroupLabel === null ? undefined : remaining === null ? activeGroupLabel : `${activeGroupLabel} · ${formatPercent(remaining)}%`
+  // Claude Code 底部只保留百分比环；订阅等级和重置倒计时收进悬停提示，信息不丢。
+  const isCompactRing = adapterId === 'claude-code' && sub2api === undefined && deepseek === undefined && providerBalance === undefined
+  const compactTitle = isCompactRing ? formatWindowTriggerLabel(adapterId, usage.planType, resetLabel, t) : undefined
+  const triggerTitle = compactTitle === undefined ? groupTitle : groupTitle === undefined ? compactTitle : `${compactTitle} · ${groupTitle}`
   const newApiHeadline = isNewApiProvider && providerBalance !== undefined ? formatNewApiHeadline(providerBalance) : null
   // 官方余额读取器可能没有可直连的 Provider Logo；此时统一回退到当前
   // 适配器注册的内置图标，ZCode 等 Agent 不再显示空 src 的破图。
@@ -646,7 +650,7 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
       style: subscriptionTriggerStyle,
     },
       triggerContent,
-      createElement('span', { className: 'codingns4dsh-subscription-label', style: subscriptionLabelStyle },
+      !isCompactRing && createElement('span', { className: 'codingns4dsh-subscription-label', style: subscriptionLabelStyle },
         sub2api === undefined && deepseek === undefined && providerBalance === undefined
           ? formatWindowTriggerLabel(adapterId, usage.planType, resetLabel, t)
           : sub2api !== undefined ? t('usage.todayCostShort', { amount: formatSub2ApiMoney(sub2api.today.cost, sub2api.unit) }) : deepseek !== undefined || providerBalance?.r4 !== undefined ? t('usage.accountBalance') : isNewApiProvider ? providerName : providerBalancePlan ?? t('usage.officialRemaining'),

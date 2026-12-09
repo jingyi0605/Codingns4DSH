@@ -570,7 +570,7 @@ async function waitForTrigger(view: SlotView): Promise<Element> {
   return findElement(view.render(), (props) => props.className === 'codingns4dsh-subscription-trigger') ?? trigger
 }
 
-test('Claude Code 入口标出订阅等级，弹层按模型分组显示周额度', async (t) => {
+test('Claude Code 入口只显示百分比环，订阅等级放悬停提示，弹层按模型分组显示周额度', async (t) => {
   const { mount } = registerSlot(t)
   const window = (remainingPercent: number) => ({ usedPercent: 100 - remainingPercent, remainingPercent, windowDurationMins: null, resetsAt: null })
   const view = mount({
@@ -592,7 +592,8 @@ test('Claude Code 入口标出订阅等级，弹层按模型分组显示周额�
     }),
   })
   const trigger = await waitForTrigger(view)
-  assert.match(textOf(trigger), /Max 20x · 订阅余量/u)
+  assert.doesNotMatch(textOf(trigger), /订阅余量|Max 20x/u, '底部只显示百分比环，不再带文字标签')
+  assert.match(String(trigger.props?.title), /Max 20x · 订阅余量/u, '订阅等级收进悬停提示')
   ;(trigger.props!.onClick as () => void)()
   const popover = textOf(renderPopoverContent(view.render()))
   assert.match(popover, /Max 20x.*全部模型.*周额度.*Opus.*周额度/u)
