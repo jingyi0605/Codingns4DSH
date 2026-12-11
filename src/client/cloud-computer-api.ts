@@ -5,8 +5,10 @@ import {
   type CloudComputerLocalDockerEnv,
   type CloudComputerLocalInstallInput,
   type CloudComputerLocalInstallStatus,
+  type CloudComputerLocalUpgradeStatus,
   type CloudComputerScheme,
   type CloudComputerSessionBindingSnapshot,
+  type CloudComputerVersionCheckResult,
   type ComputerDesktopAppName,
   type DesktopActionStep,
   type DesktopSessionInfo,
@@ -73,6 +75,17 @@ export interface CloudComputerManagementApi {
   installLocal(input?: CloudComputerLocalInstallInput, signal?: AbortSignal): Promise<CloudComputerClientRecord>
   getLocalInstallStatus(signal?: AbortSignal): Promise<CloudComputerLocalInstallStatus>
   controlLocal(computerId: string, action: CloudComputerLocalContainerAction): Promise<CloudComputerClientRecord>
+  checkVersion(
+    computerId: string,
+    options?: { readonly refreshRemote?: boolean; readonly probeLive?: boolean },
+    signal?: AbortSignal,
+  ): Promise<CloudComputerVersionCheckResult>
+  upgradeLocal(
+    computerId: string,
+    options?: { readonly image?: string; readonly targetVersion?: string },
+    signal?: AbortSignal,
+  ): Promise<CloudComputerClientRecord>
+  getLocalUpgradeStatus(signal?: AbortSignal): Promise<CloudComputerLocalUpgradeStatus>
   listSessions(computerId: string, signal?: AbortSignal): Promise<readonly DesktopSessionInfo[]>
   createSession(
     computerId: string,
@@ -160,6 +173,27 @@ export function createCloudComputerManagementApi(rpc: CodingNsRpcClient): CloudC
     installLocal: (input, signal) => call('cloudComputer/local/install', input ?? {}, signal),
     getLocalInstallStatus: (signal) => call('cloudComputer/local/installStatus', {}, signal),
     controlLocal: (computerId, action) => call('cloudComputer/local/action', { computerId, action }),
+    checkVersion: (computerId, options, signal) =>
+      call(
+        'cloudComputer/version/check',
+        {
+          computerId,
+          ...(options?.refreshRemote !== undefined ? { refreshRemote: options.refreshRemote } : {}),
+          ...(options?.probeLive !== undefined ? { probeLive: options.probeLive } : {}),
+        },
+        signal,
+      ),
+    upgradeLocal: (computerId, options, signal) =>
+      call(
+        'cloudComputer/local/upgrade',
+        {
+          computerId,
+          ...(options?.image !== undefined ? { image: options.image } : {}),
+          ...(options?.targetVersion !== undefined ? { targetVersion: options.targetVersion } : {}),
+        },
+        signal,
+      ),
+    getLocalUpgradeStatus: (signal) => call('cloudComputer/local/upgradeStatus', {}, signal),
     listSessions: (computerId, signal) => call('cloudComputer/sessions/list', { computerId }, signal),
     createSession: (computerId, input) => call('cloudComputer/sessions/create', { computerId, ...input }),
     closeSession: (computerId, sessionId) =>

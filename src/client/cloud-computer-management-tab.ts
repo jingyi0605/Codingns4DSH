@@ -1,4 +1,5 @@
 import {
+  CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND,
   CLOUD_COMPUTER_DEFAULT_CPUS,
   CLOUD_COMPUTER_DEFAULT_IMAGE,
   CLOUD_COMPUTER_DEFAULT_MEMORY_LIMIT,
@@ -9,10 +10,13 @@ import {
   CLOUD_COMPUTER_ERROR_CODES,
   CLOUD_COMPUTER_RESOLUTION_PRESETS,
   buildCloudComputerDockerRunCommand,
+  buildCloudComputerDockerUpgradeCommand,
+  deriveCloudComputerVolumePrefix,
   type CloudComputerClientRecord,
   type CloudComputerLocalContainerAction,
   type CloudComputerLocalDockerEnv,
   type CloudComputerScheme,
+  type CloudComputerVersionCheckResult,
   type ComputerDesktopAppName,
   type DesktopActionStep,
   type DesktopSessionInfo,
@@ -59,6 +63,7 @@ interface CloudComputerUiState {
   selectedComputerId: string | undefined
   sessions: readonly DesktopSessionInfo[]
   sessionsByComputer: Map<string, readonly DesktopSessionInfo[]>
+  versionByComputer: Map<string, CloudComputerVersionCheckResult>
   expandedComputers: Set<string>
   knownComputers: Set<string>
   selectedSessionId: string
@@ -496,6 +501,7 @@ function mountCloudComputerWindow(params: {
     selectedComputerId: params.initialComputerId,
     sessions: [],
     sessionsByComputer: new Map(),
+    versionByComputer: new Map(),
     expandedComputers: new Set(),
     knownComputers: new Set(),
     selectedSessionId: params.initialSessionId ?? CLOUD_COMPUTER_DEFAULT_SESSION_ID,
@@ -2485,9 +2491,19 @@ function mountCloudComputerWindow(params: {
         topRow.append(badge)
       }
 
+      const versionInfo = state.versionByComputer.get(record.id)
+      const displayVersion = record.daemonVersion ?? versionInfo?.currentVersion ?? null
       const meta = dom.createElement('div')
-      meta.textContent = `${record.host}:${record.port} · ${computerStatusText(record.status, t)}`
-      meta.title = `${record.scheme}://${record.host}:${record.port}`
+      meta.setAttribute('data-codingns-cc-card-meta', record.id)
+      const metaParts = [`${record.host}:${record.port}`]
+      if (record.status !== 'ready') {
+        metaParts.push(computerStatusText(record.status, t))
+      }
+      if (displayVersion) {
+        metaParts.push(`v${displayVersion}`)
+      }
+      meta.textContent = metaParts.join(' · ')
+      meta.title = `${record.scheme}://${record.host}:${record.port}${displayVersion ? ` (v${displayVersion})` : ''}`
       Object.assign(meta.style, {
         color: dshThemeColor.labelSecondary,
         fontSize: '10px',
@@ -2498,6 +2514,29 @@ function mountCloudComputerWindow(params: {
       })
 
       card.append(topRow, meta)
+      if (versionInfo?.updateAvailable === true) {
+        const updateRow = dom.createElement('div')
+        Object.assign(updateRow.style, { paddingLeft: '22px', marginTop: '1px' })
+        const updateBadge = dom.createElement('button')
+        updateBadge.type = 'button'
+        updateBadge.setAttribute('data-codingns-cc-update-badge', record.id)
+        updateBadge.textContent = t('cloudComputer.versionUpdateBadge', { version: versionInfo.latestVersion })
+        Object.assign(updateBadge.style, {
+          padding: '1px 6px',
+          borderRadius: '999px',
+          fontSize: '9.5px',
+          fontWeight: '600',
+          border: `1px solid ${dshThemeColor.accent}`,
+          background: dshThemeColor.surfaceSubtle,
+          color: dshThemeColor.accent,
+          cursor: 'pointer',
+        })
+        updateBadge.addEventListener('click', () => {
+          openUpgradeDialog(record)
+        })
+        updateRow.append(updateBadge)
+        card.append(updateRow)
+      }
       if (record.lastErrorCode) {
         const err = dom.createElement('div')
         err.textContent = t('cloudComputer.lastError', { message: record.lastErrorCode })
@@ -2555,6 +2594,7 @@ function mountCloudComputerWindow(params: {
             ...(choice.removeVolumes ? { removeVolumes: true } : {}),
           })
           state.sessionsByComputer.delete(target.id)
+          state.versionByComputer.delete(target.id)
           state.expandedComputers.delete(target.id)
           state.knownComputers.delete(target.id)
           if (state.selectedComputerId === target.id) {
@@ -2694,6 +2734,53 @@ function mountCloudComputerWindow(params: {
       }, { compact: true })
       restartBtn.setAttribute('data-codingns-cc-restart', record.id)
 
+      const openUpgradeDialog = (target: CloudComputerClientRecord): void => {
+        setActivePopover(null)
+        openUpgradeComputerDialog({
+          dom,
+          overlay,
+          api,
+          t,
+          record: target,
+          initialInfo: state.versionByComputer.get(target.id),
+          onVersionChecked: (info) => {
+            if (state.disposed) return
+            state.versionByComputer.set(target.id, info)
+            renderComputers()
+          },
+          onUpgraded: async (upgraded) => {
+            if (state.disposed) return
+            state.versionByComputer.delete(upgraded.id)
+            if (state.selectedComputerId === upgraded.id) {
+              state.controlling = false
+              state.expectedRevision = undefined
+              stopHeartbeat()
+            }
+            setNotice(
+              t('cloudComputer.upgradeLocalDone', {
+                name: upgraded.displayName,
+                version: upgraded.daemonVersion ?? '',
+              }),
+              'success',
+              { autoClear: true },
+            )
+            await refreshAll()
+            if (!state.disposed && state.selectedComputerId === upgraded.id) {
+              state.streamMode = 'mjpeg'
+              syncFrameStream(true)
+              renderViewerStatus()
+            }
+          },
+        })
+      }
+
+      const upgradeBtn = versionInfo?.updateAvailable === true
+        ? iconButton(dom, 'upgrade', t('cloudComputer.versionCheckButton'), () => {
+            openUpgradeDialog(record)
+          }, { compact: true, primary: true })
+        : undefined
+      upgradeBtn?.setAttribute('data-codingns-cc-upgrade', record.id)
+
       const editBtn = iconButton(dom, 'edit', t('cloudComputer.editComputer'), () => {
         setActivePopover(null)
         const computerSessions = state.sessionsByComputer.get(record.id) ?? (selected ? state.sessions : [])
@@ -2729,7 +2816,11 @@ function mountCloudComputerWindow(params: {
         requestDeleteComputer(record)
       }, { compact: true, danger: true })
       removeBtn.setAttribute('data-codingns-cc-remove', record.id)
-      actions.append(checkBtn, restartBtn, editBtn, removeBtn)
+      if (upgradeBtn !== undefined) {
+        actions.append(checkBtn, upgradeBtn, restartBtn, editBtn, removeBtn)
+      } else {
+        actions.append(checkBtn, restartBtn, editBtn, removeBtn)
+      }
       card.append(actions)
       treeGroup.append(card)
 
@@ -3228,6 +3319,18 @@ function mountCloudComputerWindow(params: {
       if (otherComputers.length > 0) {
         await Promise.allSettled(otherComputers.map((item) => refreshComputerSessions(item.id)))
         if (!state.disposed) renderComputers()
+      }
+      if (typeof api.checkVersion === 'function' && computers.length > 0) {
+        void Promise.allSettled(
+          computers.map(async (item) => {
+            const info = await api.checkVersion(item.id, { probeLive: false }, lifetime.signal)
+            if (!state.disposed) {
+              state.versionByComputer.set(item.id, info)
+            }
+          }),
+        ).then(() => {
+          if (!state.disposed) renderComputers()
+        })
       }
       renderViewerStatus()
     } catch (error) {
@@ -4270,6 +4373,536 @@ function openLocalInstallDialog(params: {
   void detectEnvironment()
 }
 
+function openUpgradeComputerDialog(params: {
+  readonly dom: Document
+  readonly overlay: HTMLElement
+  readonly api: CloudComputerManagementApi
+  readonly t: CodingNsTranslator
+  readonly record: CloudComputerClientRecord
+  readonly initialInfo?: CloudComputerVersionCheckResult | undefined
+  readonly onVersionChecked: (info: CloudComputerVersionCheckResult) => void
+  readonly onUpgraded: (upgraded: CloudComputerClientRecord) => void | Promise<void>
+}): void {
+  const { dom, overlay, api, t, record, initialInfo, onVersionChecked, onUpgraded } = params
+  const dialogOverlay = dom.createElement('div')
+  dialogOverlay.setAttribute('data-codingns-cc-upgrade-dialog', record.id)
+  dialogOverlay.setAttribute('role', 'dialog')
+  dialogOverlay.setAttribute('aria-modal', 'true')
+  Object.assign(dialogOverlay.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '10002',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '16px',
+    background: 'rgba(15, 23, 42, 0.56)',
+    boxSizing: 'border-box',
+  })
+
+  const box = dom.createElement('div')
+  Object.assign(box.style, {
+    width: 'min(540px, 100%)',
+    maxHeight: '90vh',
+    overflowY: 'auto',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    padding: '16px',
+    borderRadius: '10px',
+    border: `1px solid ${dshThemeColor.border}`,
+    background: dshThemeColor.cardBackground,
+    color: dshThemeColor.labelPrimary,
+    boxShadow: '0 20px 56px rgba(0, 0, 0, 0.34)',
+  })
+
+  const heading = dom.createElement('h3')
+  heading.textContent = t('cloudComputer.versionDialogTitle')
+  Object.assign(heading.style, { margin: '0', fontSize: '15px', fontWeight: '600' })
+
+  const subtitle = dom.createElement('div')
+  subtitle.textContent = `${record.displayName} (${record.scheme}://${record.host}:${record.port})`
+  Object.assign(subtitle.style, { fontSize: '12px', color: dshThemeColor.labelSecondary })
+
+  const summaryBox = dom.createElement('div')
+  summaryBox.setAttribute('data-codingns-cc-version-summary', '')
+  Object.assign(summaryBox.style, {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    padding: '10px 12px',
+    borderRadius: '8px',
+    border: `1px solid ${dshThemeColor.border}`,
+    background: dshThemeColor.surfaceSubtle,
+    fontSize: '12px',
+  })
+
+  const makeMetaLine = (labelText: string, attr: string): { readonly row: HTMLElement; readonly valueEl: HTMLElement } => {
+    const row = dom.createElement('div')
+    Object.assign(row.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' })
+    const labelEl = dom.createElement('span')
+    labelEl.textContent = labelText
+    labelEl.style.color = dshThemeColor.labelSecondary
+    const valueEl = dom.createElement('span')
+    valueEl.setAttribute(attr, '')
+    valueEl.style.fontWeight = '600'
+    valueEl.style.wordBreak = 'break-all'
+    row.append(labelEl, valueEl)
+    return { row, valueEl }
+  }
+
+  const currentLine = makeMetaLine(t('cloudComputer.versionCurrentLabel'), 'data-codingns-cc-version-current')
+  const latestLine = makeMetaLine(t('cloudComputer.versionLatestLabel'), 'data-codingns-cc-version-latest')
+  const imageLine = makeMetaLine(t('cloudComputer.versionTargetImageLabel'), 'data-codingns-cc-version-image')
+
+  const statusBanner = dom.createElement('div')
+  statusBanner.setAttribute('data-codingns-cc-version-status', '')
+  Object.assign(statusBanner.style, {
+    padding: '7px 10px',
+    borderRadius: '6px',
+    border: `1px solid ${dshThemeColor.border}`,
+    background: dshThemeColor.cardBackground,
+    fontSize: '12px',
+    lineHeight: '1.4',
+  })
+
+  const releaseLinkRow = dom.createElement('div')
+  releaseLinkRow.hidden = true
+  const releaseLink = dom.createElement('a')
+  releaseLink.setAttribute('data-codingns-cc-version-release-link', '')
+  releaseLink.target = '_blank'
+  releaseLink.rel = 'noopener noreferrer'
+  releaseLink.textContent = t('cloudComputer.upgradeReleaseLink')
+  Object.assign(releaseLink.style, {
+    fontSize: '11.5px',
+    color: dshThemeColor.accent,
+    textDecoration: 'underline',
+  })
+  releaseLinkRow.append(releaseLink)
+
+  summaryBox.append(currentLine.row, latestLine.row, imageLine.row, statusBanner, releaseLinkRow)
+
+  const preserveHint = dom.createElement('div')
+  preserveHint.textContent = t('cloudComputer.upgradePreservesDataHint')
+  Object.assign(preserveHint.style, {
+    fontSize: '11.5px',
+    lineHeight: '1.45',
+    color: dshThemeColor.labelSecondary,
+  })
+
+  const progressBox = dom.createElement('div')
+  progressBox.setAttribute('data-codingns-cc-upgrade-progress', '')
+  progressBox.hidden = true
+  Object.assign(progressBox.style, {
+    padding: '8px 10px',
+    borderRadius: '6px',
+    border: `1px solid ${dshThemeColor.accent}`,
+    background: dshThemeColor.surfaceSubtle,
+    color: dshThemeColor.labelPrimary,
+    fontSize: '12px',
+    lineHeight: '1.45',
+  })
+
+  const errorBox = dom.createElement('div')
+  errorBox.setAttribute('data-codingns-cc-upgrade-error', '')
+  errorBox.hidden = true
+  Object.assign(errorBox.style, {
+    fontSize: '12px',
+    color: dshThemeColor.error,
+    lineHeight: '1.4',
+  })
+
+  let activeInfo: CloudComputerVersionCheckResult | undefined = initialInfo
+  let closed = false
+  let busy = false
+  let statusTimer: ReturnType<typeof setInterval> | undefined
+
+  const cleanup = (): void => {
+    if (closed) return
+    closed = true
+    if (statusTimer !== undefined) {
+      clearInterval(statusTimer)
+      statusTimer = undefined
+    }
+    dialogOverlay.remove()
+  }
+
+  const copyCommand = (text: string, button: HTMLButtonElement, defaultLabel: string): void => {
+    const clipboard = (dom.defaultView?.navigator as { readonly clipboard?: { writeText(v: string): Promise<void> } } | undefined)?.clipboard
+    void clipboard?.writeText(text).catch(() => undefined)
+    button.textContent = t('cloudComputer.remoteDeployCopied')
+    setTimeout(() => {
+      if (!closed) button.textContent = defaultLabel
+    }, 1500)
+  }
+
+  const cmdPre = dom.createElement('pre')
+  cmdPre.setAttribute('data-codingns-cc-upgrade-command', '')
+  Object.assign(cmdPre.style, {
+    margin: '0',
+    padding: '8px',
+    borderRadius: '6px',
+    border: `1px solid ${dshThemeColor.border}`,
+    background: dshThemeColor.surfaceSubtle,
+    color: dshThemeColor.labelPrimary,
+    fontSize: '10.5px',
+    lineHeight: '1.45',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-all',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    userSelect: 'all',
+  })
+
+  const composePre = dom.createElement('pre')
+  composePre.setAttribute('data-codingns-cc-upgrade-compose-command', '')
+  composePre.textContent = initialInfo?.composeUpgradeCommand || CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND
+  Object.assign(composePre.style, {
+    margin: '0',
+    padding: '8px',
+    borderRadius: '6px',
+    border: `1px solid ${dshThemeColor.border}`,
+    background: dshThemeColor.surfaceSubtle,
+    color: dshThemeColor.labelPrimary,
+    fontSize: '10.5px',
+    lineHeight: '1.45',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-all',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    userSelect: 'all',
+  })
+
+  const defaultContainerName =
+    record.localDocker?.containerName ||
+    (record.port !== CLOUD_COMPUTER_DEFAULT_PORT
+      ? `dsh-cloud-computer-${record.port}`
+      : 'dsh-cloud-computer')
+  const defaultVolumePrefix =
+    record.localDocker?.volumePrefix || deriveCloudComputerVolumePrefix(defaultContainerName)
+
+  const containerNameField = labeledInput(
+    dom,
+    t('cloudComputer.upgradeRemoteContainerLabel'),
+    'text',
+    'data-codingns-cc-upgrade-container-name',
+    defaultContainerName,
+  )
+  const volumePrefixField = labeledInput(
+    dom,
+    t('cloudComputer.upgradeRemoteVolumePrefixLabel'),
+    'text',
+    'data-codingns-cc-upgrade-volume-prefix',
+    defaultVolumePrefix,
+  )
+  let volumePrefixManuallyEdited = false
+
+  const refreshManualCommand = (): void => {
+    const targetImage = activeInfo?.targetImage || CLOUD_COMPUTER_DEFAULT_IMAGE
+    const containerName = containerNameField.input.value.trim() || defaultContainerName
+    const volumePrefix = volumePrefixField.input.value.trim() || deriveCloudComputerVolumePrefix(containerName)
+    cmdPre.textContent = buildCloudComputerDockerUpgradeCommand({
+      image: targetImage,
+      containerName,
+      volumePrefix,
+      port: record.localDocker?.port ?? record.port,
+      ...(record.localDocker
+        ? {
+            memoryLimit: record.localDocker.memoryLimit,
+            cpus: record.localDocker.cpus,
+            bindHost: '127.0.0.1',
+          }
+        : {}),
+      ...(record.screenWidth !== undefined ? { screenWidth: record.screenWidth } : {}),
+      ...(record.screenHeight !== undefined ? { screenHeight: record.screenHeight } : {}),
+    })
+    composePre.textContent = activeInfo?.composeUpgradeCommand || CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND
+  }
+
+  containerNameField.input.addEventListener('input', () => {
+    if (!volumePrefixManuallyEdited) {
+      volumePrefixField.input.value = deriveCloudComputerVolumePrefix(
+        containerNameField.input.value.trim() || defaultContainerName,
+      )
+    }
+    refreshManualCommand()
+  })
+  volumePrefixField.input.addEventListener('input', () => {
+    volumePrefixManuallyEdited = volumePrefixField.input.value.trim() !== ''
+    refreshManualCommand()
+  })
+
+  const copyCmdBtn = styledButton(dom, t('cloudComputer.upgradeCopyCommand'), () => {
+    copyCommand(cmdPre.textContent ?? '', copyCmdBtn, t('cloudComputer.upgradeCopyCommand'))
+  })
+  copyCmdBtn.setAttribute('data-codingns-cc-upgrade-copy', '')
+
+  const copyComposeBtn = styledButton(dom, t('cloudComputer.remoteDeployCopy'), () => {
+    copyCommand(composePre.textContent ?? '', copyComposeBtn, t('cloudComputer.remoteDeployCopy'))
+  })
+  copyComposeBtn.setAttribute('data-codingns-cc-upgrade-compose-copy', '')
+
+  let upgradeLocalBtn: HTMLButtonElement | undefined
+
+  const renderInfo = (info: CloudComputerVersionCheckResult | undefined): void => {
+    activeInfo = info
+    if (info === undefined) {
+      currentLine.valueEl.textContent = record.daemonVersion ? `v${record.daemonVersion}` : t('cloudComputer.versionUnknown')
+      latestLine.valueEl.textContent = '…'
+      imageLine.valueEl.textContent = record.localDocker?.image || CLOUD_COMPUTER_DEFAULT_IMAGE
+      statusBanner.textContent = t('cloudComputer.versionChecking')
+      statusBanner.style.borderColor = dshThemeColor.border
+      statusBanner.style.color = dshThemeColor.labelSecondary
+      releaseLinkRow.hidden = true
+      refreshManualCommand()
+      return
+    }
+    const shaSuffix = info.currentBuildSha ? ` (${info.currentBuildSha})` : ''
+    currentLine.valueEl.textContent = info.currentVersion
+      ? `v${info.currentVersion}${shaSuffix}`
+      : t('cloudComputer.versionUnknown')
+    const sourceLabel =
+      info.latestSource === 'remote'
+        ? t('cloudComputer.versionSourceRemote')
+        : t('cloudComputer.versionSourceBundled')
+    latestLine.valueEl.textContent = `v${info.latestVersion} (${sourceLabel})`
+    imageLine.valueEl.textContent = info.targetImage
+
+    if (info.status === 'update-available') {
+      statusBanner.textContent = t('cloudComputer.versionStatusUpdateAvailable', {
+        current: info.currentVersion ?? t('cloudComputer.versionUnknown'),
+        latest: info.latestVersion,
+      })
+      statusBanner.style.borderColor = dshThemeColor.accent
+      statusBanner.style.color = dshThemeColor.accent
+    } else if (info.status === 'up-to-date') {
+      statusBanner.textContent = t('cloudComputer.versionStatusUpToDate', {
+        current: info.currentVersion ?? info.latestVersion,
+      })
+      statusBanner.style.borderColor = dshThemeColor.success
+      statusBanner.style.color = dshThemeColor.success
+    } else if (info.status === 'ahead') {
+      statusBanner.textContent = t('cloudComputer.versionStatusAhead', {
+        current: info.currentVersion ?? '',
+        latest: info.latestVersion,
+      })
+      statusBanner.style.borderColor = dshThemeColor.border
+      statusBanner.style.color = dshThemeColor.labelPrimary
+    } else {
+      statusBanner.textContent = t('cloudComputer.versionStatusUnknown')
+      statusBanner.style.borderColor = dshThemeColor.border
+      statusBanner.style.color = dshThemeColor.labelSecondary
+    }
+
+    if (info.releaseUrl) {
+      releaseLink.href = info.releaseUrl
+      releaseLinkRow.hidden = false
+    } else {
+      releaseLinkRow.hidden = true
+    }
+
+    if (upgradeLocalBtn !== undefined && !busy) {
+      upgradeLocalBtn.textContent = info.updateAvailable
+        ? t('cloudComputer.upgradeLocalButton')
+        : t('cloudComputer.upgradeLocalReinstallButton')
+    }
+    refreshManualCommand()
+  }
+
+  const runVersionCheck = async (refreshRemote: boolean): Promise<void> => {
+    if (typeof api.checkVersion !== 'function') return
+    errorBox.hidden = true
+    recheckBtn.disabled = true
+    if (activeInfo === undefined || refreshRemote) {
+      statusBanner.textContent = t('cloudComputer.versionChecking')
+    }
+    try {
+      const info = await api.checkVersion(record.id, { refreshRemote, probeLive: true })
+      if (closed) return
+      renderInfo(info)
+      onVersionChecked(info)
+    } catch (error) {
+      if (closed) return
+      errorBox.textContent = t('cloudComputer.saveFailed', { message: errorText(error) })
+      errorBox.hidden = false
+    } finally {
+      if (!closed) recheckBtn.disabled = busy
+    }
+  }
+
+  const recheckBtn = styledButton(dom, t('cloudComputer.versionRecheck'), () => {
+    void runVersionCheck(true)
+  })
+  recheckBtn.setAttribute('data-codingns-cc-version-recheck', '')
+
+  const closeBtn = styledButton(dom, t('cloudComputer.close'), () => {
+    if (!busy) cleanup()
+  })
+  closeBtn.setAttribute('data-codingns-cc-upgrade-close', '')
+
+  const formatUpgradeStage = (stage: string, fallback: string): string => {
+    switch (stage) {
+      case 'pulling':
+        return t('cloudComputer.upgradeStagePulling')
+      case 'stopping':
+        return t('cloudComputer.upgradeStageStopping')
+      case 'recreating':
+        return t('cloudComputer.upgradeStageRecreating')
+      case 'waiting':
+        return t('cloudComputer.upgradeStageWaiting')
+      case 'verifying':
+        return t('cloudComputer.upgradeStageVerifying')
+      case 'rolling_back':
+        return t('cloudComputer.upgradeStageRollingBack')
+      default:
+        return fallback || t('cloudComputer.upgradeLocalRunning')
+    }
+  }
+
+  box.append(heading, subtitle, summaryBox, preserveHint)
+
+  if (record.localDocker) {
+    const manualDetails = dom.createElement('details')
+    Object.assign(manualDetails.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '6px',
+      fontSize: '12px',
+    })
+    const manualSummary = dom.createElement('summary')
+    manualSummary.textContent = t('cloudComputer.upgradeManualToggle')
+    manualSummary.style.cursor = 'pointer'
+    manualSummary.style.color = dshThemeColor.labelSecondary
+    const manualBody = dom.createElement('div')
+    Object.assign(manualBody.style, { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' })
+    manualBody.append(cmdPre, copyCmdBtn)
+    manualDetails.append(manualSummary, manualBody)
+    box.append(progressBox, errorBox, manualDetails)
+
+    upgradeLocalBtn = styledButton(
+      dom,
+      initialInfo?.updateAvailable
+        ? t('cloudComputer.upgradeLocalButton')
+        : t('cloudComputer.upgradeLocalReinstallButton'),
+      () => {
+        if (busy || typeof api.upgradeLocal !== 'function') return
+        busy = true
+        errorBox.hidden = true
+        progressBox.hidden = false
+        progressBox.textContent = t('cloudComputer.upgradeStagePulling')
+        upgradeLocalBtn!.disabled = true
+        upgradeLocalBtn!.textContent = t('cloudComputer.upgradeLocalRunning')
+        recheckBtn.disabled = true
+        closeBtn.disabled = true
+
+        if (typeof api.getLocalUpgradeStatus === 'function') {
+          statusTimer = setInterval(() => {
+            if (closed) return
+            void api.getLocalUpgradeStatus().then((status) => {
+              if (closed) return
+              if (status.stage !== 'idle' && status.stage !== 'error') {
+                progressBox.textContent = formatUpgradeStage(status.stage, status.message)
+              }
+            }).catch(() => undefined)
+          }, 600)
+        }
+
+        void api.upgradeLocal(record.id, {
+          ...(activeInfo?.targetImage ? { image: activeInfo.targetImage } : {}),
+          ...(activeInfo?.latestVersion ? { targetVersion: activeInfo.latestVersion } : {}),
+        }).then(async (upgraded) => {
+          if (closed) return
+          cleanup()
+          await onUpgraded(upgraded)
+        }).catch((error) => {
+          if (closed) return
+          if (statusTimer !== undefined) {
+            clearInterval(statusTimer)
+            statusTimer = undefined
+          }
+          busy = false
+          progressBox.hidden = true
+          errorBox.textContent = t('cloudComputer.saveFailed', { message: errorText(error) })
+          errorBox.hidden = false
+          upgradeLocalBtn!.disabled = false
+          upgradeLocalBtn!.textContent = activeInfo?.updateAvailable
+            ? t('cloudComputer.upgradeLocalButton')
+            : t('cloudComputer.upgradeLocalReinstallButton')
+          recheckBtn.disabled = false
+          closeBtn.disabled = false
+        })
+      },
+      { primary: true },
+    )
+    upgradeLocalBtn.setAttribute('data-codingns-cc-upgrade-local-submit', '')
+  } else {
+    const remoteSection = dom.createElement('div')
+    remoteSection.setAttribute('data-codingns-cc-upgrade-remote-section', '')
+    Object.assign(remoteSection.style, { display: 'flex', flexDirection: 'column', gap: '8px' })
+
+    const remoteTitle = dom.createElement('strong')
+    remoteTitle.textContent = t('cloudComputer.upgradeRemoteHeading')
+    remoteTitle.style.fontSize = '12.5px'
+
+    const remoteHint = dom.createElement('div')
+    remoteHint.textContent = t('cloudComputer.upgradeRemoteHint')
+    Object.assign(remoteHint.style, { fontSize: '11.5px', color: dshThemeColor.labelSecondary, lineHeight: '1.45' })
+
+    const paramsRow = dom.createElement('div')
+    Object.assign(paramsRow.style, { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' })
+    paramsRow.append(containerNameField.wrapper, volumePrefixField.wrapper)
+
+    const composeTitle = dom.createElement('strong')
+    composeTitle.textContent = t('cloudComputer.upgradeComposeHeading')
+    composeTitle.style.fontSize = '12px'
+
+    const dockerActions = dom.createElement('div')
+    Object.assign(dockerActions.style, { display: 'flex', justifyContent: 'flex-start' })
+    dockerActions.append(copyCmdBtn)
+
+    const composeActions = dom.createElement('div')
+    Object.assign(composeActions.style, { display: 'flex', justifyContent: 'flex-start' })
+    composeActions.append(copyComposeBtn)
+
+    remoteSection.append(
+      remoteTitle,
+      remoteHint,
+      paramsRow,
+      cmdPre,
+      dockerActions,
+      composeTitle,
+      composePre,
+      composeActions,
+    )
+    box.append(errorBox, remoteSection)
+  }
+
+  const footer = dom.createElement('div')
+  Object.assign(footer.style, {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '8px',
+    marginTop: '4px',
+  })
+  const footerRight = dom.createElement('div')
+  Object.assign(footerRight.style, { display: 'flex', alignItems: 'center', gap: '8px' })
+  if (upgradeLocalBtn !== undefined) {
+    footerRight.append(closeBtn, upgradeLocalBtn)
+  } else {
+    footerRight.append(closeBtn)
+  }
+  footer.append(recheckBtn, footerRight)
+  box.append(footer)
+
+  dialogOverlay.append(box)
+  dialogOverlay.addEventListener('click', (event) => {
+    if (event.target === dialogOverlay && !busy) cleanup()
+  })
+  overlay.append(dialogOverlay)
+
+  renderInfo(initialInfo)
+  void runVersionCheck(false)
+}
+
 function openDeleteComputerDialog(params: {
   readonly dom: Document
   readonly overlay: HTMLElement
@@ -4654,6 +5287,7 @@ type CloudComputerIconName =
   | 'restart'
   | 'plus'
   | 'download'
+  | 'upgrade'
   | 'link'
   | 'pip'
   | 'zoomIn'
@@ -4858,6 +5492,11 @@ function createToolbarIconSvg(dom: Document, name: CloudComputerIconName, size: 
       add('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' })
       add('polyline', { points: '7 10 12 15 17 10' })
       add('line', { x1: '12', y1: '15', x2: '12', y2: '3' })
+      break
+    case 'upgrade':
+      add('circle', { cx: '12', cy: '12', r: '9' })
+      add('polyline', { points: '8 12 12 8 16 12' })
+      add('line', { x1: '12', y1: '16', x2: '12', y2: '8' })
       break
     case 'link':
       add('path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' })
