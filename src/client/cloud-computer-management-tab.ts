@@ -97,6 +97,43 @@ const CLOUD_COMPUTER_INTERACTION_CSS = `
   0% { transform: translateX(-100%); }
   100% { transform: translateX(260%); }
 }
+[data-codingns-cc-modal] [data-codingns-cc-layout] {
+  transition: grid-template-columns 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-codingns-cc-modal] [data-codingns-cc-sidebar] {
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    border-width 180ms ease,
+    opacity 180ms ease,
+    visibility 0s linear 0s;
+}
+[data-codingns-cc-modal] [data-codingns-cc-sidebar][data-collapsed="true"] {
+  pointer-events: none;
+  visibility: hidden;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    border-width 180ms ease,
+    opacity 160ms ease,
+    visibility 0s linear 240ms;
+}
+[data-codingns-cc-modal] [data-codingns-cc-sidebar-inner] {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  will-change: transform, opacity;
+}
+[data-codingns-cc-modal][data-mobile="false"] [data-codingns-cc-sidebar][data-collapsed="true"] [data-codingns-cc-sidebar-inner] {
+  transform: translateX(-14px);
+  opacity: 0;
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-sidebar][data-collapsed="true"] [data-codingns-cc-sidebar-inner] {
+  transform: translateY(-8px);
+  opacity: 0;
+}
 [data-codingns-cc-modal] [data-codingns-cc-frame-img] {
   transition: filter 240ms ease, transform 240ms ease, opacity 240ms ease;
 }
@@ -231,7 +268,10 @@ const CLOUD_COMPUTER_INTERACTION_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   [data-codingns-cc-modal] button,
-  [data-codingns-cc-modal] [data-codingns-cc-tree-session] {
+  [data-codingns-cc-modal] [data-codingns-cc-tree-session],
+  [data-codingns-cc-modal] [data-codingns-cc-layout],
+  [data-codingns-cc-modal] [data-codingns-cc-sidebar],
+  [data-codingns-cc-modal] [data-codingns-cc-sidebar-inner] {
     transition: none !important;
     transform: none !important;
   }
@@ -301,12 +341,14 @@ export function startCloudComputerManagementPanel(
     })
 
     const dialog = dom.createElement('div')
+    dialog.setAttribute('data-codingns-cc-dialog', '')
     Object.assign(dialog.style, {
       width: 'min(1260px, 100%)',
+      height: 'min(860px, 92vh)',
       maxHeight: '94vh',
       display: 'flex',
       flexDirection: 'column',
-      padding: '12px 14px',
+      padding: '0',
       borderRadius: '12px',
       border: `1px solid ${dshThemeColor.border}`,
       background: dshThemeColor.pageBackground,
@@ -317,24 +359,26 @@ export function startCloudComputerManagementPanel(
     })
 
     const header = dom.createElement('header')
+    header.setAttribute('data-codingns-cc-header', '')
     Object.assign(header.style, {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: '10px',
-      paddingBottom: '10px',
+      minWidth: '0',
+      minHeight: '51px',
+      padding: '12px 14px 10px 14px',
       borderBottom: `1px solid ${dshThemeColor.border}`,
       flex: '0 0 auto',
+      boxSizing: 'border-box',
     })
 
     const headerLeft = dom.createElement('div')
     Object.assign(headerLeft.style, { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' })
-    const headerTitleIcon = createCloudComputerMonitorSvg(dom, 18)
-    headerTitleIcon.style.color = dshThemeColor.labelSecondary
     const titleEl = dom.createElement('strong')
     titleEl.textContent = t('cloudComputer.panelTitle')
     titleEl.style.fontSize = '15px'
-    headerLeft.append(headerTitleIcon, titleEl)
+    headerLeft.append(titleEl)
 
     const headerActions = dom.createElement('div')
     Object.assign(headerActions.style, { display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' })
@@ -351,10 +395,10 @@ export function startCloudComputerManagementPanel(
       minHeight: '0',
       display: 'flex',
       flexDirection: 'column',
-      overflow: 'auto',
+      overflow: 'hidden',
     })
 
-    dialog.append(header, body)
+    dialog.append(body)
     const styleEl = dom.createElement('style')
     styleEl.setAttribute('data-codingns-cc-styles', '')
     styleEl.textContent = CLOUD_COMPUTER_INTERACTION_CSS
@@ -369,6 +413,7 @@ export function startCloudComputerManagementPanel(
       dom,
       overlay: modalOverlay,
       dialog,
+      header,
       headerLeft,
       headerActions,
       closeBtn,
@@ -419,6 +464,7 @@ function mountCloudComputerWindow(params: {
   readonly dom: Document
   readonly overlay: HTMLElement
   readonly dialog: HTMLElement
+  readonly header: HTMLElement
   readonly headerLeft: HTMLElement
   readonly headerActions: HTMLElement
   readonly closeBtn: HTMLButtonElement
@@ -437,7 +483,7 @@ function mountCloudComputerWindow(params: {
   selectTarget(target: { readonly computerId?: string; readonly sessionId?: string }): void
   dispose(): void
 } {
-  const { dom, overlay, dialog, headerLeft, headerActions, closeBtn, body, api, t, viewerId } = params
+  const { dom, overlay, dialog, header, headerLeft, headerActions, closeBtn, body, api, t, viewerId } = params
   const lifetime = new AbortController()
   let sessionPollTimer: ReturnType<typeof setInterval> | undefined
   let pngPollTimer: ReturnType<typeof setInterval> | undefined
@@ -678,8 +724,8 @@ function mountCloudComputerWindow(params: {
   Object.assign(root.style, {
     display: 'flex',
     flexDirection: 'column',
-    gap: '10px',
-    paddingTop: '10px',
+    gap: '0',
+    paddingTop: '0',
     flex: '1 1 auto',
     minHeight: '0',
   })
@@ -715,30 +761,47 @@ function mountCloudComputerWindow(params: {
   })
 
   const columns = dom.createElement('div')
+  columns.setAttribute('data-codingns-cc-layout', '')
   Object.assign(columns.style, {
-    display: 'flex',
-    flexDirection: 'row',
-    gap: '12px',
+    display: 'grid',
+    gridTemplateColumns: '210px minmax(0, 1fr)',
+    gridTemplateRows: 'auto minmax(0, 1fr)',
+    gap: '0',
     alignItems: 'stretch',
     flex: '1 1 auto',
     minHeight: '0',
   })
 
-  // Left column: narrow collapsible Cloud Computer + Session tree
+  // Left column: full-height collapsible Cloud Computer + Session tree rail on desktop
   const leftColumn = dom.createElement('aside')
   leftColumn.setAttribute('data-codingns-cc-sidebar', '')
   leftColumn.setAttribute('data-collapsed', 'false')
   Object.assign(leftColumn.style, {
     display: 'flex',
     flexDirection: 'column',
-    gap: '8px',
+    gap: '0',
     width: '210px',
-    flex: '0 0 210px',
-    padding: '8px',
-    border: `1px solid ${dshThemeColor.border}`,
-    borderRadius: '8px',
+    minWidth: '0',
+    maxWidth: '100%',
+    minHeight: '0',
+    padding: '0',
+    border: 'none',
+    borderRight: `1px solid ${dshThemeColor.border}`,
+    borderRadius: '0',
     background: dshThemeColor.cardBackground,
-    overflowY: 'auto',
+    overflow: 'hidden',
+    boxSizing: 'border-box',
+  })
+  const sidebarInner = dom.createElement('div')
+  sidebarInner.setAttribute('data-codingns-cc-sidebar-inner', '')
+  Object.assign(sidebarInner.style, {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0',
+    width: '210px',
+    minWidth: '210px',
+    flex: '1 1 auto',
+    minHeight: '0',
     boxSizing: 'border-box',
   })
   const computersHeader = dom.createElement('div')
@@ -747,6 +810,10 @@ function mountCloudComputerWindow(params: {
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: '6px',
+    flex: '0 0 auto',
+    minHeight: '50px',
+    padding: '12px 12px 8px 12px',
+    boxSizing: 'border-box',
   })
   const computersHeading = dom.createElement('strong')
   computersHeading.textContent = t('cloudComputer.computersHeading')
@@ -756,18 +823,32 @@ function mountCloudComputerWindow(params: {
 
   const computersList = dom.createElement('div')
   computersList.setAttribute('data-codingns-cc-computers', '')
-  Object.assign(computersList.style, { display: 'flex', flexDirection: 'column', gap: '6px' })
-  leftColumn.append(computersHeader, computersList)
+  Object.assign(computersList.style, {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    flex: '1 1 auto',
+    minHeight: '0',
+    overflowY: 'auto',
+    padding: '2px 8px 12px 8px',
+    boxSizing: 'border-box',
+  })
+  sidebarInner.append(computersHeader, computersList)
+  leftColumn.append(sidebarInner)
 
   // Right column: empty state OR top icon toolbar + full-height desktop canvas
   const rightColumn = dom.createElement('div')
+  rightColumn.setAttribute('data-codingns-cc-main', '')
   Object.assign(rightColumn.style, {
     display: 'flex',
     flexDirection: 'column',
     gap: '10px',
-    flex: '1 1 auto',
+    padding: '10px 14px 12px 14px',
     minWidth: '0',
     minHeight: '0',
+    overflowX: 'hidden',
+    overflowY: 'auto',
+    boxSizing: 'border-box',
   })
 
   const viewerSection = dom.createElement('section')
@@ -1156,7 +1237,7 @@ function mountCloudComputerWindow(params: {
     position: 'relative',
     width: '100%',
     flex: '1 1 auto',
-    minHeight: '420px',
+    minHeight: '0',
     borderRadius: '8px',
     overflow: 'hidden',
     border: `1px solid ${dshThemeColor.border}`,
@@ -1177,7 +1258,7 @@ function mountCloudComputerWindow(params: {
     width: 'auto',
     maxWidth: '100%',
     height: 'auto',
-    maxHeight: '72vh',
+    maxHeight: '100%',
     objectFit: 'contain',
     userSelect: 'none',
   })
@@ -1330,7 +1411,7 @@ function mountCloudComputerWindow(params: {
   viewerSection.style.display = 'none'
 
   rightColumn.append(emptyStateCard, viewerSection)
-  columns.append(leftColumn, rightColumn)
+  columns.append(leftColumn, header, rightColumn)
   root.append(noticeBanner, columns)
   body.append(root)
 
@@ -1367,12 +1448,48 @@ function mountCloudComputerWindow(params: {
   function renderSidebarVisibility(): void {
     const collapsed = state.sidebarCollapsed
     leftColumn.hidden = collapsed
-    leftColumn.style.display = collapsed ? 'none' : 'flex'
+    leftColumn.style.display = 'flex'
+    leftColumn.setAttribute('aria-hidden', collapsed ? 'true' : 'false')
     leftColumn.setAttribute('data-collapsed', collapsed ? 'true' : 'false')
+    ;(leftColumn as HTMLElement & { inert?: boolean }).inert = collapsed
     sidebarToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
     const label = collapsed ? t('cloudComputer.expandSidebar') : t('cloudComputer.collapseSidebar')
     sidebarToggleBtn.setAttribute('aria-label', label)
     sidebarToggleBtn.title = label
+
+    if (isMobile) {
+      columns.style.gridTemplateColumns = 'minmax(0, 1fr)'
+      columns.style.gridTemplateRows = 'auto auto minmax(0, 1fr)'
+      header.style.gridColumn = '1'
+      header.style.gridRow = '1'
+      leftColumn.style.gridColumn = '1'
+      leftColumn.style.gridRow = '2'
+      leftColumn.style.width = '100%'
+      leftColumn.style.maxHeight = collapsed ? '0px' : '44vh'
+      leftColumn.style.padding = collapsed ? '0 8px' : '8px'
+      leftColumn.style.marginBottom = collapsed ? '0px' : '8px'
+      leftColumn.style.border = collapsed ? '0px solid transparent' : `1px solid ${dshThemeColor.border}`
+      leftColumn.style.borderRight = collapsed ? '0px solid transparent' : `1px solid ${dshThemeColor.border}`
+      leftColumn.style.opacity = collapsed ? '0' : '1'
+      rightColumn.style.gridColumn = '1'
+      rightColumn.style.gridRow = '3'
+    } else {
+      columns.style.gridTemplateColumns = collapsed ? '0px minmax(0, 1fr)' : '210px minmax(0, 1fr)'
+      columns.style.gridTemplateRows = 'auto minmax(0, 1fr)'
+      leftColumn.style.gridColumn = '1'
+      leftColumn.style.gridRow = '1 / -1'
+      leftColumn.style.width = collapsed ? '0px' : '210px'
+      leftColumn.style.maxHeight = 'none'
+      leftColumn.style.padding = '0'
+      leftColumn.style.marginBottom = '0'
+      leftColumn.style.border = 'none'
+      leftColumn.style.borderRight = collapsed ? '0px solid transparent' : `1px solid ${dshThemeColor.border}`
+      leftColumn.style.opacity = collapsed ? '0' : '1'
+      header.style.gridColumn = '2'
+      header.style.gridRow = '1'
+      rightColumn.style.gridColumn = '2'
+      rightColumn.style.gridRow = '2'
+    }
   }
 
   function applyResponsiveLayout(): void {
@@ -1403,11 +1520,36 @@ function mountCloudComputerWindow(params: {
         borderRadius: '0',
         padding: '8px 10px',
       })
-      Object.assign(columns.style, { flexDirection: 'column', gap: '8px' })
+      body.style.overflow = 'auto'
+      Object.assign(columns.style, { gap: '0' })
+      Object.assign(header.style, {
+        minHeight: '',
+        padding: '0 0 8px 0',
+        marginBottom: '8px',
+      })
       Object.assign(leftColumn.style, {
+        gap: '8px',
+        borderRadius: '8px',
+        overflow: 'hidden',
+        overflowY: 'auto',
+      })
+      Object.assign(sidebarInner.style, {
         width: '100%',
-        flex: '0 0 auto',
-        maxHeight: '44vh',
+        minWidth: '0',
+        gap: '8px',
+      })
+      Object.assign(computersHeader.style, {
+        minHeight: '',
+        padding: '0',
+      })
+      Object.assign(computersList.style, {
+        padding: '0',
+        overflowY: 'visible',
+      })
+      Object.assign(rightColumn.style, {
+        padding: '0',
+        overflowX: 'visible',
+        overflowY: 'visible',
       })
       // Mobile bottom action dock: canvas on top, large thumb-friendly action buttons at the bottom
       canvas.style.order = '1'
@@ -1456,16 +1598,41 @@ function mountCloudComputerWindow(params: {
       Object.assign(overlay.style, { padding: '16px' })
       Object.assign(dialog.style, {
         width: 'min(1260px, 100%)',
-        height: 'auto',
+        height: 'min(860px, 92vh)',
         maxHeight: '94vh',
         borderRadius: '12px',
-        padding: '12px 14px',
+        padding: '0',
       })
-      Object.assign(columns.style, { flexDirection: 'row', gap: '12px' })
+      body.style.overflow = 'hidden'
+      Object.assign(columns.style, { gap: '0' })
+      Object.assign(header.style, {
+        minHeight: '51px',
+        padding: '12px 14px 10px 14px',
+        marginBottom: '0',
+      })
       Object.assign(leftColumn.style, {
+        gap: '0',
+        borderRadius: '0',
+        overflow: 'hidden',
+        overflowY: 'hidden',
+      })
+      Object.assign(sidebarInner.style, {
         width: '210px',
-        flex: '0 0 210px',
-        maxHeight: 'none',
+        minWidth: '210px',
+        gap: '0',
+      })
+      Object.assign(computersHeader.style, {
+        minHeight: '50px',
+        padding: '12px 12px 8px 12px',
+      })
+      Object.assign(computersList.style, {
+        padding: '2px 8px 12px 8px',
+        overflowY: 'auto',
+      })
+      Object.assign(rightColumn.style, {
+        padding: '10px 14px 12px 14px',
+        overflowX: 'hidden',
+        overflowY: 'auto',
       })
       canvas.style.order = ''
       toolbar.style.order = ''
@@ -1505,7 +1672,7 @@ function mountCloudComputerWindow(params: {
         maxHeight: '360px',
       })
       lockStatusEl.style.display = ''
-      canvas.style.minHeight = '420px'
+      canvas.style.minHeight = '0'
     }
     applyCanvasZoom(false)
     renderSidebarVisibility()
@@ -1556,7 +1723,7 @@ function mountCloudComputerWindow(params: {
         width: pct,
         maxWidth: pct,
         height: 'auto',
-        maxHeight: isMobile ? pct : `${Math.round(zoom * 72)}vh`,
+        maxHeight: pct,
         flexShrink: '',
       })
     } else {
@@ -1570,7 +1737,7 @@ function mountCloudComputerWindow(params: {
         width: isMobile ? '100%' : 'auto',
         maxWidth: '100%',
         height: 'auto',
-        maxHeight: isMobile ? '100%' : '72vh',
+        maxHeight: '100%',
         flexShrink: '',
       })
     }
