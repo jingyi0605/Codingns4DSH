@@ -140,12 +140,21 @@ export function syncChildDshPermissionPreset(
   if (!hasNativeOverride && parentConfig.adapterId !== 'antigravity') return false
   const parentPermission = resolveEffectiveSessionPermission(dshContext, registry, parentId, parentSessionOverride)
   const targetPreset = deriveDshPermissionPreset(parentPermission)
-  if (targetPreset === undefined) return false
+  return applyDshPermissionPreset(dshContext, childSession, targetPreset)
+}
+
+/** Apply a DSH native permission preset to a session when it differs from the current preset. */
+export function applyDshPermissionPreset(
+  dshContext: CodingNsHostServices['dshContext'],
+  session: unknown,
+  targetPreset: CodingNsCliSandboxMode | undefined,
+): boolean {
+  if (dshContext === undefined || session === undefined || session === null || targetPreset === undefined) return false
   try {
     const presets = asRecord(dshContext.get('permissionPresets'))
     if (typeof presets?.set !== 'function') return false
-    if (readPermissionPreset(dshContext, childSession) === targetPreset) return false
-    presets.set(childSession, targetPreset)
+    if (readPermissionPreset(dshContext, session) === targetPreset) return false
+    presets.set(session, targetPreset)
     return true
   } catch {
     return false

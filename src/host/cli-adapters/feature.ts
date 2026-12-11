@@ -1,5 +1,6 @@
-import { isNativeApprovalMode, resolveNativeApprovalPermission } from '../../shared/native-approval-modes.js'
+import { deriveChildNativeApprovalMode, deriveDshPermissionPreset, isNativeApprovalMode, resolveNativeApprovalPermission } from '../../shared/native-approval-modes.js'
 import {
+  applyDshPermissionPreset,
   nativeSessionFor,
   resolveEffectiveSessionPermission,
   resolveSessionPermission,
@@ -11,7 +12,7 @@ import { installBackgroundTurnDelivery } from './background-turn-delivery.js'
 import { antigravityContextProjection, zcodeContextProjection } from './provider-context-projection.js'
 import { readAntigravityContextDetails } from './antigravity-session-db.js'
 import type { FeatureModule, FeatureResourceScope } from '../../shared/contracts/feature.js'
-import type { CodingNsCliAdapterId, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
+import type { CodingNsCliAdapterId, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliSandboxMode, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import { CommandCodeDriver } from './command-code-driver.js'
 import { ClaudeCodeDriver } from './claude-driver.js'
@@ -262,10 +263,12 @@ export function createCliAdaptersFeature(options: {
       // 因此可能是 undefined；只在启动瞬间取一次会让 fork 钩子永远装不上，fork 出来的
       // 子会话就成了默认 DSH 会话。所以已有 controller 时立即安装，同时订阅
       // sessionController 就绪事件，晚到的 controller 也会被包装。
+      const pendingForkPresets = new Map<string, CodingNsCliSandboxMode>()
+      context.resources.add(() => pendingForkPresets.clear())
       let forkBoundController: unknown
       const bindForkAdapter = (controller: CodingNsNativeSessionController | undefined): (() => void) | undefined => {
         if (controller === undefined || controller === forkBoundController) return undefined
-        const dispose = installForkAdapterBinding(controller, nativeSessions, sessionStore, registry)
+        const dispose = installForkAdapterBinding(controller, nativeSessions, sessionStore, registry, context.services.dshContext, pendingForkPresets)
         if (dispose === undefined) return undefined
         forkBoundController = controller
         return () => {
@@ -323,6 +326,14 @@ export function createCliAdaptersFeature(options: {
           if (agent && typeof agent.id === 'string') {
             teamDispatcher.initializeNativeChild(agent as TeamAgent)
             const header = asRecord(asRecord(agent.session)?.header)
+            const agentSessionId = typeof header?.id === 'string' && header.id.trim() !== ''
+              ? header.id.trim()
+              : agent.id.trim()
+            const pendingForkPreset = agentSessionId === '' ? undefined : pendingForkPresets.get(agentSessionId)
+            if (pendingForkPreset !== undefined) {
+              pendingForkPresets.delete(agentSessionId)
+              applyDshPermissionPreset(dshContext, agent.session, pendingForkPreset)
+            }
             const parentSessionId = header?.origin === 'subagent' && typeof header.parentSession === 'string'
               ? header.parentSession.trim()
               : ''
@@ -1975,6 +1986,8 @@ function installForkAdapterBinding(
   nativeSessions: CodingNsNativeSessionBridge | undefined,
   sessionStore: CodingNsCliSessionStore,
   registry: CodingNsCliAdapterRegistry,
+  dshContext?: CodingNsHostServices['dshContext'],
+  pendingForkPresets?: Map<string, CodingNsCliSandboxMode>,
 ): (() => void) | undefined {
   const original = controller?.fork
   if (controller === undefined || original === undefined) return undefined
@@ -1994,48 +2007,69 @@ function installForkAdapterBinding(
       }
     }
     const latestSourceRecord = sourceSessionId === '' ? undefined : sessionStore.get(sourceSessionId)
+    const sourceSession = sourceSessionId === '' ? undefined : nativeSessions?.get(sourceSessionId)
+    const sourcePermissionSession = sourceSessionId === ''
+      ? undefined
+      : (dshContext === undefined ? undefined : nativeSessionFor(dshContext, sourceSessionId)) ?? sourceSession
+    const sourcePermission = sourceSessionId === ''
+      ? undefined
+      : resolveEffectiveSessionPermission(dshContext, registry, sourceSessionId, sourcePermissionSession)
     const result = await original.call(this, request)
     const childSessionId = forkedSessionId(result)
-    if (
-      childSessionId !== undefined
-      && sourceSessionId !== ''
-      && sourceConfig !== undefined
-      && sourceConfig.adapterId !== 'dsh'
-      && registry.isEnabled(sourceConfig.adapterId)
-    ) {
-      const sourceSession = nativeSessions?.get(sourceSessionId)
-      const sourceHeader = asRecord(asRecord(sourceSession)?.header)
-      const sourceCwd = (typeof sourceHeader?.cwd === 'string' && sourceHeader.cwd.trim() !== '' ? sourceHeader.cwd.trim() : undefined)
-        ?? latestSourceRecord?.cwd
-      const forkedBinding = isFullSessionFork(sourceSession, request.atSeq)
-        && latestSourceRecord?.status !== 'active'
-        && (sourceConfig.providerSessionId !== undefined || sourceConfig.rawStoreRef !== undefined)
-        ? await registry.forkProviderSessionBinding(sourceConfig.adapterId, {
-            sourceSessionId,
-            targetSessionId: childSessionId,
-            ...(sourceConfig.providerSessionId === undefined ? {} : { providerSessionId: sourceConfig.providerSessionId }),
-            ...(sourceConfig.rawStoreRef === undefined ? {} : { rawStoreRef: sourceConfig.rawStoreRef }),
-            ...(sourceCwd === undefined ? {} : { cwd: sourceCwd }),
-            ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
-            ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
-          })
-        : null
-      sessionStore.upsert(childSessionId, {
-        adapterId: sourceConfig.adapterId,
-        ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
-        ...(sourceConfig.effortId === undefined ? {} : { effortId: sourceConfig.effortId }),
-        ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
-        ...(sourceConfig.translationEnabled === undefined ? {} : { translationEnabled: sourceConfig.translationEnabled }),
-        ...(sourceConfig.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: sourceConfig.antigravityOrchestrator }),
-        ...(forkedBinding === null ? {} : {
-          providerSessionId: forkedBinding.providerSessionId,
-          ...(forkedBinding.rawStoreRef === undefined ? {} : { rawStoreRef: forkedBinding.rawStoreRef }),
-          providerState: 'available',
-          providerCheckedAt: new Date().toISOString(),
-        }),
-        parentSessionId: sourceSessionId,
-        status: 'idle',
-      })
+    if (childSessionId !== undefined && sourceSessionId !== '') {
+      if (
+        sourceConfig !== undefined
+        && sourceConfig.adapterId !== 'dsh'
+        && registry.isEnabled(sourceConfig.adapterId)
+      ) {
+        const sourceHeader = asRecord(asRecord(sourceSession)?.header)
+        const sourceCwd = (typeof sourceHeader?.cwd === 'string' && sourceHeader.cwd.trim() !== '' ? sourceHeader.cwd.trim() : undefined)
+          ?? latestSourceRecord?.cwd
+        const inheritedApprovalMode = sourceConfig.nativeApprovalMode !== undefined && sourceConfig.nativeApprovalMode !== 'inherit'
+          ? sourceConfig.nativeApprovalMode
+          : deriveChildNativeApprovalMode(sourceConfig.adapterId, sourcePermission)
+        const forkedBinding = isFullSessionFork(sourceSession, request.atSeq)
+          && latestSourceRecord?.status !== 'active'
+          && (sourceConfig.providerSessionId !== undefined || sourceConfig.rawStoreRef !== undefined)
+          ? await registry.forkProviderSessionBinding(sourceConfig.adapterId, {
+              sourceSessionId,
+              targetSessionId: childSessionId,
+              ...(sourceConfig.providerSessionId === undefined ? {} : { providerSessionId: sourceConfig.providerSessionId }),
+              ...(sourceConfig.rawStoreRef === undefined ? {} : { rawStoreRef: sourceConfig.rawStoreRef }),
+              ...(sourceCwd === undefined ? {} : { cwd: sourceCwd }),
+              ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
+              ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
+            })
+          : null
+        sessionStore.upsert(childSessionId, {
+          adapterId: sourceConfig.adapterId,
+          ...(inheritedApprovalMode === undefined ? {} : { nativeApprovalMode: inheritedApprovalMode }),
+          ...(sourceConfig.modelId === undefined ? {} : { modelId: sourceConfig.modelId }),
+          ...(sourceConfig.effortId === undefined ? {} : { effortId: sourceConfig.effortId }),
+          ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
+          ...(sourceConfig.translationEnabled === undefined ? {} : { translationEnabled: sourceConfig.translationEnabled }),
+          ...(sourceConfig.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: sourceConfig.antigravityOrchestrator }),
+          ...(forkedBinding === null ? {} : {
+            providerSessionId: forkedBinding.providerSessionId,
+            ...(forkedBinding.rawStoreRef === undefined ? {} : { rawStoreRef: forkedBinding.rawStoreRef }),
+            providerState: 'available',
+            providerCheckedAt: new Date().toISOString(),
+          }),
+          parentSessionId: sourceSessionId,
+          status: 'idle',
+        })
+      }
+      const targetPreset = deriveDshPermissionPreset(sourcePermission)
+      if (dshContext !== undefined && targetPreset !== undefined) {
+        const liveChildSession = nativeSessionFor(dshContext, childSessionId)
+        const storedChildSession = liveChildSession ?? nativeSessions?.get(childSessionId)
+        if (storedChildSession !== undefined) {
+          applyDshPermissionPreset(dshContext, storedChildSession, targetPreset)
+        }
+        if (liveChildSession === undefined && pendingForkPresets !== undefined) {
+          pendingForkPresets.set(childSessionId, targetPreset)
+        }
+      }
     }
     return result
   }
