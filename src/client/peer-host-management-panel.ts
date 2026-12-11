@@ -1,9 +1,9 @@
 import type { PeerHostClientRecord, PeerHostRoute } from '../shared/contracts/peer-host.js'
 import { PEER_HOST_COLOR_PRESETS, normalizePeerHostColor } from '../shared/contracts/peer-host.js'
 import type { DshHostStatus } from '../shared/contracts/host-status.js'
-import { PEER_HOST_OPEN_EVENT } from './peer-host-connection-button.js'
 import { fetchLocalIdentity, readRelayLoginIdentity, type LocalIdentity } from './account-bar.js'
 import type { CodingNsRpcClient } from './features/types.js'
+import { registerManagementPanelTab } from './management-panel-host.js'
 import { createPeerHostManagementApi, type PeerHostManagementApi } from './peer-host-management-api.js'
 import { resolvePeerHostColor } from './peer-host-color.js'
 import { resolveCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator } from './locale.js'
@@ -26,57 +26,38 @@ export function startPeerHostManagementPanel(options: PeerHostManagementPanelOpt
   const t = resolveCodingNsTranslator(options.locale)
   const api = options.api ?? createPeerHostManagementApi(options.rpc)
   let disposed = false
-  let overlay: HTMLElement | null = null
-  const open = (): void => {
-    if (disposed) return
-    if (overlay === null) overlay = createOverlay(dom, api, t, () => { overlay = null })
-    void refreshList(overlay, api, t)
-  }
-  dom.defaultView?.addEventListener(PEER_HOST_OPEN_EVENT, open)
+  const registration = registerManagementPanelTab({
+    document: dom,
+    ...(options.locale === undefined ? {} : { locale: options.locale }),
+    tab: {
+      id: 'peerHost',
+      order: 10,
+      maxWidth: 'min(980px, 100%)',
+      label: () => t('managementPanel.peerHostTab'),
+      title: () => t('peerHost.panelTitle'),
+      subtitle: () => t('peerHost.panelSubtitle'),
+      closeAriaLabel: () => t('peerHost.closePanel'),
+      closeTitle: () => t('peerHost.close'),
+      mount: (context) => mountPeerHostTab(context.document, context.overlay, context.headerActions, context.body, api, t),
+    },
+  })
   return {
     dispose() {
       if (disposed) return
       disposed = true
-      dom.defaultView?.removeEventListener(PEER_HOST_OPEN_EVENT, open)
-      overlay?.remove()
-      overlay = null
+      registration.dispose()
     },
   }
 }
 
-function createOverlay(dom: Document, api: PeerHostManagementApi, t: CodingNsTranslator, onClose: () => void): HTMLElement {
-  const overlay = dom.createElement('div')
-  overlay.setAttribute('data-codingns-peer-host-panel', '')
-  overlay.setAttribute('role', 'dialog')
-  overlay.setAttribute('aria-modal', 'true')
-  overlay.setAttribute('aria-label', t('peerHost.panelTitle'))
-  Object.assign(overlay.style, {
-    position: 'fixed', inset: '0', zIndex: '9999', display: 'flex', alignItems: 'center', justifyContent: 'center',
-    padding: 'max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px))',
-    boxSizing: 'border-box', background: dshThemeColor.overlay,
-  })
-  const dialog = dom.createElement('section')
-  Object.assign(dialog.style, {
-    width: 'min(980px, 100%)', maxHeight: '100%', overflow: 'auto', boxSizing: 'border-box',
-    padding: '22px 24px 24px', border: `1px solid ${dshThemeColor.border}`, borderRadius: '10px',
-    background: dshThemeColor.menuBackground, color: dshThemeColor.labelPrimary, boxShadow: dshThemeColor.prominentShadow,
-  })
-  const header = dom.createElement('header')
-  Object.assign(header.style, { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', paddingBottom: '14px', borderBottom: `1px solid ${dshThemeColor.border}` })
-  const heading = dom.createElement('div')
-  Object.assign(heading.style, { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' })
-  const title = dom.createElement('strong')
-  title.textContent = t('peerHost.panelTitle')
-  Object.assign(title.style, { fontSize: '18px', lineHeight: '1.35' })
-  const subtitle = dom.createElement('span')
-  subtitle.textContent = t('peerHost.panelSubtitle')
-  Object.assign(subtitle.style, { color: dshThemeColor.labelSecondary, fontSize: '12px', lineHeight: '1.5' })
-  heading.append(title, subtitle)
-  const close = actionButton(dom, '', () => { overlay.remove(); onClose() })
-  close.setAttribute('aria-label', t('peerHost.closePanel'))
-  close.title = t('peerHost.close')
-  close.append(createHeaderIcon(dom, 'close'))
-  styleHeaderIconButton(close, 'close')
+function mountPeerHostTab(
+  dom: Document,
+  overlay: HTMLElement,
+  headerActions: HTMLElement,
+  body: HTMLElement,
+  api: PeerHostManagementApi,
+  t: CodingNsTranslator,
+): { refresh(): void; dispose(): void } {
   const addToggle = actionButton(dom, '', () => {
     addToggle.setAttribute('aria-expanded', 'true')
     openAddDialog(dom, overlay, api, t, () => addToggle.setAttribute('aria-expanded', 'false'))
@@ -86,10 +67,8 @@ function createOverlay(dom: Document, api: PeerHostManagementApi, t: CodingNsTra
   addToggle.setAttribute('aria-expanded', 'false')
   addToggle.append(createHeaderIcon(dom, 'plus'))
   styleHeaderIconButton(addToggle, 'add')
-  const headerActions = dom.createElement('div')
-  Object.assign(headerActions.style, { display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' })
-  headerActions.append(addToggle, close)
-  header.append(heading, headerActions)
+  headerActions.append(addToggle)
+
   const listSection = dom.createElement('section')
   Object.assign(listSection.style, { padding: '14px 0 18px', borderBottom: `1px solid ${dshThemeColor.border}` })
   const listHeading = dom.createElement('div')
@@ -111,11 +90,23 @@ function createOverlay(dom: Document, api: PeerHostManagementApi, t: CodingNsTra
     maxWidth: '936px',
   })
   listSection.append(listHeading, list)
-  dialog.append(header, listSection)
-  overlay.append(dialog)
-  overlay.addEventListener('click', (event) => { if (event.target === overlay) { overlay.remove(); onClose() } })
-  dom.body.append(overlay)
-  return overlay
+  body.append(listSection)
+
+  let tabDisposed = false
+  const runRefresh = (): void => {
+    if (tabDisposed) return
+    void refreshList(overlay, api, t)
+  }
+  runRefresh()
+
+  return {
+    refresh: runRefresh,
+    dispose() {
+      tabDisposed = true
+      addToggle.remove()
+      listSection.remove()
+    },
+  }
 }
 
 interface FormDialogParts {

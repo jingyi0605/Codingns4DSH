@@ -17,6 +17,7 @@ import { sessionTranslationFeature } from './session-translation.js'
 import { pluginUpdateFeature } from './plugin-update.js'
 import { workspaceMcpFeature } from './workspace-mcp.js'
 import { credentialsFeature } from './credentials.js'
+import { cloudComputerFeature } from './cloud-computer.js'
 import type { CodingNsClientFeatureModule, CodingNsClientServices } from './types.js'
 
 /** Client 侧功能模块清单：新增模块在这里登记一行，不需要改动设置页和入口。 */
@@ -36,6 +37,7 @@ export const CLIENT_FEATURES: readonly CodingNsClientFeatureModule[] = [
   gitManagementFeature,
   fileManagementFeature,
   peerHostFeature,
+  cloudComputerFeature,
   subagentCollapsedLineageFeature,
   sessionTranslationFeature,
 ]
@@ -67,6 +69,7 @@ export function settingsModules(
 
 export { lanAccessFeature, loginProtectionFeature, reverseProxyFeature, cliAdaptersFeature, workspaceSessionEnhancementFeature, mobileAccessFeature, terminalEnhancementFeature, debugFeature, gitManagementFeature, fileManagementFeature, peerHostFeature, workspaceMcpFeature }
 export { credentialsFeature } from './credentials.js'
+export { cloudComputerFeature } from './cloud-computer.js'
 export { magpieManagementFeature } from './magpie-management.js'
 export { subagentCollapsedLineageFeature } from './subagent-collapsed-lineage.js'
 export { sessionTranslationFeature } from './session-translation.js'
