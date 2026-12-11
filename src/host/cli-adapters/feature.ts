@@ -202,7 +202,8 @@ export function createCliAdaptersFeature(options: {
         magpieVersion = usable ? detection.version : null
         return usable
       }, () => false)
-      scheduleMagpieWebSync(context.services.settings?.get().modules.magpieManagement === true && magpieInstalled)
+      let previousMagpieManagement = context.services.settings?.get().modules.magpieManagement === true
+      scheduleMagpieWebSync(previousMagpieManagement && magpieInstalled)
       context.resources.add(async () => {
         magpieWebDesired = false
         await magpieWeb.stop()
@@ -814,16 +815,22 @@ export function createCliAdaptersFeature(options: {
           }
           syncSubagentBridgeSettings(next.subagentBridge)
           const magpieWanted = next.modules.magpieManagement === true
+          if (magpieWanted === previousMagpieManagement) return
+          previousMagpieManagement = magpieWanted
           // 只在“需要启动”时重新探测；停用时立即回收，退出探测的旧结果不覆盖新状态。
-          void (magpieWanted && !magpieInstalled
+          if (!magpieWanted) {
+            scheduleMagpieWebSync(false)
+            return
+          }
+          void (!magpieInstalled
             ? magpieDetection.detect({}, { force: true }).then(
               detection => MagpieInstallDetectionService.isUsable(detection),
               () => false,
             )
             : Promise.resolve(magpieInstalled)).then((installed) => {
+            if (!previousMagpieManagement) return
             magpieInstalled = installed
-            if (next.modules.magpieManagement !== true) scheduleMagpieWebSync(false)
-            else if (installed) scheduleMagpieWebSync(true)
+            if (installed) scheduleMagpieWebSync(true)
           })
         }))
       }

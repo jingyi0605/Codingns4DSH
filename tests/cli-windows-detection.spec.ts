@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test, { after, beforeEach } from 'node:test'
 import childProcess, { type SpawnSyncOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
+import { EventEmitter } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
 import { win32 } from 'node:path'
 import { windowsCommandEnvironment } from '../src/host/cli-adapters/windows-command-environment.js'
 
@@ -11,7 +13,7 @@ Object.defineProperty(process, 'platform', { value: 'win32' })
 after(() => { Object.defineProperty(process, 'platform', platformDescriptor) })
 // 使用项目统一的 .js 导入约定：完整测试读取产物，源码回归由 source-loader 在内存转换。
 // 不能直读 .ts，否则 Node 22 的类型擦除无法处理驱动中的构造函数参数属性。
-const { runAsyncCommand, resolveCommandPath, commandEnvironment, invalidateCommandEnvironment, prepareWindowsCommandEnvironment } = await import('../src/host/cli-adapters/process-utils.js')
+const { runAsyncCommand, resolveCommandPath, commandEnvironment, invalidateCommandEnvironment, prepareWindowsCommandEnvironment, terminateChildProcess } = await import('../src/host/cli-adapters/process-utils.js')
 const { detectBinary } = await import('../src/host/cli-adapters/binary-detection.js')
 const { StandardStreamDriver } = await import('../src/host/cli-adapters/standard-stream-driver.js')
 const { QoderCliDriver } = await import('../src/host/cli-adapters/qoder-driver.js')
@@ -129,6 +131,75 @@ test('注册表快照并发只读一次，重新检测后刷新，where 使用�
   assert.equal(reads, 2)
   assert.ok(commandEnvironment('probe').PATH?.includes('C:\\New2'))
   assert.equal(commandEnvironment('probe').PATH?.includes('C:\\New1'), false)
+})
+
+test('Windows command lookup prefers Magpie EXE over COM and preserves fallback order without EXE', async () => {
+  for (const [entries, expected] of [
+    [['magpie.com', 'magpie.exe', 'magpie.cmd'], 'magpie.exe'],
+    [['magpie.com', 'magpie.cmd', 'magpie.bat'], 'magpie.com'],
+    [['magpie.cmd', 'magpie.bat'], 'magpie.cmd'],
+    [['magpie.bat'], 'magpie.bat'],
+    [['C:\\First\\magpie.cmd', 'D:\\Second\\magpie.exe'], 'C:\\First\\magpie.cmd'],
+  ] as const) {
+    const run = ((command: string) => isPowerShell(command) ? snapshotResult() : {
+      status: 0, stdout: entries.map(entry => entry.includes('\\') ? entry : `C:\\Magpie\\${entry}`).join('\r\n'), stderr: '',
+    }) as never
+    assert.equal(await resolveCommandPath('magpie', run), expected.includes('\\') ? expected : `C:\\Magpie\\${expected}`)
+  }
+})
+
+test('Windows process termination waits for taskkill and falls back only on failure while the child may be alive', async t => {
+  const invocations: Array<{ file: string; args: string[]; windowsHide: boolean }> = []
+  const killers: EventEmitter[] = []
+  let spawnError = false
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: { windowsHide: boolean }) => {
+    invocations.push({ file, args, windowsHide: options.windowsHide })
+    if (spawnError) throw new Error('taskkill unavailable')
+    const killer = Object.assign(new EventEmitter(), { unref() {} })
+    killers.push(killer)
+    return killer
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  const signals: Array<number | NodeJS.Signals | undefined> = []
+  const child = { pid: 12345, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+    kill(signal?: number | NodeJS.Signals) { signals.push(signal); return true },
+  }
+  terminateChildProcess(child)
+  assert.deepEqual(signals, [], 'taskkill must get a chance to find the parent PID before child.kill')
+  assert.equal(invocations[0]!.file, 'taskkill')
+  assert.deepEqual(invocations[0]!.args, ['/PID', '12345', '/T', '/F'])
+  assert.equal(invocations[0]!.windowsHide, true)
+  killers.at(-1)!.emit('exit', 0, null)
+  assert.deepEqual(signals, [], 'successful taskkill needs no fallback')
+
+  terminateChildProcess(child, 'SIGKILL')
+  assert.deepEqual(signals, [])
+  killers.at(-1)!.emit('exit', 1, null)
+  assert.deepEqual(signals, ['SIGKILL'])
+
+  terminateChildProcess(child)
+  killers.at(-1)!.emit('error', new Error('taskkill failed'))
+  killers.at(-1)!.emit('exit', 1, null)
+  assert.deepEqual(signals, ['SIGKILL', 'SIGTERM'], 'error and exit must not invoke fallback twice')
+
+  terminateChildProcess(child)
+  child.exitCode = 0
+  killers.at(-1)!.emit('exit', 1, null)
+  assert.equal(signals.length, 2, 'an already exited child needs no fallback')
+  child.exitCode = null
+  terminateChildProcess(child)
+  child.signalCode = 'SIGTERM'
+  killers.at(-1)!.emit('error', new Error('taskkill failed'))
+  assert.equal(signals.length, 2, 'a signalled child needs no fallback')
+  child.signalCode = null
+
+  spawnError = true
+  terminateChildProcess(child)
+  assert.deepEqual(signals, ['SIGKILL', 'SIGTERM', 'SIGTERM'])
 })
 
 test('系统环境读取不可用时仍可检测当前 PATH 上的命令', async () => {
