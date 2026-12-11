@@ -582,3 +582,26 @@ test('dispose 之后不再响应触摸，refresh 可以重新激活', () => {
   assert.equal(controller.refresh(), true)
   assert.equal(window.listenerCount('touchstart'), 1)
 })
+
+test('云电脑悬浮缩略图与云电脑弹窗内的水平拖移不触发侧栏左右滑动手势', () => {
+  const harness = createHarness()
+  const floatingPreviewTarget = {
+    closest: (selector: string) =>
+      selector.includes('[data-codingns-cc-right-preview][data-codingns-cc-preview-surface="floating"]')
+        ? {}
+        : null,
+  }
+  harness.window.emit('touchstart', { ...touchEvent(260, 500, 0), target: floatingPreviewTarget })
+  harness.window.emit('touchmove', { ...touchEvent(60, 504, 80), target: floatingPreviewTarget })
+  harness.window.emit('touchend', {})
+  assert.deepEqual(harness.calls, [])
+
+  const modalTarget = {
+    closest: (selector: string) => (selector.includes('[data-codingns-cc-modal]') ? {} : null),
+  }
+  harness.window.emit('touchstart', { ...touchEvent(80, 300, 200), target: modalTarget })
+  harness.window.emit('touchmove', { ...touchEvent(300, 305, 280), target: modalTarget })
+  harness.window.emit('touchend', {})
+  assert.deepEqual(harness.calls, [])
+  harness.controller.dispose()
+})

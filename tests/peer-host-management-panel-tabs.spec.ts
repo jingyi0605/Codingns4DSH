@@ -379,7 +379,13 @@ test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wr
         assert.equal(lastObserveOptions?.childList, true)
         assert.equal(lastObserveOptions?.subtree, true)
         assert.equal(lastObserveOptions?.attributes, true)
-        assert.deepEqual(lastObserveOptions?.attributeFilter, ['data-sidebar-collapsed', 'data-sidebar-drawer'])
+        assert.deepEqual(lastObserveOptions?.attributeFilter, [
+          'data-sidebar-collapsed',
+          'data-sidebar-drawer',
+          'data-state',
+          'hidden',
+          'aria-hidden',
+        ])
         const disconnectBefore = disconnectCalls
         const observeBefore = observeCalls
 
@@ -394,6 +400,41 @@ test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wr
     } finally {
       globalThis.MutationObserver = prevMO
       stableRow.remove()
+    }
+
+    // 5. Mobile sidebar drawer rendered with role="dialog" must mount the icon alongside the visible
+    // "新会话" button even when a hidden desktop sidebar duplicate exists earlier in the DOM.
+    const mobileDom = new FakeDocument()
+    ;(mobileDom.defaultView as unknown as { innerWidth: number }).innerWidth = 390
+    const mobileShell = mobileDom.createElement('div')
+    mobileShell.setAttribute('data-sidebar-collapsed', 'true')
+    const hiddenDesktopSidebar = mobileDom.createElement('aside')
+    hiddenDesktopSidebar.style.visibility = 'hidden'
+    const hiddenDesktopBtn = mobileDom.createElement('button')
+    hiddenDesktopBtn.className = 'new-session-btn'
+    hiddenDesktopBtn.textContent = '新会话'
+    hiddenDesktopSidebar.append(hiddenDesktopBtn)
+
+    const mobileDrawer = mobileDom.createElement('div')
+    mobileDrawer.setAttribute('role', 'dialog')
+    mobileDrawer.setAttribute('data-state', 'open')
+    const mobileRow = mobileDom.createElement('div')
+    const mobileNewSessionBtn = mobileDom.createElement('button')
+    mobileNewSessionBtn.textContent = '新会话'
+    mobileRow.append(mobileNewSessionBtn)
+    mobileDrawer.append(mobileRow)
+    mobileShell.append(hiddenDesktopSidebar, mobileDrawer)
+    mobileDom.body.append(mobileShell)
+
+    const entryMobile = startCloudComputerSidebarEntry({ document: mobileDom as unknown as Document })
+    try {
+      const mobileCcBtn = mobileRow.querySelector(`[${CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE}]`)
+      assert.ok(mobileCcBtn, 'Expected Cloud Computer icon mounted inside mobile role="dialog" drawer')
+      assert.equal(mobileCcBtn!.hidden, false)
+      assert.equal(mobileCcBtn!.style.display, 'inline-flex')
+      assert.equal(hiddenDesktopSidebar.querySelector(`[${CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE}]`), null)
+    } finally {
+      entryMobile.dispose()
     }
   } finally {
     prevGlobalThis.__DSH_CODINGNS_PEER_HOST_SHIM__ = prevShim

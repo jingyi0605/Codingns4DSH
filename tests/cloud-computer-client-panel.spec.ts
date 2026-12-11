@@ -746,6 +746,8 @@ test('right-sidebar session preview mounts live thumbnail below Environment card
     assert.equal(rightRail.children[1], card)
     assert.equal(card.querySelector('[data-codingns-cc-preview-subtitle]')!.textContent, '1号 · Google Session')
     assert.equal(card.querySelector('[data-codingns-cc-preview-status]')!.textContent, 'Agent 操作中')
+    assert.equal(card.getAttribute('data-agent-active'), 'true')
+    assert.match(card.querySelector('[data-codingns-cc-preview-style]')!.textContent, /codingnsCcAgentBorderPulse/)
 
     const img = card.querySelector('[data-codingns-cc-preview-img]')!
     assert.equal(img.hidden, false)
@@ -1010,6 +1012,8 @@ test('right-sidebar session preview mounts live thumbnail below Environment card
     assert.equal(rightRail.children[1], card)
     assert.equal(card.querySelector('[data-codingns-cc-preview-subtitle]')!.textContent, '1号 · Google Session')
     assert.equal(card.querySelector('[data-codingns-cc-preview-status]')!.textContent, 'Agent 操作中')
+    assert.equal(card.getAttribute('data-agent-active'), 'true')
+    assert.match(card.querySelector('[data-codingns-cc-preview-style]')!.textContent, /codingnsCcAgentBorderPulse/)
 
     const img = card.querySelector('[data-codingns-cc-preview-img]')!
     assert.equal(img.hidden, false)
@@ -1494,27 +1498,39 @@ test('mobile viewport hides add/pair controls, uses full-bleed drawer layout, su
     document: dom as unknown as Document,
     rpc: rpc as never,
     pollIntervalMs: 0,
-    pngPollIntervalMs: 0,
+    pngPollIntervalMs: 25,
   })
 
   try {
-    // 1. Mobile session page renders draggable, closable floating preview card on body
+    // 1. Mobile session page renders minimal bordered draggable/closable floating thumbnail on body
     await flushMicrotasks()
     const floatingCard = dom.body.querySelector(`[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}]`)!
     assert.ok(floatingCard, 'Expected floating preview card mounted on mobile')
     assert.equal(floatingCard.getAttribute('data-codingns-cc-preview-surface'), 'floating')
     assert.equal(floatingCard.style.position, 'fixed')
+    assert.equal(floatingCard.style.padding, '0')
+    assert.equal(floatingCard.getAttribute('data-agent-active'), 'false')
+    assert.equal(floatingCard.querySelector('[data-codingns-cc-preview-subtitle]')!.hidden, true)
 
-    // Drag header moves card and clamps within viewport
+    // Press & drag thumbnail moves card, clamps within viewport, and does NOT open full-screen on release click
     const dragHandle = floatingCard.querySelector('[data-codingns-cc-preview-drag-handle]')!
+    assert.equal(dragHandle, floatingCard.querySelector('[data-codingns-cc-preview-viewport]'))
     dragHandle.dispatchEvent(Object.assign(new Event('mousedown'), { clientX: 200, clientY: 600, button: 0 }))
     dom.defaultView.dispatchEvent(Object.assign(new Event('mousemove'), { clientX: 120, clientY: 200 }))
     dom.defaultView.dispatchEvent(new Event('mouseup'))
     assert.ok(floatingCard.style.left.endsWith('px'))
     assert.ok(floatingCard.style.top.endsWith('px'))
+    dragHandle.click()
+    assert.equal(dom.querySelector('[data-codingns-cc-modal]'), null)
 
     // Close button dismisses floating preview and stops frame stream
     const floatingImg = floatingCard.querySelector('[data-codingns-cc-preview-img]')!
+    const firstFrameSrc = floatingImg.src
+    assert.match(firstFrameSrc, /mode=png&t=\d+/)
+    floatingImg.dispatchEvent(new Event('load'))
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    assert.notEqual(floatingImg.src, firstFrameSrc)
+    assert.match(floatingImg.src, /mode=png&t=\d+/)
     floatingCard.querySelector('[data-codingns-cc-preview-close]')!.click()
     assert.equal(dom.body.querySelector(`[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}]`), null)
     assert.equal(floatingImg.src, '')
@@ -1532,6 +1548,35 @@ test('mobile viewport hides add/pair controls, uses full-bleed drawer layout, su
     assert.equal(modal.querySelector('[data-codingns-cc-sidebar]')!.hidden, false)
     modal.querySelector('[data-codingns-cc-tree-session="cc-1:default"]')!.click()
     assert.equal(modal.querySelector('[data-codingns-cc-sidebar]')!.hidden, true)
+
+    // 2b. Mobile action toolbar sits at the bottom with large 4-column grid buttons & upward popovers, and zoom controls work
+    const toolbar = modal.querySelector('[data-codingns-cc-toolbar]')!
+    const canvas = modal.querySelector('[data-codingns-cc-canvas]')!
+    const toolbarActions = modal.querySelector('[data-codingns-cc-toolbar-actions]')!
+    const popoverHost = modal.querySelector('[data-codingns-cc-popover-host]')!
+    const frameImg = modal.querySelector('[data-codingns-cc-frame-img]')!
+    assert.equal(toolbar.getAttribute('data-placement'), 'bottom')
+    assert.equal(canvas.style.order, '1')
+    assert.equal(toolbar.style.order, '2')
+    assert.equal(toolbarActions.style.display, 'grid')
+    assert.equal(popoverHost.style.bottom, 'calc(100% + 8px)')
+
+    const zoomInBtn = modal.querySelector('[data-codingns-cc-zoom-in]')!
+    const zoomOutBtn = modal.querySelector('[data-codingns-cc-zoom-out]')!
+    const zoomResetBtn = modal.querySelector('[data-codingns-cc-zoom-reset]')!
+    assert.equal(zoomResetBtn.textContent, '100%')
+    zoomInBtn.click()
+    assert.equal(canvas.getAttribute('data-zoom'), '1.25')
+    assert.equal(zoomResetBtn.textContent, '125%')
+    assert.equal(canvas.style.overflow, 'auto')
+    assert.equal(frameImg.style.width, '125%')
+    zoomResetBtn.click()
+    assert.equal(canvas.getAttribute('data-zoom'), '1')
+    assert.equal(zoomResetBtn.textContent, '100%')
+    zoomOutBtn.click()
+    assert.equal(canvas.getAttribute('data-zoom'), '0.75')
+    assert.equal(zoomResetBtn.textContent, '75%')
+    zoomResetBtn.click()
 
     // 3. Click PiP minimize button -> closes full modal and floats live thumbnail card
     modal.querySelector('[data-codingns-cc-pip-btn]')!.click()
