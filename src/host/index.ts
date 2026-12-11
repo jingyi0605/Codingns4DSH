@@ -344,7 +344,7 @@ export async function apply(ctx?: Context): Promise<void> {
       if (capabilityProfile.capabilities.get('subagent.continuable')?.status !== 'ready') return
       const service = (subagentCtx as unknown as { subagents?: NativeSubagentService }).subagents
       if (service === undefined || typeof service.registerProvider !== 'function') return
-      const disposeProviders = registerNativeTeamSubagentProviders(service)
+      const disposeProviders = registerNativeTeamSubagentProviders(service, { dshContext: services.dshContext })
       setNativeSubagents(service)
       return () => {
         disposeProviders()

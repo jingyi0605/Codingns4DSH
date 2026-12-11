@@ -2,6 +2,9 @@ import { getAdapterRegistry } from './registry-holder.js'
 import type { DshSubagentStartService } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 export { hasNativeSubagentStart, startNativeSubagent, type NativeSubagentStart, type NativeSubagentStartSpec } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import { DELEGATION_TARGET_IDS } from '../../shared/delegation-targets.js'
+import { deriveChildNativeApprovalMode } from '../../shared/native-approval-modes.js'
+import type { CodingNsHostServices } from '../features/types.js'
+import { resolveEffectiveSessionPermission } from './session-permission.js'
 
 /** 委派目标在 DSH 原生 Subagent Provider 中使用的稳定标识（包含 `antigravity` 等外部驱动及内置 `dsh`）。 */
 export const EXTERNAL_SUBAGENT_IDS = DELEGATION_TARGET_IDS
@@ -86,7 +89,10 @@ export function enqueueTeamSubagentSelection<T>(parentId: string, adapterId: str
 }
 
 /** 在 Subagent scope 注册外部 Provider；返回值用于 Host 停用时释放注册。 */
-export function registerNativeTeamSubagentProviders(service: NativeSubagentService): () => void {
+export function registerNativeTeamSubagentProviders(
+  service: NativeSubagentService,
+  options: { readonly dshContext?: CodingNsHostServices['dshContext'] } = {},
+): () => void {
   if ((typeof service !== 'object' && typeof service !== 'function')) return () => undefined
   const existing = registeredServices.get(service)
   if (existing !== undefined) return existing
@@ -119,10 +125,13 @@ export function registerNativeTeamSubagentProviders(service: NativeSubagentServi
             ? undefined
             : pendingSelections.get(selectionKey(request.parent.session.header.id, adapterId)))
         const parentSessionId = request.parent.session?.header?.id?.trim() || request.parent.id
+        const parentPermission = resolveEffectiveSessionPermission(options.dshContext, registry, parentSessionId, request.parent.session)
+        const inheritedApprovalMode = deriveChildNativeApprovalMode(adapterId, parentPermission)
         registry.setSession(request.sessionId, {
           adapterId,
           parentSessionId,
           origin: 'subagent',
+          ...(inheritedApprovalMode === undefined ? {} : { nativeApprovalMode: inheritedApprovalMode }),
           ...(selected?.modelId === undefined ? {} : { modelId: selected.modelId }),
           ...(selected?.teamId && adapterId === 'mcode' ? { effortId: 'default' } : selected?.effortId === undefined ? {} : { effortId: selected.effortId }),
           ...(selected?.teamId === undefined ? {} : { teamId: selected.teamId, teamMemberId: request.sessionId }),
