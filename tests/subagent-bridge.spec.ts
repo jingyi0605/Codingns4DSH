@@ -11,6 +11,7 @@ import { createSubagentBridgeRuntime, setSubagentBridge } from '../data/build/di
 import { startSubagentBridgeServer } from '../data/build/dist/host/cli-bridge/bridge-server.js'
 import {
   acpBridgeMcpServers,
+  antigravityDelegationMode,
   bridgeMcpEntryPath,
   claudeBridgeArgs,
   codexConfigOverride,
@@ -20,6 +21,7 @@ import {
   commandCodeBridgeEnvironment,
   commandCodeNativeAgentArgs,
   commandCodeNativeAgentEnvironment,
+  openCodeBridgePrompt,
   piBridgeArgs,
   piBridgeEnvironment,
   piBridgeExtensionPath,
@@ -30,6 +32,7 @@ import { setNativeSubagents } from '../data/build/dist/host/cli-adapters/native-
 import { EXTERNAL_SUBAGENT_IDS, externalTeamProvider, registerNativeTeamSubagentProviders } from '../data/build/dist/host/cli-adapters/native-team-subagent.js'
 import { setAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry-holder.js'
 import { setDelegationAuthorization } from '../data/build/dist/host/cli-adapters/delegation-authorization.js'
+import { createAgentSubagentTool } from '../data/build/dist/host/cli-adapters/subagent-tool.js'
 import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
 import { CodingNsCliSessionStore } from '../data/build/dist/host/cli-adapters/session-store.js'
 import { CommandCodeDriver } from '../data/build/dist/host/cli-adapters/command-code-driver.js'
@@ -438,7 +441,7 @@ test('MCP 入口：initialize / tools/list / tools/call 端到端经过桥接', 
     assert.equal(sent.result.isError, undefined)
     assert.match(String(sent.result.content?.[0]?.text), /"messageId":"message-9"/u)
     assert.equal(dispatched.find((request) => request.action === 'send')?.message, '请补充报告')
-    assert.equal(dispatched[0]?.agent, 'claude-code')
+    assert.equal(dispatched[0]?.agent, undefined)
   } finally {
     child.kill()
     await server.close()
@@ -1297,5 +1300,331 @@ test('MiniMax Code ACP：session/new 携带桥接 MCP server', async () => {
     offDriver.dispose()
   } finally {
     setSubagentBridge(undefined)
+  }
+})
+
+test('Antigravity persists delegated targets across restarts, allowing repeated delegation to the same Agent while blocking other Agents', async () => {
+  let persisted: unknown[] = []
+  const makeStore = () => new CodingNsCliSessionStore({
+    persistence: { write: async (records) => { persisted = JSON.parse(JSON.stringify(records)) } },
+  })
+  const makeDrivers = () => ['antigravity', 'codex'].map((id) => ({
+    descriptor: { id, name: id, protocol: 'command', capabilities: [] },
+    detect: async () => ({ installed: true, version: '1.0.0', command: `/fake/${id}` }),
+    listModels: async () => ({ groups: [], currentModel: null, currentEffort: null }),
+    executeTurn: async function* () {},
+  } as never))
+
+  const parentId = 'agy-repeat-parent'
+  const firstStore = makeStore()
+  const firstRegistry = new CodingNsCliAdapterRegistry(makeDrivers(), {}, { sessionStore: firstStore })
+  firstRegistry.setSession(parentId, { adapterId: 'antigravity', nativeApprovalMode: 'manual' })
+  firstRegistry.recordDelegatedTargets(parentId, [{ adapterId: 'antigravity', modelId: 'gemini-4-hydrogen' }])
+  await firstStore.flush()
+  await firstRegistry.dispose()
+
+  // Simulate a Host restart: hydrate a brand-new SessionStore and Registry from disk.
+  const restartedStore = new CodingNsCliSessionStore({
+    settings: { get: () => ({ cliSessions: persisted }), update: async () => undefined } as never,
+  })
+  const restartedRegistry = new CodingNsCliAdapterRegistry(makeDrivers(), {}, { sessionStore: restartedStore })
+  const startedSpecs: Array<{ readonly provider: string; readonly modelId?: string; readonly prompt: string }> = []
+  let childSeq = 0
+  const service = {
+    registerProvider: () => () => undefined,
+    startContinuable: async (spec: Record<string, any>) => {
+      childSeq += 1
+      startedSpecs.push({
+        provider: spec.provider,
+        prompt: spec.request.prompt[0].text,
+      })
+      return { childId: `agy-repeat-child-${String(childSeq)}`, messageId: `m-${String(childSeq)}` }
+    },
+  }
+  const parent = { id: parentId, session: { header: { id: parentId } } }
+  const sessions = {
+    available: true,
+    get: (id: string) => (id === parentId ? parent.session : undefined),
+    subscribe: () => () => undefined,
+    list: () => [],
+  }
+  const deps = { agents: { get: (id: string) => (id === parentId ? parent : undefined) }, nativeSessions: sessions as never }
+  setSubagentBridge(createSubagentBridgeRuntime(ACTIVE_RUNTIME))
+  setNativeSubagents(service as never)
+  setAdapterRegistry(restartedRegistry)
+  try {
+    assert.equal(antigravityDelegationMode(parentId, []), 'delegate')
+    const [mcp] = acpBridgeMcpServers(parentId, 'antigravity', []) as readonly { env: readonly { name: string; value: string }[] }[]
+    assert.equal(mcp?.env.find((entry) => entry.name === 'CODINGNS_SUBAGENT_MODE')?.value, 'delegate')
+
+    // Repeated delegation to the same Agent (explicit and omitted agent) succeeds without a new /delegate turn.
+    const step2 = await dispatchBridgeSubagent({ sessionId: parentId, agent: 'antigravity', prompt: 'Step 2 task', runInBackground: true }, deps)
+    assert.equal(step2.ok, true, step2.error)
+    assert.equal(step2.childSessionId, 'agy-repeat-child-1')
+
+    const step3 = await dispatchBridgeSubagent({ sessionId: parentId, prompt: 'Step 3 task', runInBackground: true }, deps)
+    assert.equal(step3.ok, true, step3.error)
+    assert.equal(step3.childSessionId, 'agy-repeat-child-2')
+    assert.deepEqual(startedSpecs.map((item) => item.provider), [
+      externalTeamProvider('antigravity'),
+      externalTeamProvider('antigravity'),
+    ])
+
+    // Delegating to a different Agent that was never authorized in this session is rejected.
+    const disallowed = await dispatchBridgeSubagent({ sessionId: parentId, agent: 'codex', prompt: 'Unauthorized agent', runInBackground: true }, deps)
+    assert.equal(disallowed.ok, false)
+    assert.match(disallowed.error ?? '', /DELEGATE_TARGET_NOT_ALLOWED/u)
+  } finally {
+    setNativeSubagents(undefined)
+    setAdapterRegistry(undefined)
+    setSubagentBridge(undefined)
+    await restartedRegistry.dispose()
+  }
+})
+
+test('Persisted child sessions survive Host restarts for read, wait, send continuation, depends_on, and Antigravity delegation mode', async () => {
+  const parentId = 'agy-restart-parent'
+  const otherParentId = 'agy-restart-other-parent'
+  const childId = 'agy-restart-child-1'
+  const store = new CodingNsCliSessionStore()
+  // Parent record has no explicit delegatedTargets (e.g. created before upgrade); child record is persisted on disk.
+  store.upsert(parentId, { adapterId: 'antigravity', nativeApprovalMode: 'manual' })
+  store.upsert(childId, { adapterId: 'antigravity', modelId: 'gemini-4-hydrogen', origin: 'subagent', parentSessionId: parentId })
+  const registry = new CodingNsCliAdapterRegistry([{
+    descriptor: { id: 'antigravity', name: 'Antigravity', protocol: 'command', capabilities: [] },
+    detect: async () => ({ installed: true, version: '1.0.0', command: '/fake/antigravity' }),
+    listModels: async () => ({ groups: [], currentModel: null, currentEffort: null }),
+    executeTurn: async function* () {},
+  } as never], {}, { sessionStore: store })
+
+  const childEvents: Array<Record<string, unknown>> = [
+    { type: 'turn/start', seq: 1, data: {} },
+    { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text: 'Step 1 completed before restart' }] } } },
+    { type: 'tool/result', seq: 3, data: {} },
+    { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } },
+  ]
+  let subscriber: ((session: unknown, event: unknown) => void) | undefined
+  const childSession = {
+    header: { id: childId, origin: 'subagent', parentSession: parentId },
+    snapshotEvents: () => childEvents,
+  }
+  const parent = { id: parentId, session: { header: { id: parentId } } }
+  const otherParent = { id: otherParentId, session: { header: { id: otherParentId } } }
+  const sentMessages: Array<{ targetId: string; text: string }> = []
+  const startedChildren: string[] = []
+  const service = {
+    registerProvider: () => () => undefined,
+    startContinuable: async () => {
+      startedChildren.push('agy-restart-child-2')
+      return { childId: 'agy-restart-child-2', messageId: 'm-start-2' }
+    },
+    sendMessage: async (_sender: unknown, targetId: string, content: readonly { type: 'text'; text: string }[]) => {
+      sentMessages.push({ targetId, text: content[0]?.text ?? '' })
+      return 'msg-resumed-1'
+    },
+  }
+  const sessions = {
+    available: true,
+    get: (id: string) => (id === childId ? childSession : id === parentId ? parent.session : id === otherParentId ? otherParent.session : undefined),
+    subscribe: (handlers: { onEvent?: (session: unknown, event: unknown) => void }) => {
+      subscriber = handlers.onEvent
+      return () => { subscriber = undefined }
+    },
+    list: () => [],
+  }
+  const deps = {
+    agents: { get: (id: string) => (id === parentId ? parent : id === otherParentId ? otherParent : undefined) },
+    nativeSessions: sessions as never,
+  }
+  setSubagentBridge(createSubagentBridgeRuntime(ACTIVE_RUNTIME))
+  setNativeSubagents(service as never)
+  setAdapterRegistry(registry)
+  try {
+    // Persisted child alone restores delegate mode on Antigravity after restart.
+    assert.equal(antigravityDelegationMode(parentId, []), 'delegate')
+
+    // Unrelated parent cannot inspect or resume someone else's child.
+    const unauthorizedRead = await dispatchBridgeSubagent({ sessionId: otherParentId, action: 'read', childSessionId: childId, prompt: '' }, deps)
+    assert.equal(unauthorizedRead.ok, false)
+    assert.match(unauthorizedRead.error ?? '', /DELEGATE_CHILD_NOT_FOUND/u)
+
+    // Parent recovers completed child state via read and can use it in depends_on.
+    const recoveredRead = await dispatchBridgeSubagent({ sessionId: parentId, action: 'read', childSessionId: childId, prompt: '' }, deps)
+    assert.equal(recoveredRead.ok, true)
+    assert.equal(recoveredRead.status, 'completed')
+    assert.equal(recoveredRead.completed, true)
+    assert.equal(recoveredRead.text, 'Step 1 completed before restart')
+
+    const dependentStep = await dispatchBridgeSubagent({
+      sessionId: parentId,
+      agent: 'antigravity',
+      prompt: 'Step 2 depending on Step 1',
+      dependsOn: [childId],
+      runInBackground: true,
+    }, deps)
+    assert.equal(dependentStep.ok, true, dependentStep.error)
+    assert.deepEqual(startedChildren, ['agy-restart-child-2'])
+
+    // Parent can continue the persisted child session with action=send and wait for its new turn.
+    const resumed = await dispatchBridgeSubagent({
+      sessionId: parentId,
+      action: 'send',
+      childSessionId: childId,
+      message: 'Continue with follow-up checks',
+      prompt: '',
+    }, deps)
+    assert.equal(resumed.ok, true, resumed.error)
+    assert.equal(resumed.status, 'running')
+    assert.deepEqual(sentMessages, [{ targetId: childId, text: 'Continue with follow-up checks' }])
+
+    const waitPromise = dispatchBridgeSubagent({ sessionId: parentId, action: 'wait', childSessionId: childId, prompt: '', timeoutMs: 2_000 }, deps)
+    const followUpEvents = [
+      { type: 'user/message', seq: 5, data: { id: 'msg-resumed-1' } },
+      { type: 'assistant/message', seq: 6, data: { message: { content: [{ type: 'text', text: 'Follow-up completed after restart' }] } } },
+      { type: 'turn/end', seq: 7, data: { reason: { kind: 'completed' } } },
+    ]
+    for (const event of followUpEvents) {
+      childEvents.push(event)
+      subscriber?.(childSession, event)
+    }
+    const waited = await waitPromise
+    assert.equal(waited.ok, true)
+    assert.equal(waited.status, 'completed')
+    assert.equal(waited.text, 'Follow-up completed after restart')
+  } finally {
+    setNativeSubagents(undefined)
+    setAdapterRegistry(undefined)
+    setSubagentBridge(undefined)
+    await registry.dispose()
+  }
+})
+
+test('Non-Antigravity external Agents and DSH native sessions support repeated same-Agent delegation and child continuation across restarts', async () => {
+  let persisted: unknown[] = []
+  const makeDrivers = () => ['codex', 'claude-code', 'command-code', 'opencode'].map((id) => ({
+    descriptor: { id, name: id, protocol: 'command', capabilities: [] },
+    detect: async () => ({ installed: true, version: '1.0.0', command: `/fake/${id}` }),
+    listModels: async () => ({ groups: [], currentModel: null, currentEffort: null }),
+    executeTurn: async function* () {},
+  } as never))
+
+  const codexParentId = 'codex-repeat-parent'
+  const commandCodeParentId = 'cc-repeat-parent'
+  const openCodeParentId = 'oc-repeat-parent'
+  const dshParentId = 'dsh-repeat-parent'
+  const codexChildId = 'codex-persisted-child-1'
+  const dshChildId = 'dsh-persisted-child-1'
+
+  const firstStore = new CodingNsCliSessionStore({
+    persistence: { write: async (records) => { persisted = JSON.parse(JSON.stringify(records)) } },
+  })
+  const firstRegistry = new CodingNsCliAdapterRegistry(makeDrivers(), {}, { sessionStore: firstStore })
+  firstRegistry.setSession(codexParentId, { adapterId: 'codex' })
+  firstRegistry.recordDelegatedTargets(codexParentId, [{ adapterId: 'claude-code', modelId: 'claude-sonnet-4-6' }])
+  firstRegistry.setSession(commandCodeParentId, { adapterId: 'command-code' })
+  firstRegistry.recordDelegatedTargets(commandCodeParentId, [{ adapterId: 'codex', modelId: 'gpt-5.4' }])
+  firstRegistry.setSession(openCodeParentId, { adapterId: 'opencode' })
+  firstRegistry.recordDelegatedTargets(openCodeParentId, [{ adapterId: 'claude-code', modelId: 'claude-sonnet-4-6' }])
+  // Persisted child sessions created before restart.
+  firstStore.upsert(codexChildId, { adapterId: 'claude-code', modelId: 'claude-sonnet-4-6', origin: 'subagent', parentSessionId: codexParentId })
+  firstStore.upsert(dshChildId, { adapterId: 'codex', modelId: 'gpt-5.4', origin: 'subagent', parentSessionId: dshParentId })
+  await firstStore.flush()
+  await firstRegistry.dispose()
+
+  // Simulate Host restart.
+  const restartedStore = new CodingNsCliSessionStore({
+    settings: { get: () => ({ cliSessions: persisted }), update: async () => undefined } as never,
+  })
+  const restartedRegistry = new CodingNsCliAdapterRegistry(makeDrivers(), {}, { sessionStore: restartedStore })
+  const started: Array<{ readonly parentId: string; readonly provider: string; readonly prompt: string }> = []
+  const sentMessages: Array<{ readonly targetId: string; readonly text: string }> = []
+  let childSeq = 0
+  const service = {
+    registerProvider: () => () => undefined,
+    startContinuable: async (spec: Record<string, any>) => {
+      childSeq += 1
+      started.push({
+        parentId: spec.request.parent.id,
+        provider: spec.provider,
+        prompt: spec.request.prompt[0].text,
+      })
+      return { childId: `ext-repeat-child-${String(childSeq)}`, messageId: `m-ext-${String(childSeq)}` }
+    },
+    sendMessage: async (_sender: unknown, targetId: string, content: readonly { type: 'text'; text: string }[]) => {
+      sentMessages.push({ targetId, text: content[0]?.text ?? '' })
+      return `msg-ext-followup-${String(sentMessages.length)}`
+    },
+  }
+  const makeCompletedChild = (id: string, parentSession: string, text: string) => ({
+    header: { id, origin: 'subagent', parentSession },
+    snapshotEvents: () => [
+      { type: 'turn/start', seq: 1, data: {} },
+      { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text }] } } },
+      { type: 'turn/end', seq: 3, data: { reason: { kind: 'completed' } } },
+    ],
+  })
+  const codexChild = makeCompletedChild(codexChildId, codexParentId, 'Claude child finished Step 1')
+  const dshChild = makeCompletedChild(dshChildId, dshParentId, 'Codex child finished Step 1')
+  const parents = new Map([
+    [codexParentId, { id: codexParentId, session: { header: { id: codexParentId } } }],
+    [commandCodeParentId, { id: commandCodeParentId, session: { header: { id: commandCodeParentId } } }],
+    [dshParentId, { id: dshParentId, options: { subagentDepth: 0 }, session: { header: { id: dshParentId } } }],
+  ])
+  const sessions = {
+    available: true,
+    get: (id: string) => (id === codexChildId ? codexChild : id === dshChildId ? dshChild : parents.get(id)?.session),
+    subscribe: () => () => undefined,
+    list: () => [],
+  }
+  const deps = { agents: { get: (id: string) => parents.get(id) }, nativeSessions: sessions as never }
+  const dshTool = createAgentSubagentTool({ nativeSessions: sessions as never })
+  setSubagentBridge(createSubagentBridgeRuntime(ACTIVE_RUNTIME))
+  setNativeSubagents(service as never)
+  setAdapterRegistry(restartedRegistry)
+  try {
+    // 1. Codex parent omitting agent after restart repeats delegation to its remembered claude-code target.
+    const codexRepeat = await dispatchBridgeSubagent({ sessionId: codexParentId, prompt: 'Step 2 from Codex', dependsOn: [codexChildId], runInBackground: true }, deps)
+    assert.equal(codexRepeat.ok, true, codexRepeat.error)
+
+    // 2. Command Code parent omitting agent (native agent tool) after restart repeats delegation to codex.
+    const ccRepeat = await dispatchBridgeSubagent({ sessionId: commandCodeParentId, prompt: 'Step 2 from Command Code', runInBackground: true }, deps)
+    assert.equal(ccRepeat.ok, true, ccRepeat.error)
+
+    // 3. Codex parent can resume its persisted claude-code child session with action=send after restart.
+    const codexResume = await dispatchBridgeSubagent({ sessionId: codexParentId, action: 'send', childSessionId: codexChildId, message: 'Continue Step 2 in child', prompt: '' }, deps)
+    assert.equal(codexResume.ok, true, codexResume.error)
+
+    // 4. DSH native parent omitting agent after restart repeats delegation to persisted child's codex target and can resume dshChildId.
+    const dshRepeat = await (dshTool.execute as (args: Record<string, unknown>, exec: unknown) => Promise<Record<string, unknown>>)(
+      { prompt: 'Step 2 from DSH', depends_on: [dshChildId] },
+      { agent: parents.get(dshParentId) },
+    )
+    assert.equal(dshRepeat.ok, true)
+    assert.equal(dshRepeat.agent, 'codex')
+    const dshResume = await (dshTool.execute as (args: Record<string, unknown>, exec: unknown) => Promise<Record<string, unknown>>)(
+      { action: 'send', child_session_id: dshChildId, message: 'Continue from DSH' },
+      { agent: parents.get(dshParentId) },
+    )
+    assert.equal(dshResume.ok, true)
+
+    assert.deepEqual(started.map((item) => [item.parentId, item.provider]), [
+      [codexParentId, externalTeamProvider('claude-code')],
+      [commandCodeParentId, externalTeamProvider('codex')],
+      [dshParentId, externalTeamProvider('codex')],
+    ])
+    assert.deepEqual(sentMessages, [
+      { targetId: codexChildId, text: 'Continue Step 2 in child' },
+      { targetId: dshChildId, text: 'Continue from DSH' },
+    ])
+
+    // 5. OpenCode V2 retains coordination instructions on plain follow-up prompts after /delegate.
+    const ocPrompt = openCodeBridgePrompt(openCodeParentId, 'Continue Step 2')
+    assert.match(ocPrompt, /\[CodingNS coordination instructions\]/u)
+    assert.match(ocPrompt, /agent_subagent/u)
+  } finally {
+    setNativeSubagents(undefined)
+    setAdapterRegistry(undefined)
+    setSubagentBridge(undefined)
+    await restartedRegistry.dispose()
   }
 })

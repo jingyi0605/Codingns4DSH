@@ -227,7 +227,7 @@ test('Antigravity 图片回合恢复会话用 session/load，并在回合结束�
   })
 })
 
-test('Antigravity reloads ACP tools for a submitted /delegate, settlement, and the next plain chat', async () => {
+test('Antigravity keeps ACP delegation enabled within a session after an accepted /delegate while keeping fresh chats disabled', async () => {
   const { driver, requests } = acpDriver()
   const registry = new CodingNsCliAdapterRegistry([driver])
   const hooks = new Map<string, (...args: any[]) => any>()
@@ -237,16 +237,18 @@ test('Antigravity reloads ACP tools for a submitted /delegate, settlement, and t
     dshContext: { get() {}, on(name: string, listener: (...args: any[]) => any) { hooks.set(name, listener) } } as never,
   })
   const sessionId = 'agy-delegation'
+  const rejectedSessionId = 'agy-delegation-rejected'
   const agent = { id: sessionId }
+  const rejectedAgent = { id: rejectedSessionId }
   const chat: CodingNsCliMessage = { role: 'user', id: 'chat', content: 'Hello' }
   const delegated: CodingNsCliMessage = { role: 'user', id: 'delegated', content: `${encodeDelegationCarrier('dsh', 'DSH')}Summarize the task` }
   const settlement: CodingNsCliMessage = {
     role: 'user', id: 'codingns-external-step-subagent-settlement-fixture', content: 'Read the completed child report.',
     source: { kind: 'model-selection', form: 'notice' },
   }
-  const send = async (messages: readonly CodingNsCliMessage[]) => {
+  const send = async (messages: readonly CodingNsCliMessage[], targetSessionId = sessionId) => {
     const chunks = []
-    for await (const chunk of hooks.get('llm/stream')!({ sessionId, messages }, async function* () { assert.fail('Expected Antigravity routing') })) chunks.push(chunk)
+    for await (const chunk of hooks.get('llm/stream')!({ sessionId: targetSessionId, messages }, async function* () { assert.fail('Expected Antigravity routing') })) chunks.push(chunk)
     return chunks.at(-1)
   }
   const delegationMode = (request: RpcRequest) => request.params.mcpServers[0].env.find((entry: { name: string }) => entry.name === 'CODINGNS_SUBAGENT_MODE')?.value
@@ -254,6 +256,7 @@ test('Antigravity reloads ACP tools for a submitted /delegate, settlement, and t
   await features.start('cliAdapters')
   setSubagentBridge(createSubagentBridgeRuntime({ baseUrl: 'http://127.0.0.1:1', token: 'fixture' }))
   registry.setSession(sessionId, { adapterId: 'antigravity', nativeApprovalMode: 'manual' })
+  registry.setSession(rejectedSessionId, { adapterId: 'antigravity', nativeApprovalMode: 'manual' })
   try {
     assert.equal((await send([chat])).reason.kind, 'stop')
     const decision = await hooks.get('agent/pre-step')!({ agent, messages: [delegated] }, async () => ({ kind: 'enter', messages: [{ ...delegated }] }))
@@ -267,14 +270,15 @@ test('Antigravity reloads ACP tools for a submitted /delegate, settlement, and t
     assert.equal((await send([{ ...chat, id: 'after-direct-delegation' }])).reason.kind, 'stop')
     const sessions = requests.filter(request => request.method === 'session/new' || request.method === 'session/load')
     assert.deepEqual(sessions.map(request => request.method), ['session/new', ...Array(5).fill('session/load')])
-    assert.deepEqual(sessions.map(delegationMode), ['disabled', 'delegate', 'follow-up', 'disabled', 'delegate', 'disabled'])
+    assert.deepEqual(sessions.map(delegationMode), ['disabled', 'delegate', 'delegate', 'delegate', 'delegate', 'delegate'])
     assert.match(requests.filter(request => request.method === 'session/prompt')[1]?.params.prompt[0].text, /agent_subagent/u)
 
-    await hooks.get('agent/pre-step')!({ agent, messages: [delegated] }, async () => ({ kind: 'reject' }))
-    assert.equal((await send([chat])).reason.kind, 'stop')
-    assert.equal(delegationMode(requests.findLast(request => request.method === 'session/load')!), 'disabled')
+    await hooks.get('agent/pre-step')!({ agent: rejectedAgent, messages: [delegated] }, async () => ({ kind: 'reject' }))
+    assert.equal((await send([chat], rejectedSessionId)).reason.kind, 'stop')
+    assert.equal(delegationMode(requests.findLast(request => request.method === 'session/new')!), 'disabled')
   } finally {
     hooks.get('agent/status')!({ agent, status: 'idle' })
+    hooks.get('agent/status')!({ agent: rejectedAgent, status: 'idle' })
     await features.disable('cliAdapters')
   }
 })
