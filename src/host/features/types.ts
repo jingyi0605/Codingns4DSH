@@ -53,6 +53,8 @@ export interface CodingNsHostServices {
   readonly registerDebugProxyRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
   /** PeerHost 固定握手入口；只允许模块返回脱敏能力摘要。 */
   readonly registerPeerHostHandshakeRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
+  /** Cloud Computer exact frame stream proxy route; owner-only via connection.fetch.register. */
+  readonly registerCloudComputerFrameRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
   /** 由 Host 权威解析 Workspace ID，Client 不可覆盖。 */
   readonly resolveWorkspaceRoot?: (workspaceId: string) => string | null
   /** Exact live workspace registry lookup; never falls back to a terminal/session directory cache. */

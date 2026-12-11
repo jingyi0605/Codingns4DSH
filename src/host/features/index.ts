@@ -15,6 +15,7 @@ import { createPluginUpdateFeature } from './plugin-update.js'
 import { createWorkspaceMcpHostFeature } from './workspace-mcp.js'
 import { createCredentialsFeature } from './credentials.js'
 import { createSessionDeletionFeature } from './session-deletion.js'
+import { createCloudComputerFeature } from './cloud-computer.js'
 import type { CodingNsHostServices } from './types.js'
 
 export interface HostFeatureOptions {
@@ -40,6 +41,7 @@ export function createHostFeatures(options: HostFeatureOptions = {}): readonly F
     createFileManagementFeature(),
     createPeerHostFeature(),
     createSessionDeletionFeature(),
+    createCloudComputerFeature(),
   ]
 }
 
@@ -61,4 +63,5 @@ export { createGitManagementFeature } from './git-management.js'
 export { createFileManagementFeature } from './file-management.js'
 export { createPeerHostFeature, toPeerHostClientRecord } from './peer-host.js'
 export { createSessionDeletionFeature } from './session-deletion.js'
+export { createCloudComputerFeature } from './cloud-computer.js'
 export type { CodingNsHostServices } from './types.js'

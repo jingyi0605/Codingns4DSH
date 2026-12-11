@@ -40,6 +40,7 @@ import { CredentialBroker } from './credentials/broker.js'
 import { createCredentialBrokerTool } from './credentials/tool.js'
 import type { BrowserEntryUrl } from '../dsh-capabilities/host/browser-entry-url-adapter.js'
 import { hostConnectionServices } from '../dsh-capabilities/host/connection-peer-adapter.js'
+import { CLOUD_COMPUTER_FRAME_STREAM_PATH } from '../shared/contracts/cloud-computer.js'
 
 export async function apply(ctx?: Context): Promise<void> {
   if (ctx === undefined) return
@@ -262,6 +263,12 @@ export async function apply(ctx?: Context): Promise<void> {
         requestBody: 'buffered',
         fetch: handler,
       }),
+      registerCloudComputerFrameRoute: (handler) => hostCtx.connection.fetch.register({
+        path: CLOUD_COMPUTER_FRAME_STREAM_PATH,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: handler,
+      }),
     }
     const debug = new DebugWorkspaceService({
       resolveWorkspaceRoot: (workspaceId) => workspaceRoots.get(workspaceId) ?? resolveRegistryWorkspaceRoot(hostCtx, workspaceId),
@@ -419,6 +426,7 @@ export {
   createGitManagementFeature,
   createFileManagementFeature,
   createPeerHostFeature,
+  createCloudComputerFeature,
 } from './features/index.js'
 export type {
   CodingNsHostServices,

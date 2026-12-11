@@ -316,6 +316,12 @@ const CODINGNS_RPC_ENDPOINTS = [
   'magpie/context', 'magpie/usage/dashboard', 'magpie/usage/dashboard/stream', 'magpie/usage/requests', 'magpie/usage/account/update', 'magpie/usage/reset',
   'magpie/management/snapshot', 'magpie/management/provider/update', 'magpie/management/group/update', 'magpie/management/account/update', 'magpie/management/detection',
   'sessionDeletion/prepare', 'sessionDeletion/commit', 'sessionDeletion/status', 'sessionDeletion/cancel', 'sessionDeletion/list',
+  'cloudComputer/list', 'cloudComputer/pair', 'cloudComputer/update', 'cloudComputer/remove', 'cloudComputer/setDefault', 'cloudComputer/check', 'cloudComputer/restart',
+  'cloudComputer/sessions/list', 'cloudComputer/sessions/create', 'cloudComputer/sessions/close', 'cloudComputer/session/binding',
+  'cloudComputer/lock/acquire', 'cloudComputer/lock/takeover', 'cloudComputer/lock/release', 'cloudComputer/lock/heartbeat',
+  'cloudComputer/desktop/act', 'cloudComputer/desktop/clipboard', 'cloudComputer/desktop/openApp',
+  'cloudComputer/snapshots/list', 'cloudComputer/snapshots/create', 'cloudComputer/snapshots/jump', 'cloudComputer/snapshots/delete',
+  'cloudComputer/local/env', 'cloudComputer/local/install', 'cloudComputer/local/installStatus', 'cloudComputer/local/action',
 ] as const
 
 /**
@@ -471,7 +477,7 @@ function operationsToPatch(operations: readonly CodingNsSettingsOperation[]): Re
 
 function isAllowedSettingsPath(path: readonly string[]): boolean {
   if (path.length === 1) return ['controlBaseUrl', 'controlBaseUrls', 'terminalEnhancement', 'workspaceSessionEnhancement', 'fileManagement', 'mobileAccess', 'subscriptionUsage', 'subscriptionReports', 'sessionTranslation', 'gitManagement'].includes(path[0] ?? '')
-  if (path[0] === 'modules') return path.length === 2 && ['lanAccess', 'reverseProxy', 'cliAdapters', 'magpieManagement', 'terminalEnhancement', 'workspaceSessionEnhancement', 'debug', 'gitManagement', 'fileManagement', 'mobileAccess', 'peerHost', 'sessionTranslation', 'workspaceMcp', 'workspaceMcpLanAccess', 'credentials'].includes(path[1] ?? '')
+  if (path[0] === 'modules') return path.length === 2 && ['lanAccess', 'reverseProxy', 'cliAdapters', 'magpieManagement', 'terminalEnhancement', 'workspaceSessionEnhancement', 'debug', 'gitManagement', 'fileManagement', 'mobileAccess', 'peerHost', 'sessionTranslation', 'workspaceMcp', 'workspaceMcpLanAccess', 'credentials', 'cloudComputer'].includes(path[1] ?? '')
   if (path[0] === 'workspaceSessionEnhancement') {
     return path.length === 2 && [
       'showAdapterLogo', 'showArchivedSessions', 'showWorkspaceHiding', 'hiddenWorkspaceIds',
