@@ -222,6 +222,14 @@ export interface CodingNsCliSessionConfig {
   readonly lastUsage?: CodingNsCliSessionUsage
   /** Secret-free Host credential references; values never enter this record. */
   readonly credentialRefs?: readonly CredentialReference[]
+  /** Targets explicitly delegated in this session via /delegate, persisted across turns and restarts. */
+  readonly delegatedTargets?: readonly CodingNsDelegatedTarget[]
+}
+
+/** A session-scoped delegation target authorized via /delegate. */
+export interface CodingNsDelegatedTarget {
+  readonly adapterId: CodingNsCliAdapterId
+  readonly modelId?: string
 }
 
 /** 外部 Provider 最近一次用量快照；Qoder 等 Provider 可只提供上下文比例或额度。 */

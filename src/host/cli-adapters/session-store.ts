@@ -8,6 +8,7 @@ import type {
   CodingNsCliProviderSessionState,
   CodingNsCliSessionRecord,
   CodingNsCliSessionStatus,
+  CodingNsDelegatedTarget,
   CodingNsSessionAdapterBinding,
 } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsSettings } from '../../shared/contracts/config.js'
@@ -48,6 +49,7 @@ export interface CodingNsCliSessionPatch {
   readonly teamId?: string
   readonly teamMemberId?: string
   readonly credentialRefs?: readonly CredentialReference[]
+  readonly delegatedTargets?: readonly CodingNsDelegatedTarget[]
   readonly title?: string
   readonly cwd?: string
   readonly status?: CodingNsCliSessionStatus
@@ -206,6 +208,9 @@ export class CodingNsCliSessionStore {
     const base = sameAdapter ? previous : undefined
     const title = normalizeSessionTitle(patch.title?.trim()) ?? base?.title
     const antigravityOrchestrator = patch.antigravityOrchestrator ?? base?.antigravityOrchestrator
+    const delegatedTargets = patch.delegatedTargets !== undefined
+      ? normalizeDelegatedTargets(patch.delegatedTargets)
+      : previous?.delegatedTargets
     const providerSessionId = patch.providerSessionId?.trim()
     // providerSessionId 是 Provider 绑定的身份。即使适配器没变，身份一旦改变，
     // 旧路径和旧探测结果也不能继承，否则会拿旧会话的状态判断新会话。
@@ -232,6 +237,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(patch.teamId) ? { teamId: stringValue(patch.teamId)! } : base?.teamId ? { teamId: base.teamId } : {}),
       ...(stringValue(patch.teamMemberId) ? { teamMemberId: stringValue(patch.teamMemberId)! } : base?.teamMemberId ? { teamMemberId: base.teamMemberId } : {}),
       ...(patch.credentialRefs !== undefined ? { credentialRefs: normalizeCredentialRefs(patch.credentialRefs) } : base?.credentialRefs === undefined ? {} : { credentialRefs: base.credentialRefs }),
+      ...(delegatedTargets !== undefined && delegatedTargets.length > 0 ? { delegatedTargets } : {}),
       ...(title === undefined ? {} : { title }),
       ...(patch.cwd?.trim() ? { cwd: patch.cwd.trim() } : base?.cwd ? { cwd: base.cwd } : {}),
       ...(patch.lastError?.trim() ? { lastError: patch.lastError.trim() } : {}),
@@ -309,6 +315,7 @@ export class CodingNsCliSessionStore {
     const antigravityOrchestrator = value.adapterId === 'antigravity'
       ? readAntigravityOrchestratorSelection(value.antigravityOrchestrator) : undefined
     const title = normalizeSessionTitle(value.title)
+    const delegatedTargets = Array.isArray(value.delegatedTargets) ? normalizeDelegatedTargets(value.delegatedTargets) : []
     this.records.set(value.dshSessionId, {
       dshSessionId: value.dshSessionId,
       adapterId: normalizeAdapterId(value.adapterId),
@@ -328,6 +335,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(value.teamId) ? { teamId: stringValue(value.teamId)! } : {}),
       ...(stringValue(value.teamMemberId) ? { teamMemberId: stringValue(value.teamMemberId)! } : {}),
       ...(Array.isArray(value.credentialRefs) ? { credentialRefs: normalizeCredentialRefs(value.credentialRefs) } : {}),
+      ...(delegatedTargets.length > 0 ? { delegatedTargets } : {}),
       ...(title === undefined ? {} : { title }),
       ...(stringValue(value.cwd) ? { cwd: stringValue(value.cwd)! } : {}),
       ...(stringValue(value.lastError) ? { lastError: stringValue(value.lastError)! } : {}),
@@ -377,6 +385,10 @@ function sameRecord(left: CodingNsCliSessionRecord, right: CodingNsCliSessionRec
     if (key === 'antigravityOrchestrator' && left.antigravityOrchestrator !== undefined && right.antigravityOrchestrator !== undefined) {
       if (left.antigravityOrchestrator.planner !== right.antigravityOrchestrator.planner
         || left.antigravityOrchestrator.executor !== right.antigravityOrchestrator.executor) return false
+      continue
+    }
+    if (key === 'delegatedTargets') {
+      if (!sameDelegatedTargets(left.delegatedTargets, right.delegatedTargets)) return false
       continue
     }
     if (left[key as keyof CodingNsCliSessionRecord] !== right[key as keyof CodingNsCliSessionRecord]) return false
@@ -429,4 +441,30 @@ function normalizeCredentialRefs(value: readonly CredentialReference[]): readonl
     credentialId: reference.credentialId.trim(),
     bindings: reference.bindings.map((binding) => ({ field: binding.field.trim(), env: binding.env.trim() })),
   }))
+}
+
+function normalizeDelegatedTargets(value: readonly unknown[]): readonly CodingNsDelegatedTarget[] {
+  const byAdapter = new Map<string, string | undefined>()
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const rawAdapter = stringValue(item.adapterId)?.trim()
+    if (!rawAdapter) continue
+    const adapterId = normalizeAdapterId(rawAdapter)
+    const modelId = stringValue(item.modelId)?.trim() || undefined
+    byAdapter.set(adapterId, modelId)
+  }
+  return [...byAdapter.entries()].map(([adapterId, modelId]) => (
+    modelId === undefined ? { adapterId } : { adapterId, modelId }
+  ))
+}
+
+function sameDelegatedTargets(
+  left: readonly CodingNsDelegatedTarget[] | undefined,
+  right: readonly CodingNsDelegatedTarget[] | undefined,
+): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined || left.length !== right.length) return false
+  return left.every((item, index) => (
+    item.adapterId === right[index]?.adapterId && item.modelId === right[index]?.modelId
+  ))
 }

@@ -1135,6 +1135,7 @@ export function createCliAdaptersFeature(options: {
               if (delegation.kind === 'rewritten') {
                 watcher?.dispose()
                 releaseDelegation = setDelegationAuthorization(sessionId, delegation.value.targets, delegation.value.attachments, signal)
+                registry.recordDelegatedTargets(sessionId, delegation.value.targets)
                 watcher = watchDelegationTurn(sessionId)
                 messages = [...delegation.value.messages]
               }
@@ -1369,6 +1370,7 @@ function registerDelegationAgentHooks(
       if (delegation?.kind === 'rewritten') {
         watcher?.dispose()
         setDelegationAuthorization(sessionId, delegation.value.targets, delegation.value.attachments, signal)
+        registry.recordDelegatedTargets(sessionId, delegation.value.targets)
       }
       return { ...decision, messages: translated }
     } catch (error) {

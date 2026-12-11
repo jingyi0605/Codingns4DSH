@@ -18,6 +18,7 @@ import type {
   CodingNsCliSkillDescriptor,
   CodingNsCliSkillListInput,
   CodingNsCliDetection,
+  CodingNsDelegatedTarget,
 } from '../../shared/contracts/cli-adapter.js'
 import { invalidateCommandEnvironment, withCommandSignal } from './process-utils.js'
 import { isRecord } from './rpc-driver-utils.js'
@@ -132,6 +133,7 @@ export class CodingNsCliAdapterRegistry {
   private readonly autoCompactionRatioOverridden: boolean
   private autoCompactionFailures = 0
   private readonly enabled = new Map<CodingNsCliAdapterId, boolean>()
+  private readonly delegatedTargets = new Map<string, readonly CodingNsDelegatedTarget[]>()
   private readonly providerProbeTtlMs: number
   private readonly missingConfirmationDelayMs: number
   private readonly providerProbeTimeoutMs: number
@@ -492,6 +494,12 @@ export class CodingNsCliAdapterRegistry {
       ...(config.credentialRefs !== undefined
         ? { credentialRefs: config.credentialRefs }
         : sameAdapter && previous?.credentialRefs !== undefined ? { credentialRefs: previous.credentialRefs } : {}),
+      ...(config.delegatedTargets !== undefined
+        ? (config.delegatedTargets.length > 0 ? { delegatedTargets: config.delegatedTargets } : {})
+        : (previous?.delegatedTargets ?? this.delegatedTargets.get(sessionId)) !== undefined
+          && (previous?.delegatedTargets ?? this.delegatedTargets.get(sessionId))!.length > 0
+          ? { delegatedTargets: (previous?.delegatedTargets ?? this.delegatedTargets.get(sessionId))! }
+          : {}),
     }
     this.sessions.set(sessionId, normalized)
     this.sessionStore?.upsert(sessionId, normalized)
@@ -583,6 +591,59 @@ export class CodingNsCliAdapterRegistry {
     return this.sessionStore
   }
 
+  /** Record accepted /delegate targets for this session so later turns and restarts can reuse the same Agent. */
+  recordDelegatedTargets(sessionId: string, targets: readonly CodingNsDelegatedTarget[]): void {
+    const id = sessionId.trim()
+    if (id === '' || targets.length === 0) return
+    const merged = new Map<string, string | undefined>()
+    for (const existing of this.delegatedTargets.get(id) ?? this.sessionStore?.get(id)?.delegatedTargets ?? []) {
+      const adapterId = existing.adapterId.trim()
+      if (adapterId !== '') merged.set(adapterId, existing.modelId?.trim() || undefined)
+    }
+    for (const target of targets) {
+      const adapterId = target.adapterId.trim()
+      if (adapterId === '') continue
+      merged.set(adapterId, target.modelId?.trim() || undefined)
+    }
+    if (merged.size === 0) return
+    const next: readonly CodingNsDelegatedTarget[] = [...merged.entries()].map(([adapterId, modelId]) => (
+      modelId === undefined ? { adapterId } : { adapterId, modelId }
+    ))
+    this.delegatedTargets.set(id, next)
+    const current = this.sessions.get(id)
+    if (current !== undefined) this.sessions.set(id, { ...current, delegatedTargets: next })
+    const stored = this.sessionStore?.get(id)
+    if (stored !== undefined) this.sessionStore!.upsert(id, { ...stored, delegatedTargets: next })
+  }
+
+  /** Return all targets delegated in this session (persisted /delegate grants plus persisted subagent children). */
+  getDelegatedTargets(sessionId: string): readonly CodingNsDelegatedTarget[] {
+    const id = sessionId.trim()
+    if (id === '') return []
+    const byAdapter = new Map<string, string | undefined>()
+    const addTarget = (adapterId: string, modelId?: string, overwrite = true): void => {
+      const normalized = adapterId.trim()
+      if (normalized === '') return
+      if (!overwrite && byAdapter.has(normalized)) return
+      const normalizedModel = modelId?.trim() || undefined
+      byAdapter.set(normalized, normalizedModel)
+    }
+    for (const target of this.sessionStore?.get(id)?.delegatedTargets ?? []) {
+      addTarget(target.adapterId, target.modelId, true)
+    }
+    for (const target of this.delegatedTargets.get(id) ?? []) {
+      addTarget(target.adapterId, target.modelId, true)
+    }
+    for (const record of this.sessionStore?.list({ includeArchived: true }) ?? []) {
+      if (record.origin === 'subagent' && record.parentSessionId === id) {
+        addTarget(record.adapterId, record.modelId, false)
+      }
+    }
+    return [...byAdapter.entries()].map(([adapterId, modelId]) => (
+      modelId === undefined ? { adapterId } : { adapterId, modelId }
+    ))
+  }
+
   /** 读取宿主原生 Session；身份判断必须优先使用其 header。 */
   nativeSession(sessionId: string): unknown | undefined {
     try { return this.nativeSessions?.get(sessionId) }
@@ -626,6 +687,7 @@ export class CodingNsCliAdapterRegistry {
         ...(stored.teamId === undefined ? {} : { teamId: stored.teamId }),
         ...(stored.teamMemberId === undefined ? {} : { teamMemberId: stored.teamMemberId }),
         ...(stored.credentialRefs === undefined ? {} : { credentialRefs: stored.credentialRefs }),
+        ...(stored.delegatedTargets === undefined || stored.delegatedTargets.length === 0 ? {} : { delegatedTargets: stored.delegatedTargets }),
       }
       this.sessions.set(sessionId, config)
       return { ...config, ...lastUsageField(this.lastUsages.get(sessionId)) }
@@ -1555,6 +1617,7 @@ export class CodingNsCliAdapterRegistry {
     this.modelFailures.clear()
     this.modelGenerations.clear()
     this.catalogFingerprints.clear()
+    this.delegatedTargets.clear()
     await Promise.all([...this.segmentedTurns.values()].map(({ iterator }) => iterator === null ? Promise.resolve() : closeAgentIterator(iterator)))
     this.segmentedTurns.clear()
     this.lastUsages.clear()
@@ -1977,6 +2040,7 @@ function mergeStoredSessionFields(
     ...(config.serviceTierId === undefined && stored.serviceTierId !== undefined ? { serviceTierId: stored.serviceTierId } : {}),
     ...(config.translationEnabled === undefined && stored.translationEnabled !== undefined ? { translationEnabled: stored.translationEnabled } : {}),
     ...(config.antigravityOrchestrator === undefined && stored.antigravityOrchestrator !== undefined ? { antigravityOrchestrator: stored.antigravityOrchestrator } : {}),
+    ...(config.delegatedTargets === undefined && stored.delegatedTargets !== undefined && stored.delegatedTargets.length > 0 ? { delegatedTargets: stored.delegatedTargets } : {}),
   }
 }
 
