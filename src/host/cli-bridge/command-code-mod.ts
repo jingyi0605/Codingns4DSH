@@ -55,12 +55,20 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const sessionId = process.env.CODINGNS_DSH_SESSION_ID ?? ''
   const nativeAgentDisabled = process.env.CODINGNS_DISABLE_NATIVE_AGENT === '1'
   const subagentChild = process.env.CODINGNS_SUBAGENT_CHILD === '1'
+  const cloudComputerEnabled = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || !cloudComputerEnabled
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
   if (!nativeAgentDisabled && !bridgeConfigured) return
 
   const teamToken = process.env.CODINGNS_TEAM_TOKEN ?? ''
+  if (cloudComputerEnabled && bridgeConfigured) {
+    addCloudComputerTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
+  }
+  if (!subagentBridgeEnabled && !nativeAgentDisabled) {
+    return
+  }
   if (teamToken !== '') {
     const lead = process.env.CODINGNS_TEAM_ROLE === 'lead'
     const supportsInterrupt = process.env.CODINGNS_TEAM_INTERRUPT === '1'
@@ -389,6 +397,164 @@ async function dispatchRequest(baseUrl: string, token: string, request: BridgeRe
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     return { ok: false, failure: failureText('Unable to connect to the DSH subagent bridge', reason) }
+  }
+}
+
+const CLOUD_COMPUTER_TOOL_SPECS = [
+  {
+    name: 'computer_manage',
+    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+    properties: {
+      action: { type: 'string', enum: ['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file'] },
+      computerId: { type: 'string' },
+      desktopSessionId: { type: 'string' },
+      name: { type: 'string' },
+      width: { type: 'number' },
+      height: { type: 'number' },
+      cwd: { type: 'string' },
+      path: { type: 'string' },
+      content: { type: 'string' },
+      expectedRevision: { type: 'number' },
+    },
+  },
+  {
+    name: 'computer_desktop',
+    description: 'Inspect and control the Cloud Computer graphical desktop (screenshot, click, type, key, scroll, open_app, clipboard).',
+    properties: {
+      action: { type: 'string', enum: ['screenshot', 'click', 'double_click', 'right_click', 'move', 'drag', 'type', 'key', 'scroll', 'wait', 'open_app', 'clipboard_read', 'clipboard_write'] },
+      computerId: { type: 'string' },
+      desktopSessionId: { type: 'string' },
+      expectedRevision: { type: 'number' },
+      x: { type: 'number' },
+      y: { type: 'number' },
+      x2: { type: 'number' },
+      y2: { type: 'number' },
+      path: { type: 'array', items: { type: 'object' } },
+      button: { type: 'string', enum: ['left', 'middle', 'right'] },
+      count: { type: 'number' },
+      holdDurationMs: { type: 'number' },
+      modifiers: { type: 'string' },
+      text: { type: 'string' },
+      key: { type: 'string' },
+      direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+      amount: { type: 'number' },
+      durationMs: { type: 'number' },
+      app: { type: 'string', enum: ['chromium', 'thunar', 'terminal', 'editor'] },
+      args: { type: 'array', items: { type: 'string' } },
+      steps: { type: 'array', items: { type: 'object' } },
+    },
+  },
+  {
+    name: 'computer_browser',
+    description: 'Control the Cloud Computer managed Chromium browser via CDP/Playwright.',
+    properties: {
+      action: { type: 'string', enum: ['navigate', 'navigate_back', 'snapshot', 'find', 'click', 'type', 'fill_form', 'select_option', 'hover', 'drag', 'press_key', 'screenshot', 'tabs', 'console_messages', 'handle_dialog', 'file_upload', 'wait_for', 'run_code'] },
+      computerId: { type: 'string' },
+      desktopSessionId: { type: 'string' },
+      expectedRevision: { type: 'number' },
+      url: { type: 'string' },
+      viewId: { type: 'string' },
+      target: { type: 'string' },
+      ref: { type: 'string' },
+      startTarget: { type: 'string' },
+      endTarget: { type: 'string' },
+      text: { type: 'string' },
+      query: { type: 'string' },
+      depth: { type: 'number' },
+      clear: { type: 'boolean' },
+      submit: { type: 'boolean' },
+      values: { type: 'array', items: { type: 'string' } },
+      fields: { type: 'array', items: { type: 'object' } },
+      key: { type: 'string' },
+      button: { type: 'string', enum: ['left', 'middle', 'right'] },
+      doubleClick: { type: 'boolean' },
+      fullPage: { type: 'boolean' },
+      tabAction: { type: 'string', enum: ['list', 'new', 'select', 'close'] },
+      tabIndex: { type: 'number' },
+      accept: { type: 'boolean' },
+      promptText: { type: 'string' },
+      paths: { type: 'array', items: { type: 'string' } },
+      waitMs: { type: 'number' },
+      waitText: { type: 'string' },
+      waitTextGone: { type: 'string' },
+      code: { type: 'string' },
+    },
+  },
+  {
+    name: 'computer_terminal',
+    description: 'Execute commands or manage interactive PTY sessions inside the Cloud Computer.',
+    properties: {
+      action: { type: 'string', enum: ['exec', 'pty_start', 'pty_write', 'pty_read', 'pty_kill'] },
+      computerId: { type: 'string' },
+      desktopSessionId: { type: 'string' },
+      expectedRevision: { type: 'number' },
+      command: { type: 'string' },
+      cwd: { type: 'string' },
+      timeoutMs: { type: 'number' },
+      ptyId: { type: 'string' },
+      input: { type: 'string' },
+      cols: { type: 'number' },
+      rows: { type: 'number' },
+      offset: { type: 'number' },
+    },
+  },
+] as const
+
+function addCloudComputerTools(
+  cmd: ModApiLike,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const spec of CLOUD_COMPUTER_TOOL_SPECS) {
+    cmd.addTool?.({
+      schema: {
+        name: spec.name,
+        description: spec.description,
+        input_schema: {
+          type: 'object',
+          properties: spec.properties,
+          required: ['action'],
+          additionalProperties: false,
+        },
+      },
+      run: async ({ input }) => runCloudComputerTool(baseUrl, token, sessionId, adapterId, spec.name, input),
+    })
+  }
+}
+
+async function runCloudComputerTool(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  rawInput: unknown,
+): Promise<{ readonly ok: boolean; readonly content?: readonly { readonly type: 'text'; readonly text: string }[]; readonly error?: string }> {
+  const args = asRecord(rawInput) ?? {}
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return { ok: false, error: 'The DSH Cloud Computer bridge is unavailable.' }
+  }
+  try {
+    const response = await fetch(`${baseUrl}/v1/cloud-computer`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args, includeBase64: false }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const result = await response.json() as { readonly ok?: unknown; readonly message?: unknown; readonly error?: unknown }
+    if (!response.ok || result.ok !== true) {
+      const detail = typeof result.message === 'string' && result.message.trim() !== ''
+        ? result.message.trim()
+        : typeof result.error === 'string' && result.error.trim() !== ''
+          ? result.error.trim()
+          : `HTTP ${String(response.status)}`
+      return { ok: false, error: detail }
+    }
+    return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
+  } catch (error) {
+    return { ok: false, error: `Unable to connect to the DSH Cloud Computer bridge: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 

@@ -22,6 +22,7 @@ import { ZCODE_CATALOG } from './model-catalog.js'
 import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, ZCODE_INSTALL_DIRECTORY_ERROR, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
 import { adapterInstallPathEnvVar, missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries, uninstalledOverrideHint } from './install-location-override.js'
 import { promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
+import { zcodeBridgeMcpServers } from '../cli-bridge/injections.js'
 import { readZcodeInteraction, zcodePermissionMode, type ZcodeInteraction } from './zcode-interactions.js'
 import { ZcodeTurnTelemetry } from './zcode-telemetry.js'
 import { ZcodeBackgroundTurns } from './zcode-background-turns.js'
@@ -524,10 +525,12 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       // receives CreateWorkflow and the native /workflow command.
       session.workflowEnabled = await enableZcodeWorkflows(session.rpc, input.cwd, input.signal)
       const workflow = session.workflowEnabled ? { dynamicWorkflowEnabled: true, dynamicWorkflowMode: 'alwaysOn' } : {}
+      const mcpServers = zcodeBridgeMcpServers(input.sessionId)
+      const bridge = mcpServers.length > 0 ? { mcpServers } : {}
       let created: unknown
       if (input.providerSessionId !== undefined) {
         // A failed resume must never silently replace a user's existing conversation.
-        created = await session.rpc.request('session/resume', { sessionId: input.providerSessionId, workspace: zcodeWorkspace(input.cwd), ...workflow }, { signal: input.signal, killOnAbort: false })
+        created = await session.rpc.request('session/resume', { sessionId: input.providerSessionId, workspace: zcodeWorkspace(input.cwd), ...workflow, ...bridge }, { signal: input.signal, killOnAbort: false })
         if (readSessionId(created) !== input.providerSessionId) throw new Error('ZCode 返回了不同的原生会话 ID，已停止续接')
       }
       if (created === undefined) {
@@ -535,6 +538,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
           workspace: zcodeWorkspace(input.cwd),
           persistence: 'deferred',
           ...workflow,
+          ...bridge,
         }, { signal: input.signal, killOnAbort: false })
       }
       session.acpSessionId = readSessionId(created) ?? input.sessionId

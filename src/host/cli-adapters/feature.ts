@@ -64,6 +64,7 @@ import { dispatchBridgeSearch } from '../cli-bridge/search-dispatch.js'
 import { dispatchBridgeFetch } from '../cli-bridge/fetch-dispatch.js'
 import { startSubagentBridgeServer, type SubagentBridgeServer } from '../cli-bridge/bridge-server.js'
 import { getSubagentBridge, setSubagentBridge } from '../cli-bridge/bridge-holder.js'
+import { getCloudComputerBridge, subscribeCloudComputerBridge } from '../cli-bridge/cloud-computer-bridge-holder.js'
 import { subagentBridgeActive } from '../cli-bridge/injections.js'
 import { delegateCapability, dispatchDelegateSubagent, isDelegationBridgeUnavailable, type DelegateAgentRegistry } from './delegate-dispatch.js'
 import { guardNativeSubagentParentTurn, markNativeSubagentParentTurnStarted, setMaxNativeSubagentsPerParent } from './native-subagent-dispatch.js'
@@ -771,7 +772,9 @@ export function createCliAdaptersFeature(options: {
       // 转投成 DSH 原生可续子会话；关闭或模块停用时收回端口并清空驱动句柄。
       let bridgeServer: SubagentBridgeServer | undefined
       let bridgeSync: Promise<void> = Promise.resolve()
-      const syncSubagentBridge = async (enabled: boolean): Promise<void> => {
+      let subagentBridgeDesired = false
+      const syncBridgeServer = async (): Promise<void> => {
+        const enabled = !lifetime.signal.aborted && (subagentBridgeDesired || getCloudComputerBridge() !== undefined)
         if (enabled === (bridgeServer !== undefined)) return
         if (!enabled) {
           const server = bridgeServer
@@ -783,6 +786,7 @@ export function createCliAdaptersFeature(options: {
         try {
           const agents = readOptionalContextService(context.services.dshContext, 'agents')
           const server = await startSubagentBridgeServer({
+            subagentEnabled: () => !lifetime.signal.aborted && subagentBridgeDesired,
             teamAccess: (sessionId) => teamDispatcher.access(sessionId),
             teamDispatch: (sessionId, input, signal) => teamDispatcher.dispatch(sessionId, input, signal),
             dispatch: (request) => dispatchBridgeSubagent(request, {
@@ -799,19 +803,24 @@ export function createCliAdaptersFeature(options: {
           bridgeServer = server
           setSubagentBridge(server.runtime)
         } catch (error) {
-          console.warn('codingns4dsh: 外部 Agent 子代理桥接启动失败', error)
+          console.warn('codingns4dsh: 外部 Agent 桥接启动失败', error)
         }
       }
-      const scheduleSubagentBridgeSync = (enabled: boolean): void => {
-        bridgeSync = bridgeSync.then(() => syncSubagentBridge(enabled), () => syncSubagentBridge(enabled))
+      const scheduleBridgeSync = (): void => {
+        bridgeSync = bridgeSync.then(() => syncBridgeServer(), () => syncBridgeServer())
       }
       const syncSubagentBridgeSettings = (raw: unknown): void => {
         const bridgeSettings = normalizeSubagentBridgeSettings(raw)
+        subagentBridgeDesired = bridgeSettings.enabled
         // 并发上限先于桥接启停生效：桥接开启后立刻到达的并行调用必须看到用户配置，
         // 否则第一批派发仍会撞上缺省上限。
         setMaxNativeSubagentsPerParent(bridgeSettings.maxConcurrentSubagents)
-        scheduleSubagentBridgeSync(bridgeSettings.enabled)
+        scheduleBridgeSync()
       }
+      const unsubscribeCloudComputerBridge = subscribeCloudComputerBridge(() => {
+        scheduleBridgeSync()
+      })
+      context.resources.add(unsubscribeCloudComputerBridge)
       // 初始值必须在任何派发之前落地：桥接开启后第一批并行调用就会读取上限。
       syncSubagentBridgeSettings(context.services.settings?.get().subagentBridge)
       await bridgeSync

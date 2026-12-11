@@ -1,7 +1,9 @@
 import { runAsyncCommand } from './process-utils.js'
 import readline from 'node:readline'
-import { homedir } from 'node:os'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { kimiBridgeMcpConfig } from '../cli-bridge/injections.js'
 import type { CodingNsAgentEvent, CodingNsAgentQuestionResponse, CodingNsAgentPermissionResponse, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { StandardStreamDriver, emptyCatalog, type StandardStreamDriverOptions } from './standard-stream-driver.js'
@@ -28,6 +30,9 @@ interface KimiInteractionState {
 /** Kimi 的 wire 协议优先，旧版 CLI 不支持时自动回退 stream-json。 */
 export class KimiCliDriver extends StandardStreamDriver {
   private legacySyntax = false
+  private supportsMcpConfigFile = false
+  private supportsMcpConfig = false
+  private readonly activeMcpConfigFiles = new Map<string, string>()
   private readonly sessionRoots: readonly string[]
   private readonly interactions = new Map<string, KimiInteractionState>()
 
@@ -60,6 +65,13 @@ export class KimiCliDriver extends StandardStreamDriver {
       if (input.cwd) args.push('--cwd', input.cwd)
     } else if (input.cwd) args.push('--work-dir', input.cwd)
     if (input.modelId && !isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId)
+    const activeMcpFile = this.activeMcpConfigFiles.get(input.sessionId)
+    if (activeMcpFile !== undefined) {
+      args.push('--mcp-config-file', activeMcpFile)
+    } else if (this.supportsMcpConfig) {
+      const mcpConfig = kimiBridgeMcpConfig(input.sessionId)
+      if (mcpConfig !== undefined) args.push('--mcp-config', JSON.stringify(mcpConfig))
+    }
     return args
   }
 
@@ -106,19 +118,39 @@ export class KimiCliDriver extends StandardStreamDriver {
 
   override dispose(): void {
     this.interactions.clear()
+    this.activeMcpConfigFiles.clear()
     super.dispose()
   }
 
   async *executeTurn(input: CodingNsCliTurnInput): AsyncIterable<CodingNsAgentEvent> {
-    try {
-      yield* this.executeWireTurn(input)
-      return
-    } catch {
-      if (input.signal?.aborted) {
-        yield { type: 'finish', reason: 'cancel' }
-        return
+    let tempMcpDir: string | undefined
+    const detection = await this.detect()
+    if (detection.command !== null) {
+      await this.detectSyntax(detection.command)
+      const mcpConfig = kimiBridgeMcpConfig(input.sessionId)
+      if (mcpConfig !== undefined && this.supportsMcpConfigFile) {
+        tempMcpDir = await mkdtemp(join(tmpdir(), 'codingns-kimi-mcp-'))
+        const mcpPath = join(tempMcpDir, 'mcp.json')
+        await writeFile(mcpPath, JSON.stringify(mcpConfig), { encoding: 'utf8', mode: 0o600 })
+        this.activeMcpConfigFiles.set(input.sessionId, mcpPath)
       }
-      for await (const chunk of super.executeTurn(input)) yield chunk
+    }
+    try {
+      try {
+        yield* this.executeWireTurn(input)
+        return
+      } catch {
+        if (input.signal?.aborted) {
+          yield { type: 'finish', reason: 'cancel' }
+          return
+        }
+        for await (const chunk of super.executeTurn(input)) yield chunk
+      }
+    } finally {
+      this.activeMcpConfigFiles.delete(input.sessionId)
+      if (tempMcpDir !== undefined) {
+        await rm(tempMcpDir, { recursive: true, force: true }).catch(() => undefined)
+      }
     }
   }
 
@@ -132,6 +164,13 @@ export class KimiCliDriver extends StandardStreamDriver {
     else if (this.legacySyntax) args.push('--new-session')
     if (input.cwd) args.push(this.legacySyntax ? '--cwd' : '--work-dir', input.cwd)
     if (input.modelId && !isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId)
+    const activeMcpFile = this.activeMcpConfigFiles.get(input.sessionId)
+    if (activeMcpFile !== undefined) {
+      args.push('--mcp-config-file', activeMcpFile)
+    } else if (this.supportsMcpConfig) {
+      const mcpConfig = kimiBridgeMcpConfig(input.sessionId)
+      if (mcpConfig !== undefined) args.push('--mcp-config', JSON.stringify(mcpConfig))
+    }
     const child = this.runSpawn(command, args, {
       cwd: input.cwd ?? process.cwd(), env: commandEnvironment(command), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32',
     })
@@ -236,8 +275,12 @@ export class KimiCliDriver extends StandardStreamDriver {
       const result = await runAsyncCommand(this.runSpawnSync, command, ['--help'], { encoding: 'utf8', timeout: 5_000, windowsHide: true, shell: process.platform === 'win32', env: commandEnvironment(command) })
       const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.toLowerCase()
       this.legacySyntax = /(?:^|\s)wire(?:\s|$)/u.test(output) && !output.includes('--wire')
+      this.supportsMcpConfigFile = output.includes('--mcp-config-file')
+      this.supportsMcpConfig = /(?:^|\s)--mcp-config(?:\s|=|,|$)/m.test(output)
     } catch {
       this.legacySyntax = false
+      this.supportsMcpConfigFile = false
+      this.supportsMcpConfig = false
     }
   }
 }

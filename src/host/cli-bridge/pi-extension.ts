@@ -57,6 +57,8 @@ const TEAM_MEMBER_ACTIONS = ['status', 'members', 'message', 'tasks', 'task', 't
 const TEAM_LEAD_ACTIONS = [...TEAM_MEMBER_ACTIONS, 'spawn', 'interrupt'] as const
 const TASK_ACTIONS = ['claim', 'release', 'edit', 'set_dependencies', 'complete', 'reopen', 'reassign', 'delete'] as const
 const BRIDGE_ENV_KEYS = [
+  'CODINGNS_SUBAGENT_BRIDGE',
+  'CODINGNS_CLOUD_COMPUTER_ENABLED',
   'CODINGNS_BRIDGE_URL',
   'CODINGNS_BRIDGE_TOKEN',
   'CODINGNS_DSH_SESSION_ID',
@@ -89,53 +91,62 @@ export function createPiBridgeExtension(
   const bridgeToken = environment.CODINGNS_BRIDGE_TOKEN ?? ''
   const teamToken = environment.CODINGNS_TEAM_TOKEN ?? ''
   const sessionId = environment.CODINGNS_DSH_SESSION_ID ?? ''
+  const adapterId = environment.CODINGNS_ADAPTER_ID ?? 'pi'
   const subagentChild = environment.CODINGNS_SUBAGENT_CHILD === '1'
+  const hasCloudComputer = environment.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || !hasCloudComputer
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
     return
   }
 
-  if (teamToken !== '') {
-    const role = environment.CODINGNS_TEAM_ROLE === 'lead' ? 'lead' : 'teammate'
-    const name = environment.CODINGNS_TEAM_NAME ?? ''
-    const teamId = environment.CODINGNS_TEAM_ID ?? ''
-    const supportsInterrupt = environment.CODINGNS_TEAM_INTERRUPT === '1'
+  if (hasSubagentBridge) {
+    if (teamToken !== '') {
+      const role = environment.CODINGNS_TEAM_ROLE === 'lead' ? 'lead' : 'teammate'
+      const name = environment.CODINGNS_TEAM_NAME ?? ''
+      const teamId = environment.CODINGNS_TEAM_ID ?? ''
+      const supportsInterrupt = environment.CODINGNS_TEAM_INTERRUPT === '1'
+      pi.registerTool({
+        name: 'agent_team',
+        label: 'Agent Team',
+        description: teamDescription(role, name, supportsInterrupt),
+        parameters: teamParameters(typeBox.Type, role, supportsInterrupt),
+        exposure: 'direct',
+        execute: async (_toolCallId, input, signal) => runTeamTool(fetcher, baseUrl, teamToken, input, signal, role, name, teamId),
+      })
+    } else {
+      pi.registerTool({
+        name: 'agent_subagent',
+        label: 'Agent Subagent',
+        description: SUBAGENT_DESCRIPTION,
+        parameters: subagentParameters(typeBox.Type),
+        exposure: 'direct',
+        execute: async (_toolCallId, input, signal) => runAgentSubagent(fetcher, baseUrl, bridgeToken, sessionId, subagentChild, input, signal),
+      })
+    }
+
     pi.registerTool({
-      name: 'agent_team',
-      label: 'Agent Team',
-      description: teamDescription(role, name, supportsInterrupt),
-      parameters: teamParameters(typeBox.Type, role, supportsInterrupt),
+      name: 'web_search',
+      label: 'Web Search',
+      description: WEB_SEARCH_DESCRIPTION,
+      parameters: webSearchParameters(typeBox.Type),
       exposure: 'direct',
-      execute: async (_toolCallId, input, signal) => runTeamTool(fetcher, baseUrl, teamToken, input, signal, role, name, teamId),
+      execute: async (_toolCallId, input, signal) => runWebSearch(fetcher, baseUrl, teamToken || bridgeToken, input, signal),
     })
-  } else {
     pi.registerTool({
-      name: 'agent_subagent',
-      label: 'Agent Subagent',
-      description: SUBAGENT_DESCRIPTION,
-      parameters: subagentParameters(typeBox.Type),
+      name: 'web_fetch',
+      label: 'Web Fetch',
+      description: WEB_FETCH_DESCRIPTION,
+      parameters: webFetchParameters(typeBox.Type),
       exposure: 'direct',
-      execute: async (_toolCallId, input, signal) => runAgentSubagent(fetcher, baseUrl, bridgeToken, sessionId, subagentChild, input, signal),
+      execute: async (_toolCallId, input, signal) => runWebFetch(fetcher, baseUrl, teamToken || bridgeToken, input, signal),
     })
   }
 
-  pi.registerTool({
-    name: 'web_search',
-    label: 'Web Search',
-    description: WEB_SEARCH_DESCRIPTION,
-    parameters: webSearchParameters(typeBox.Type),
-    exposure: 'direct',
-    execute: async (_toolCallId, input, signal) => runWebSearch(fetcher, baseUrl, teamToken || bridgeToken, input, signal),
-  })
-  pi.registerTool({
-    name: 'web_fetch',
-    label: 'Web Fetch',
-    description: WEB_FETCH_DESCRIPTION,
-    parameters: webFetchParameters(typeBox.Type),
-    exposure: 'direct',
-    execute: async (_toolCallId, input, signal) => runWebFetch(fetcher, baseUrl, teamToken || bridgeToken, input, signal),
-  })
+  if (hasCloudComputer) {
+    registerPiCloudComputerTools(pi, typeBox.Type, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
+  }
 }
 
 /** MCP fallback for Pi versions that expose MCP servers but not direct custom tools. */
@@ -385,6 +396,159 @@ async function runWebFetch(
     return toolResult(text, false)
   } catch (error) {
     return toolResult(`Unable to connect to the DSH fetch bridge: ${error instanceof Error ? error.message : String(error)}`, true)
+  }
+}
+
+function registerPiCloudComputerTools(
+  pi: PiExtensionApi,
+  type: PiTypeBoxApi['Type'],
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  const specs = [
+    {
+      name: 'computer_manage',
+      label: 'Computer Manage',
+      description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+      parameters: type.Object({
+        action: type.Union(['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file'].map((a) => type.Literal(a))),
+        computerId: type.Optional(type.String()),
+        desktopSessionId: type.Optional(type.String()),
+        name: type.Optional(type.String()),
+        width: type.Optional(type.Number()),
+        height: type.Optional(type.Number()),
+        cwd: type.Optional(type.String()),
+        path: type.Optional(type.String()),
+        content: type.Optional(type.String()),
+        expectedRevision: type.Optional(type.Number()),
+      }, { additionalProperties: false }),
+    },
+    {
+      name: 'computer_desktop',
+      label: 'Computer Desktop',
+      description: 'Inspect and control the Cloud Computer graphical desktop.',
+      parameters: type.Object({
+        action: type.Union(['screenshot', 'click', 'double_click', 'right_click', 'move', 'drag', 'type', 'key', 'scroll', 'wait', 'open_app', 'clipboard_read', 'clipboard_write'].map((a) => type.Literal(a))),
+        computerId: type.Optional(type.String()),
+        desktopSessionId: type.Optional(type.String()),
+        expectedRevision: type.Optional(type.Number()),
+        x: type.Optional(type.Number()),
+        y: type.Optional(type.Number()),
+        x2: type.Optional(type.Number()),
+        y2: type.Optional(type.Number()),
+        button: type.Optional(type.Union(['left', 'middle', 'right'].map((b) => type.Literal(b)))),
+        count: type.Optional(type.Number()),
+        holdDurationMs: type.Optional(type.Number()),
+        modifiers: type.Optional(type.String()),
+        text: type.Optional(type.String()),
+        key: type.Optional(type.String()),
+        direction: type.Optional(type.Union(['up', 'down', 'left', 'right'].map((d) => type.Literal(d)))),
+        amount: type.Optional(type.Number()),
+        durationMs: type.Optional(type.Number()),
+        app: type.Optional(type.Union(['chromium', 'thunar', 'terminal', 'editor'].map((a) => type.Literal(a)))),
+        args: type.Optional(type.Array(type.String())),
+      }, { additionalProperties: false }),
+    },
+    {
+      name: 'computer_browser',
+      label: 'Computer Browser',
+      description: 'Control the Cloud Computer managed Chromium browser via CDP/Playwright.',
+      parameters: type.Object({
+        action: type.Union(['navigate', 'navigate_back', 'snapshot', 'find', 'click', 'type', 'fill_form', 'select_option', 'hover', 'drag', 'press_key', 'screenshot', 'tabs', 'console_messages', 'handle_dialog', 'file_upload', 'wait_for', 'run_code'].map((a) => type.Literal(a))),
+        computerId: type.Optional(type.String()),
+        desktopSessionId: type.Optional(type.String()),
+        expectedRevision: type.Optional(type.Number()),
+        url: type.Optional(type.String()),
+        viewId: type.Optional(type.String()),
+        target: type.Optional(type.String()),
+        ref: type.Optional(type.String()),
+        startTarget: type.Optional(type.String()),
+        endTarget: type.Optional(type.String()),
+        text: type.Optional(type.String()),
+        query: type.Optional(type.String()),
+        depth: type.Optional(type.Number()),
+        clear: type.Optional(type.Boolean()),
+        submit: type.Optional(type.Boolean()),
+        values: type.Optional(type.Array(type.String())),
+        key: type.Optional(type.String()),
+        button: type.Optional(type.Union(['left', 'middle', 'right'].map((b) => type.Literal(b)))),
+        doubleClick: type.Optional(type.Boolean()),
+        fullPage: type.Optional(type.Boolean()),
+        tabAction: type.Optional(type.Union(['list', 'new', 'select', 'close'].map((a) => type.Literal(a)))),
+        tabIndex: type.Optional(type.Number()),
+        accept: type.Optional(type.Boolean()),
+        promptText: type.Optional(type.String()),
+        paths: type.Optional(type.Array(type.String())),
+        waitMs: type.Optional(type.Number()),
+        waitText: type.Optional(type.String()),
+        waitTextGone: type.Optional(type.String()),
+        code: type.Optional(type.String()),
+      }, { additionalProperties: false }),
+    },
+    {
+      name: 'computer_terminal',
+      label: 'Computer Terminal',
+      description: 'Execute commands or manage interactive PTY sessions inside the Cloud Computer.',
+      parameters: type.Object({
+        action: type.Union(['exec', 'pty_start', 'pty_write', 'pty_read', 'pty_kill'].map((a) => type.Literal(a))),
+        computerId: type.Optional(type.String()),
+        desktopSessionId: type.Optional(type.String()),
+        expectedRevision: type.Optional(type.Number()),
+        command: type.Optional(type.String()),
+        cwd: type.Optional(type.String()),
+        timeoutMs: type.Optional(type.Number()),
+        ptyId: type.Optional(type.String()),
+        input: type.Optional(type.String()),
+        cols: type.Optional(type.Number()),
+        rows: type.Optional(type.Number()),
+        offset: type.Optional(type.Number()),
+      }, { additionalProperties: false }),
+    },
+  ]
+
+  for (const spec of specs) {
+    pi.registerTool?.({
+      name: spec.name,
+      label: spec.label,
+      description: spec.description,
+      parameters: spec.parameters,
+      exposure: 'direct',
+      execute: async (_toolCallId, input, signal) =>
+        runCloudComputerTool(fetcher, baseUrl, token, sessionId, adapterId, spec.name, input, signal),
+    })
+  }
+}
+
+async function runCloudComputerTool(
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<PiBridgeToolResult> {
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return toolResult('The DSH Cloud Computer bridge is unavailable.', true)
+  }
+  try {
+    const response = await fetcher(`${baseUrl}/v1/cloud-computer`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args: input, includeBase64: false }),
+      signal: boundedSignal(signal, DISPATCH_TIMEOUT_MS),
+    })
+    const payload = await readJsonRecord(response)
+    if (!response.ok || payload?.ok !== true) {
+      return toolResult(JSON.stringify(payload ?? { ok: false, error: `HTTP ${String(response.status)}` }), true)
+    }
+    return toolResult(JSON.stringify(payload), false)
+  } catch (error) {
+    return toolResult(`Unable to connect to the DSH Cloud Computer bridge: ${error instanceof Error ? error.message : String(error)}`, true)
   }
 }
 

@@ -6,6 +6,13 @@
  */
 
 import { teamToolSchema, teamGuidance } from '../../shared/contracts/agent-team.js'
+import {
+  CLOUD_COMPUTER_TOOL_NAMES,
+  COMPUTER_BROWSER_ACTIONS,
+  COMPUTER_DESKTOP_ACTIONS,
+  COMPUTER_MANAGE_ACTIONS,
+  COMPUTER_TERMINAL_ACTIONS,
+} from '../../shared/contracts/cloud-computer.js'
 
 const BRIDGE_URL = (process.env.CODINGNS_BRIDGE_URL ?? '').replace(/\/+$/u, '')
 const BRIDGE_TOKEN = process.env.CODINGNS_BRIDGE_TOKEN ?? ''
@@ -17,8 +24,10 @@ const TEAM_SUPPORTS_INTERRUPT = process.env.CODINGNS_TEAM_INTERRUPT === '1'
 const IS_ANTIGRAVITY = ADAPTER_ID === 'antigravity'
 const IS_SUBAGENT_CHILD = process.env.CODINGNS_SUBAGENT_CHILD === '1' && (IS_ANTIGRAVITY || ADAPTER_ID === 'opencode')
 const SUBAGENT_MODE = process.env.CODINGNS_SUBAGENT_MODE
+const CLOUD_COMPUTER_ENABLED = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
+const SUBAGENT_BRIDGE_ENABLED = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || !CLOUD_COMPUTER_ENABLED
+const HAS_COORDINATION_TOOL = SUBAGENT_BRIDGE_ENABLED && (!IS_ANTIGRAVITY || TEAM_TOKEN !== '' || IS_SUBAGENT_CHILD || SUBAGENT_MODE === 'delegate' || (TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'))
 const FOLLOW_UP_ONLY = IS_ANTIGRAVITY && TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'
-const HAS_COORDINATION_TOOL = !IS_ANTIGRAVITY || TEAM_TOKEN !== '' || IS_SUBAGENT_CHILD || SUBAGENT_MODE === 'delegate' || FOLLOW_UP_ONLY
 /** 子会话的协调工具只保留回传入口，避免在多个历史 codingns_* 桥接间猜路由。 */
 const TOOL_NAME = TEAM_TOKEN !== '' ? 'agent_team' : IS_SUBAGENT_CHILD ? 'send_message' : 'agent_subagent'
 // MCP 客户端通常把单次 tools/call 限制在 300 秒左右。start 永远后台返回；
@@ -91,10 +100,133 @@ const FETCH_TOOL_DEFINITION = {
   },
 } as const
 
+const CLOUD_COMPUTER_TOOLS = [
+  {
+    name: CLOUD_COMPUTER_TOOL_NAMES.MANAGE,
+    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...COMPUTER_MANAGE_ACTIONS] },
+        computerId: { type: 'string' },
+        desktopSessionId: { type: 'string' },
+        name: { type: 'string' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        cwd: { type: 'string' },
+        path: { type: 'string' },
+        content: { type: 'string' },
+        expectedRevision: { type: 'number' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: CLOUD_COMPUTER_TOOL_NAMES.DESKTOP,
+    description: 'Inspect and control the Cloud Computer graphical desktop (screenshot, click, double_click, right_click, move, drag, type, key, scroll, wait, open_app, clipboard_read, clipboard_write).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...COMPUTER_DESKTOP_ACTIONS] },
+        computerId: { type: 'string' },
+        desktopSessionId: { type: 'string' },
+        expectedRevision: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        x2: { type: 'number' },
+        y2: { type: 'number' },
+        path: { type: 'array', items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'] } },
+        button: { type: 'string', enum: ['left', 'middle', 'right'] },
+        count: { type: 'number' },
+        holdDurationMs: { type: 'number' },
+        modifiers: { type: 'string' },
+        text: { type: 'string' },
+        key: { type: 'string' },
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+        amount: { type: 'number' },
+        durationMs: { type: 'number' },
+        app: { type: 'string', enum: ['chromium', 'thunar', 'terminal', 'editor'] },
+        args: { type: 'array', items: { type: 'string' } },
+        steps: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: CLOUD_COMPUTER_TOOL_NAMES.BROWSER,
+    description: 'Control the Cloud Computer managed Chromium browser via CDP/Playwright.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...COMPUTER_BROWSER_ACTIONS] },
+        computerId: { type: 'string' },
+        desktopSessionId: { type: 'string' },
+        expectedRevision: { type: 'number' },
+        url: { type: 'string' },
+        viewId: { type: 'string' },
+        target: { type: 'string' },
+        ref: { type: 'string' },
+        startTarget: { type: 'string' },
+        endTarget: { type: 'string' },
+        text: { type: 'string' },
+        query: { type: 'string' },
+        depth: { type: 'number' },
+        clear: { type: 'boolean' },
+        submit: { type: 'boolean' },
+        values: { type: 'array', items: { type: 'string' } },
+        fields: { type: 'array', items: { type: 'object' } },
+        key: { type: 'string' },
+        button: { type: 'string', enum: ['left', 'middle', 'right'] },
+        doubleClick: { type: 'boolean' },
+        fullPage: { type: 'boolean' },
+        tabAction: { type: 'string', enum: ['list', 'new', 'select', 'close'] },
+        tabIndex: { type: 'number' },
+        accept: { type: 'boolean' },
+        promptText: { type: 'string' },
+        paths: { type: 'array', items: { type: 'string' } },
+        waitMs: { type: 'number' },
+        waitText: { type: 'string' },
+        waitTextGone: { type: 'string' },
+        code: { type: 'string' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: CLOUD_COMPUTER_TOOL_NAMES.TERMINAL,
+    description: 'Execute commands or manage interactive PTY sessions inside the Cloud Computer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...COMPUTER_TERMINAL_ACTIONS] },
+        computerId: { type: 'string' },
+        desktopSessionId: { type: 'string' },
+        expectedRevision: { type: 'number' },
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
+        ptyId: { type: 'string' },
+        input: { type: 'string' },
+        cols: { type: 'number' },
+        rows: { type: 'number' },
+        offset: { type: 'number' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+const CLOUD_COMPUTER_TOOL_SET = new Set<string>(Object.values(CLOUD_COMPUTER_TOOL_NAMES))
+
 const AVAILABLE_TOOLS = [
   ...(HAS_COORDINATION_TOOL ? [TOOL_DEFINITION] : []),
-  ...(!IS_ANTIGRAVITY ? [SEARCH_TOOL_DEFINITION] : []),
-  FETCH_TOOL_DEFINITION,
+  ...(SUBAGENT_BRIDGE_ENABLED && !IS_ANTIGRAVITY ? [SEARCH_TOOL_DEFINITION] : []),
+  ...(SUBAGENT_BRIDGE_ENABLED ? [FETCH_TOOL_DEFINITION] : []),
+  ...(CLOUD_COMPUTER_ENABLED ? CLOUD_COMPUTER_TOOLS : []),
 ]
 
 let buffer = ''
@@ -156,6 +288,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
   const name = typeof record?.name === 'string' ? record.name : ''
   const args = asRecord(record?.arguments) ?? {}
   if (!AVAILABLE_TOOLS.some(tool => tool.name === name)) return textResult(`Unknown tool: ${name}`, true)
+  if (CLOUD_COMPUTER_TOOL_SET.has(name)) return callCloudComputer(name, args)
   if (name === SEARCH_TOOL_DEFINITION.name) return callSearch(args)
   if (name === FETCH_TOOL_DEFINITION.name) return callFetch(args)
   if (TEAM_TOKEN !== '') {
@@ -254,6 +387,50 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
     }), false)
   } catch (error) {
     return textResult(`The subagent bridge is unreachable: ${error instanceof Error ? error.message : String(error)}`, true)
+  }
+}
+
+async function callCloudComputer(toolName: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const token = TEAM_TOKEN || BRIDGE_TOKEN
+  if (BRIDGE_URL === '' || token === '' || SESSION_ID === '') {
+    return textResult('The CodingNS4DSH Cloud Computer bridge is not configured.', true)
+  }
+  try {
+    const response = await fetch(`${BRIDGE_URL}/v1/cloud-computer`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: SESSION_ID,
+        adapterId: ADAPTER_ID,
+        toolName,
+        args,
+        includeBase64: true,
+      }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const payload = await readJsonRecord(response)
+    if (!response.ok) {
+      const detail = typeof payload?.error === 'string' && payload.error.trim() !== ''
+        ? payload.error.trim()
+        : `HTTP ${String(response.status)}`
+      return textResult(JSON.stringify({ ok: false, ...(typeof payload?.error_code === 'string' ? { error_code: payload.error_code } : {}), error: detail }), true)
+    }
+    const safePayload: Record<string, unknown> = payload ? { ...payload } : { ok: false, error: 'Empty bridge response' }
+    const screenshotBase64 = typeof safePayload.screenshotBase64 === 'string' ? safePayload.screenshotBase64 : ''
+    delete safePayload.screenshotBase64
+    const content: Array<Record<string, unknown>> = [
+      { type: 'text', text: JSON.stringify(safePayload) },
+    ]
+    if (screenshotBase64 !== '') {
+      content.push({
+        type: 'image',
+        data: screenshotBase64,
+        mimeType: 'image/png',
+      })
+    }
+    return { content, ...(safePayload.ok === false ? { isError: true } : {}) }
+  } catch (error) {
+    return textResult(`The Cloud Computer bridge is unreachable: ${error instanceof Error ? error.message : String(error)}`, true)
   }
 }
 

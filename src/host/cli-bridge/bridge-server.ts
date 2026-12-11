@@ -7,6 +7,7 @@ import type { TeamSessionAccess } from './bridge-holder.js'
 import type { TeamBridgeResult } from './team-dispatch.js'
 import type { BridgeSearchResult } from './search-dispatch.js'
 import type { BridgeFetchResult } from './fetch-dispatch.js'
+import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 
 /** 外部 CLI 发起的一次子代理托管请求。 */
 export interface SubagentBridgeDispatchRequest {
@@ -58,10 +59,19 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024
  */
 export async function startSubagentBridgeServer(options: {
   readonly dispatch: (request: SubagentBridgeDispatchRequest) => Promise<SubagentBridgeDispatchResult>
+  readonly subagentEnabled?: boolean | (() => boolean)
   readonly teamAccess?: (sessionId: string) => TeamSessionAccess | undefined
   readonly teamDispatch?: (sessionId: string, input: unknown, signal: AbortSignal) => Promise<TeamBridgeResult>
   readonly search?: (input: unknown, signal: AbortSignal) => Promise<BridgeSearchResult>
   readonly fetch?: (input: unknown, signal: AbortSignal) => Promise<BridgeFetchResult>
+  readonly cloudComputer?: (request: {
+    readonly sessionId: string
+    readonly adapterId?: string
+    readonly toolName: string
+    readonly args: Record<string, unknown>
+    readonly includeBase64?: boolean
+    readonly signal?: AbortSignal
+  }) => Promise<Record<string, unknown>>
 }): Promise<SubagentBridgeServer> {
   const token = randomBytes(24).toString('hex')
   const lifetime = new AbortController()
@@ -83,7 +93,12 @@ export async function startSubagentBridgeServer(options: {
   })
   const address = server.address()
   const port = typeof address === 'object' && address !== null ? address.port : 0
-  runtime = createSubagentBridgeRuntime({ baseUrl: `http://127.0.0.1:${String(port)}`, token, ...(options.teamAccess ? { teamAccess: options.teamAccess } : {}) })
+  runtime = createSubagentBridgeRuntime({
+    baseUrl: `http://127.0.0.1:${String(port)}`,
+    token,
+    ...(options.subagentEnabled !== undefined ? { subagentEnabled: options.subagentEnabled } : {}),
+    ...(options.teamAccess ? { teamAccess: options.teamAccess } : {}),
+  })
   return {
     runtime,
     close: () => new Promise<void>((resolve) => {
@@ -104,6 +119,14 @@ async function handleRequest(
     readonly teamDispatch?: (sessionId: string, input: unknown, signal: AbortSignal) => Promise<TeamBridgeResult>
     readonly search?: (input: unknown, signal: AbortSignal) => Promise<BridgeSearchResult>
     readonly fetch?: (input: unknown, signal: AbortSignal) => Promise<BridgeFetchResult>
+    readonly cloudComputer?: (request: {
+      readonly sessionId: string
+      readonly adapterId?: string
+      readonly toolName: string
+      readonly args: Record<string, unknown>
+      readonly includeBase64?: boolean
+      readonly signal?: AbortSignal
+    }) => Promise<Record<string, unknown>>
   },
   lifetime: AbortSignal,
 ): Promise<void> {
@@ -113,12 +136,13 @@ async function handleRequest(
     return
   }
   const webRoute = url === '/v1/search' || url === '/v1/fetch'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute)) {
+  const cloudComputerRoute = url === '/v1/cloud-computer'
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
-  const teamSession = url === '/v1/team' || webRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
-  if (webRoute) {
+  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
+  if (webRoute || cloudComputerRoute) {
     if (!authorize(request, runtime.token) && teamSession === undefined) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
@@ -137,6 +161,51 @@ async function handleRequest(
     parsed = JSON.parse(body)
   } catch {
     respondJson(response, 400, { ok: false, error: 'invalid JSON body' })
+    return
+  }
+  if (cloudComputerRoute) {
+    const handler = options.cloudComputer ?? getCloudComputerBridge()
+    if (handler === undefined) {
+      respondJson(response, 503, {
+        ok: false,
+        error_code: 'CLOUD_COMPUTER_MODULE_DISABLED',
+        error: 'Cloud Computer module is disabled',
+      })
+      return
+    }
+    if (teamSession !== undefined && runtime.authorizeTeam?.(bearerToken(request)) !== teamSession) {
+      respondJson(response, 401, { ok: false, error: 'unauthorized' })
+      return
+    }
+    const payload = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+    const sessionId = teamSession ?? (typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '')
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : ''
+    const adapterId = typeof payload.adapterId === 'string' && payload.adapterId.trim() !== '' ? payload.adapterId.trim() : undefined
+    const args = typeof payload.args === 'object' && payload.args !== null && !Array.isArray(payload.args)
+      ? (payload.args as Record<string, unknown>)
+      : {}
+    if (sessionId === '' || toolName === '') {
+      respondJson(response, 400, { ok: false, error: 'sessionId and toolName are required' })
+      return
+    }
+    const cancellation = new AbortController()
+    const disconnect = (): void => { if (!response.writableEnded) cancellation.abort() }
+    response.once('close', disconnect)
+    try {
+      const result = await handler({
+        sessionId,
+        ...(adapterId !== undefined ? { adapterId } : {}),
+        toolName,
+        args,
+        includeBase64: payload.includeBase64 === true,
+        signal: AbortSignal.any([lifetime, cancellation.signal]),
+      })
+      respondJson(response, 200, result)
+    } finally {
+      response.off('close', disconnect)
+    }
     return
   }
   if (webRoute) {

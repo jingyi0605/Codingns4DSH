@@ -21,6 +21,7 @@ export interface SubagentBridgeRedirect {
 export interface SubagentBridgeRuntime {
   readonly baseUrl: string
   readonly token: string
+  readonly subagentEnabled?: boolean | (() => boolean)
   /** 记录“某个工具调用已由 DSH 原生子代理完成”；按 toolCallId 去重。 */
   recordRedirect(sessionId: string, toolCallId: string, redirect: SubagentBridgeRedirect): void
   /** 取出并清理重定向记录；同一 toolCallId 只消费一次。 */
@@ -51,7 +52,7 @@ export function getSubagentBridge(): SubagentBridgeRuntime | undefined {
   return current
 }
 
-export function createSubagentBridgeRuntime(options: { readonly baseUrl: string; readonly token: string; readonly teamAccess?: (sessionId: string) => TeamSessionAccess | undefined }): SubagentBridgeRuntime {
+export function createSubagentBridgeRuntime(options: { readonly baseUrl: string; readonly token: string; readonly subagentEnabled?: boolean | (() => boolean); readonly teamAccess?: (sessionId: string) => TeamSessionAccess | undefined }): SubagentBridgeRuntime {
   const redirects = new Map<string, { readonly redirect: SubagentBridgeRedirect; readonly expiresAt: number }>()
   const sessions = new Map<string, { token: string; access: TeamSessionAccess }>()
   const credentials = new Map<string, string>()
@@ -72,6 +73,7 @@ export function createSubagentBridgeRuntime(options: { readonly baseUrl: string;
   return {
     baseUrl: options.baseUrl,
     token: options.token,
+    ...(options.subagentEnabled !== undefined ? { subagentEnabled: options.subagentEnabled } : {}),
     teamSession(sessionId) {
       const access = options.teamAccess?.(sessionId)
       if (!access || access.signal.aborted) { forget(sessionId); return undefined }

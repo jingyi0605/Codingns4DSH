@@ -8,6 +8,8 @@ import { hasNativeStepNoticeInput } from '../cli-adapters/native-step-input.js'
 import { hasPendingNativeSubagents } from '../cli-adapters/native-subagent-dispatch.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
 import { getSubagentBridge } from './bridge-holder.js'
+import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
+import { CLOUD_COMPUTER_TOOL_NAMES } from '../../shared/contracts/cloud-computer.js'
 import { teamGuidance } from '../../shared/contracts/agent-team.js'
 
 /**
@@ -23,6 +25,7 @@ const PI_EXTENSION_PATH = fileURLToPath(new URL('./pi-extension-entry.js', impor
 
 /** 外部 CLI 侧认为这是一次由 Codingns4DSH 托管的会话。 */
 const BRIDGE_MARKER = 'CODINGNS_SUBAGENT_BRIDGE'
+const CLOUD_COMPUTER_MARKER = 'CODINGNS_CLOUD_COMPUTER_ENABLED'
 const NATIVE_AGENT_BLOCK_MARKER = 'CODINGNS_DISABLE_NATIVE_AGENT'
 const SUBAGENT_CHILD_MARKER = 'CODINGNS_SUBAGENT_CHILD'
 /**
@@ -66,17 +69,25 @@ export function piBridgeExtensionPath(): string {
 
 /** 桥接是否应当介入该会话；子会话也需要桥接来回传父会话报告。 */
 export function subagentBridgeActive(sessionId: string): boolean {
-  return getSubagentBridge() !== undefined && sessionId.trim() !== ''
+  const runtime = getSubagentBridge()
+  if (runtime === undefined || sessionId.trim() === '') return false
+  if (typeof runtime.subagentEnabled === 'function') return runtime.subagentEnabled()
+  return runtime.subagentEnabled !== false
+}
+
+/** Whether the Cloud Computer CLI bridge is active for this session (independent of subagentBridge). */
+export function cloudComputerBridgeActive(sessionId: string): boolean {
+  return getSubagentBridge() !== undefined && getCloudComputerBridge() !== undefined && sessionId.trim() !== ''
 }
 
 /** Runtime-only fingerprint for invalidating provider processes with stale Team tools. */
 export function teamBridgeToken(sessionId: string): string | undefined {
-  return getSubagentBridge()?.teamSession?.(sessionId)?.token
+  return subagentBridgeActive(sessionId) ? getSubagentBridge()?.teamSession?.(sessionId)?.token : undefined
 }
 
 /** command-code：`--mod` 每次运行加载托管 mod。 */
 export function commandCodeBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId)) return []
+  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId)) return []
   return ['--mod', COMMAND_CODE_MOD_PATH]
 }
 
@@ -98,15 +109,24 @@ export function commandCodeBridgeEnvironment(sessionId: string, adapterId: strin
 
 /** pi: load the DSH extension only for sessions with an active bridge. */
 export function piBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId)) return []
-  const toolName = teamBridgeToken(sessionId)
-    ? 'agent_team'
-    : isSubagentChildSession(sessionId)
-      ? 'send_message'
-      : 'agent_subagent'
+  const subagentActive = subagentBridgeActive(sessionId)
+  const cloudActive = cloudComputerBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive) return []
+  const guidanceParts: string[] = []
+  if (subagentActive) {
+    const toolName = teamBridgeToken(sessionId)
+      ? 'agent_team'
+      : isSubagentChildSession(sessionId)
+        ? 'send_message'
+        : 'agent_subagent'
+    guidanceParts.push(bridgeSessionGuidance(sessionId, toolName))
+  }
+  if (cloudActive) {
+    guidanceParts.push(cloudComputerGuidance())
+  }
   return [
     '--extension', PI_EXTENSION_PATH,
-    '--append-system-prompt', bridgeSessionGuidance(sessionId, toolName),
+    '--append-system-prompt', guidanceParts.join(' '),
   ]
 }
 
@@ -135,26 +155,55 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   // 生命周期记录的递归树。子会话仍然启动普通 Claude 工具，但明确屏蔽内建
   // Agent/Task；同时保留 DSH MCP 派发工具，让它能把报告送回父会话。
   if (env === undefined) return isSubagentChildSession(sessionId) ? CLAUDE_NATIVE_SUBAGENT_BLOCK_ARGS : []
+  const subagentActive = subagentBridgeActive(sessionId)
+  const cloudActive = cloudComputerBridgeActive(sessionId)
   const config = JSON.stringify({ mcpServers: { codingns: mcpServerConfig(env) } })
+  const guidanceParts: string[] = []
+  if (subagentActive) {
+    guidanceParts.push(bridgeSessionGuidance(sessionId, 'mcp__codingns__agent_subagent'))
+  }
+  if (cloudActive) {
+    guidanceParts.push(cloudComputerGuidance('mcp__codingns__'))
+  }
   return [
     '--mcp-config', config,
-    '--append-system-prompt', bridgeSessionGuidance(sessionId, 'mcp__codingns__agent_subagent'),
+    '--append-system-prompt', guidanceParts.join(' '),
     // Coordination authority is checked by DSH; filesystem tools retain their policy.
     // 桥接工具必须对所有桥接会话显式授权：普通会话没有 Team 令牌，若只依赖
     // Claude 的 MCP 默认许可，一次权限收紧就会让 web_search/web_fetch 静默消失，
     // 外部 Agent 于是失去唯一的联网入口。
-    '--allowedTools', claudeAllowedBridgeTools(env.CODINGNS_TEAM_TOKEN !== undefined),
-    ...CLAUDE_NATIVE_SUBAGENT_BLOCK_ARGS,
+    '--allowedTools', claudeAllowedBridgeTools(env.CODINGNS_TEAM_TOKEN !== undefined, {
+      includeSubagent: subagentActive,
+      includeCloudComputer: cloudActive,
+    }),
+    ...(subagentActive || isSubagentChildSession(sessionId) ? CLAUDE_NATIVE_SUBAGENT_BLOCK_ARGS : []),
   ]
 }
 
 /** Claude Code 的 `--allowedTools` 取值：Team 会话用协调工具，普通会话用派发工具；两者都带联网工具。 */
-export function claudeAllowedBridgeTools(team: boolean): string {
-  return [
-    team ? 'mcp__codingns__agent_team' : 'mcp__codingns__agent_subagent',
-    'mcp__codingns__web_search',
-    'mcp__codingns__web_fetch',
-  ].join(',')
+export function claudeAllowedBridgeTools(
+  team: boolean,
+  options?: { readonly includeSubagent?: boolean; readonly includeCloudComputer?: boolean },
+): string {
+  const includeSubagent = options?.includeSubagent ?? true
+  const includeCloudComputer = options?.includeCloudComputer ?? (getCloudComputerBridge() !== undefined)
+  const tools: string[] = []
+  if (includeSubagent) {
+    tools.push(
+      team ? 'mcp__codingns__agent_team' : 'mcp__codingns__agent_subagent',
+      'mcp__codingns__web_search',
+      'mcp__codingns__web_fetch',
+    )
+  }
+  if (includeCloudComputer) {
+    tools.push(
+      `mcp__codingns__${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}`,
+      `mcp__codingns__${CLOUD_COMPUTER_TOOL_NAMES.DESKTOP}`,
+      `mcp__codingns__${CLOUD_COMPUTER_TOOL_NAMES.BROWSER}`,
+      `mcp__codingns__${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}`,
+    )
+  }
+  return tools.join(',')
 }
 
 /**
@@ -162,8 +211,16 @@ export function claudeAllowedBridgeTools(team: boolean): string {
  * Codex 不会自发使用注入的 MCP 工具，必须显式告诉它何时改走 DSH 子代理会话。
  */
 export function codexBridgeDeveloperInstructions(sessionId: string): string | undefined {
-  if (!subagentBridgeActive(sessionId)) return undefined
-  return sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)
+  const subagentActive = subagentBridgeActive(sessionId)
+  const cloudActive = cloudComputerBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive) return undefined
+  if (subagentActive && !cloudActive) {
+    return sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)
+  }
+  if (!subagentActive && cloudActive) {
+    return cloudComputerGuidance('codingns.')
+  }
+  return `${sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)} ${cloudComputerGuidance('codingns.')}`
 }
 
 /** Delegation mode explicitly required by the current turn (active /delegate or pending settlement). */
@@ -189,7 +246,9 @@ export function acpBridgeMcpServers(sessionId: string, adapterId: string, messag
   if (env === undefined) return []
   if (adapterId === 'command-code' && env.CODINGNS_TEAM_TOKEN) return []
   if (adapterId === 'antigravity' && !env.CODINGNS_TEAM_TOKEN && !env[SUBAGENT_CHILD_MARKER]) {
-    env.CODINGNS_SUBAGENT_MODE = antigravityDelegationMode(sessionId, messages) ?? 'disabled'
+    env.CODINGNS_SUBAGENT_MODE = subagentBridgeActive(sessionId)
+      ? (antigravityDelegationMode(sessionId, messages) ?? 'disabled')
+      : 'disabled'
   }
   return [{
     name: 'codingns',
@@ -197,6 +256,37 @@ export function acpBridgeMcpServers(sessionId: string, adapterId: string, messag
     args: [MCP_ENTRY_PATH],
     env: Object.entries(env).map(([name, value]) => ({ name, value })),
   }]
+}
+
+/**
+ * ZCode (`zcode app-server`): `session/create` and `session/resume` natively accept
+ * `mcpServers` entries with `isolation: 'session'` so MCP injection stays strictly
+ * per-session without touching `~/.zcode/cli/config.json`.
+ */
+export function zcodeBridgeMcpServers(sessionId: string): readonly Record<string, unknown>[] {
+  const env = bridgeEnvironment(sessionId, 'zcode')
+  if (env === undefined) return []
+  return [{
+    name: 'codingns',
+    command: process.execPath,
+    args: [MCP_ENTRY_PATH],
+    env: Object.entries(env).map(([name, value]) => ({ name, value })),
+    isolation: 'session',
+  }]
+}
+
+/**
+ * Kimi CLI: ephemeral `mcp.json` payload for `--mcp-config-file` or `--mcp-config`,
+ * avoiding any mutation to `~/.kimi/mcp.json`.
+ */
+export function kimiBridgeMcpConfig(sessionId: string): { readonly mcpServers: { readonly codingns: Record<string, unknown> } } | undefined {
+  const env = bridgeEnvironment(sessionId, 'kimi')
+  if (env === undefined) return undefined
+  return {
+    mcpServers: {
+      codingns: mcpServerConfig(env),
+    },
+  }
 }
 
 /**
@@ -388,11 +478,14 @@ function readCodexComputerUseMcpFile(path: string): CodexComputerUseServerConfig
 
 function bridgeEnvironment(sessionId: string, adapterId: string): Record<string, string> | undefined {
   const runtime = getSubagentBridge()
-  if (runtime === undefined || sessionId.trim() === '') return undefined
-  const child = isSubagentChildSession(sessionId)
-  const team = runtime.teamSession?.(sessionId)
+  const subagentActive = subagentBridgeActive(sessionId)
+  const cloudActive = cloudComputerBridgeActive(sessionId)
+  if (runtime === undefined || (!subagentActive && !cloudActive) || sessionId.trim() === '') return undefined
+  const child = subagentActive && isSubagentChildSession(sessionId)
+  const team = subagentActive ? runtime.teamSession?.(sessionId) : undefined
   return {
-    [BRIDGE_MARKER]: '1',
+    ...(subagentActive ? { [BRIDGE_MARKER]: '1' } : {}),
+    ...(cloudActive ? { [CLOUD_COMPUTER_MARKER]: '1' } : {}),
     CODINGNS_BRIDGE_URL: runtime.baseUrl,
     CODINGNS_BRIDGE_TOKEN: team?.token ?? runtime.token,
     CODINGNS_DSH_SESSION_ID: sessionId,
@@ -408,6 +501,10 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
     // 桌面版 DSH 的 process.execPath 是 Electron 二进制；该变量让它以 Node 运行 MCP 入口。
     ELECTRON_RUN_AS_NODE: '1',
   }
+}
+
+export function cloudComputerGuidance(prefix = ''): string {
+  return `When the task asks to use a Cloud Computer (remote desktop, browser, terminal, or workspace files in a Cloud Computer container), use \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.DESKTOP}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.BROWSER}\`, and \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}\`. Write actions acquire an exclusive session lock automatically; if SESSION_LOCKED is returned, inform the user or use read-only actions / another desktop session.`
 }
 
 function mcpServerConfig(env: Record<string, string>): Record<string, unknown> {
