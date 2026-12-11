@@ -443,17 +443,56 @@ test('cloud-computer panel pairs machine, enforces read-only vs normalized takeo
     assert.ok(root.querySelector('[data-codingns-cc-card="cc-1"]'))
     assert.equal(root.querySelector('[data-codingns-cc-bottom-grid]'), null)
 
-    // 0. Narrow left sidebar collapses & expands via header toggle button
+    // 0. Full-height left sidebar rail collapses & expands smoothly without resizing the modal
+    const dialog = modal.querySelector('[data-codingns-cc-dialog]')!
+    const styleEl = modal.querySelector('[data-codingns-cc-styles]')!
+    const layout = root.querySelector('[data-codingns-cc-layout]')!
+    const header = root.querySelector('[data-codingns-cc-header]')!
+    const main = root.querySelector('[data-codingns-cc-main]')!
     const sidebar = root.querySelector('[data-codingns-cc-sidebar]')!
+    const sidebarInner = root.querySelector('[data-codingns-cc-sidebar-inner]')!
     const sidebarToggle = modal.querySelector('[data-codingns-cc-sidebar-toggle]')!
+    assert.match(styleEl.textContent, /transition:\s*grid-template-columns/)
+    assert.match(styleEl.textContent, /\[data-codingns-cc-sidebar-inner\]/)
+    assert.equal(dialog.style.width, 'min(1260px, 100%)')
+    assert.equal(dialog.style.height, 'min(860px, 92vh)')
+    assert.equal(layout.style.display, 'grid')
+    assert.equal(layout.style.gridTemplateColumns, '210px minmax(0, 1fr)')
     assert.equal(sidebar.style.width, '210px')
+    assert.equal(sidebar.style.display, 'flex')
+    assert.equal(sidebarInner.style.width, '210px')
+    assert.equal(sidebar.style.gridColumn, '1')
+    assert.equal(sidebar.style.gridRow, '1 / -1')
+    assert.equal(sidebar.style.borderRadius, '0')
+    assert.equal(header.style.gridColumn, '2')
+    assert.equal(header.style.gridRow, '1')
+    assert.equal(main.style.gridColumn, '2')
+    assert.equal(main.style.gridRow, '2')
+    assert.ok(header.querySelector('[data-codingns-cc-sidebar-toggle]'))
     assert.equal(sidebar.getAttribute('data-collapsed'), 'false')
     sidebarToggle.click()
     assert.equal(sidebar.getAttribute('data-collapsed'), 'true')
+    assert.equal(sidebar.getAttribute('aria-hidden'), 'true')
     assert.equal(sidebar.hidden, true)
+    assert.equal(sidebar.style.display, 'flex')
+    assert.equal(sidebar.style.width, '0px')
+    assert.equal(layout.style.gridTemplateColumns, '0px minmax(0, 1fr)')
+    assert.equal(header.style.gridColumn, '2')
+    assert.equal(header.style.gridRow, '1')
+    assert.equal(main.style.gridColumn, '2')
+    assert.equal(main.style.gridRow, '2')
+    assert.equal(dialog.style.width, 'min(1260px, 100%)')
+    assert.equal(dialog.style.height, 'min(860px, 92vh)')
     sidebarToggle.click()
     assert.equal(sidebar.getAttribute('data-collapsed'), 'false')
+    assert.equal(sidebar.getAttribute('aria-hidden'), 'false')
     assert.equal(sidebar.hidden, false)
+    assert.equal(sidebar.style.width, '210px')
+    assert.equal(layout.style.gridTemplateColumns, '210px minmax(0, 1fr)')
+    assert.equal(header.style.gridColumn, '2')
+    assert.equal(main.style.gridColumn, '2')
+    assert.equal(dialog.style.width, 'min(1260px, 100%)')
+    assert.equal(dialog.style.height, 'min(860px, 92vh)')
 
     // 0a. Left computer card expands/collapses its desktop session tree and shows Idle usage
     const treeBranch = root.querySelector('[data-codingns-cc-computer-sessions="cc-1"]')!
@@ -1544,10 +1583,22 @@ test('mobile viewport hides add/pair controls, uses full-bleed drawer layout, su
     assert.equal(modal.querySelector('[data-codingns-cc-sidebar]')!.hidden, true)
 
     // Toggle drawer open -> selecting session auto-collapses drawer back to full-width desktop
+    const mobileHeader = modal.querySelector('[data-codingns-cc-header]')!
+    const mobileSidebar = modal.querySelector('[data-codingns-cc-sidebar]')!
+    const mobileMain = modal.querySelector('[data-codingns-cc-main]')!
+    assert.equal(mobileHeader.style.gridColumn, '1')
+    assert.equal(mobileHeader.style.gridRow, '1')
+    assert.equal(mobileSidebar.style.maxHeight, '0px')
+    assert.equal(mobileMain.style.gridRow, '3')
     modal.querySelector('[data-codingns-cc-sidebar-toggle]')!.click()
-    assert.equal(modal.querySelector('[data-codingns-cc-sidebar]')!.hidden, false)
+    assert.equal(mobileSidebar.hidden, false)
+    assert.equal(mobileSidebar.style.gridRow, '2')
+    assert.equal(mobileSidebar.style.maxHeight, '44vh')
+    assert.equal(mobileMain.style.gridRow, '3')
     modal.querySelector('[data-codingns-cc-tree-session="cc-1:default"]')!.click()
-    assert.equal(modal.querySelector('[data-codingns-cc-sidebar]')!.hidden, true)
+    assert.equal(mobileSidebar.hidden, true)
+    assert.equal(mobileSidebar.style.maxHeight, '0px')
+    assert.equal(mobileMain.style.gridRow, '3')
 
     // 2b. Mobile action toolbar sits at the bottom with large 4-column grid buttons & upward popovers, and zoom controls work
     const toolbar = modal.querySelector('[data-codingns-cc-toolbar]')!
