@@ -2,6 +2,7 @@ import { resolveCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator
 import { dshThemeColor } from './theme.js'
 
 export const CLOUD_COMPUTER_OPEN_EVENT = 'codingns-cloud-computer-open'
+export const CLOUD_COMPUTER_CLOSE_EVENT = 'codingns-cloud-computer-close'
 export const CLOUD_COMPUTER_FLOAT_EVENT = 'codingns-cloud-computer-float'
 export const CLOUD_COMPUTER_MOBILE_MAX_WIDTH = 768
 export const CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE = 'data-codingns-cc-sidebar-entry'
@@ -146,7 +147,7 @@ export function startCloudComputerSidebarEntry(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-sidebar-collapsed', 'data-sidebar-drawer'],
+        attributeFilter: ['data-sidebar-collapsed', 'data-sidebar-drawer', 'data-state', 'hidden', 'aria-hidden'],
       })
     }
   }
@@ -202,7 +203,7 @@ export function startCloudComputerSidebarEntry(
       const sidebarMeasureTarget = resolveSidebarContainer(parent)
       ensureResizeObserver(sidebarMeasureTarget)
 
-      const isCollapsed = isSidebarCollapsed(parent, sidebarMeasureTarget)
+      const isCollapsed = isSidebarCollapsed(dom, parent, sidebarMeasureTarget)
       if (isCollapsed) {
         if (lastLayoutSignature === 'collapsed') return
         btn.hidden = true
@@ -303,13 +304,15 @@ export function startCloudComputerSidebarEntry(
       scheduleSync()
       return
     }
-    // Fast path: once mounted alongside a live anchor, ignore unrelated DOM mutations.
+    // Fast path: once mounted and visible alongside a live visible anchor, ignore unrelated DOM mutations.
     if (
       button !== null &&
+      !button.hidden &&
       currentAnchor !== null &&
       currentParent !== null &&
       isNodeMounted(button) &&
       isNodeMounted(currentAnchor) &&
+      isElementVisiblyRendered(dom, currentAnchor) &&
       button.parentElement === currentParent &&
       currentAnchor.parentElement === currentParent
     ) {
@@ -418,40 +421,77 @@ function createCloudComputerSidebarButton(
 
 function findNewSessionAnchor(dom: Document): HTMLElement | null {
   const buttons = dom.querySelectorAll<HTMLElement>('button')
-  let fallbackByLabel: HTMLElement | null = null
+  const matches: Array<{ readonly el: HTMLElement; readonly priority: number; readonly visible: boolean; readonly width: number }> = []
 
   for (const candidate of buttons) {
     if (isInsidePluginOverlay(candidate)) continue
     if (hasAttr(candidate, CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE)) continue
-    if (hasAttr(candidate, 'data-codingns-new-session-anchor')) return candidate
 
-    const className = typeof candidate.className === 'string' ? candidate.className : ''
-    if (NEW_SESSION_CLASS_PATTERN.test(className)) return candidate
-
-    const ariaLabel = candidate.getAttribute('aria-label')?.trim() ?? ''
-    const text = candidate.textContent?.trim() ?? ''
-    if (NEW_SESSION_LABEL_PATTERN.test(ariaLabel) || NEW_SESSION_LABEL_PATTERN.test(text)) {
-      if (fallbackByLabel === null) fallbackByLabel = candidate
+    let priority = 0
+    if (hasAttr(candidate, 'data-codingns-new-session-anchor')) {
+      priority = 3
+    } else {
+      const className = typeof candidate.className === 'string' ? candidate.className : ''
+      if (NEW_SESSION_CLASS_PATTERN.test(className)) {
+        priority = 2
+      } else {
+        const ariaLabel = candidate.getAttribute('aria-label')?.trim() ?? ''
+        const text = candidate.textContent?.trim() ?? ''
+        if (NEW_SESSION_LABEL_PATTERN.test(ariaLabel) || NEW_SESSION_LABEL_PATTERN.test(text)) {
+          priority = 1
+        }
+      }
     }
+    if (priority === 0) continue
+
+    const visible = isElementVisiblyRendered(dom, candidate)
+    const width = readElementWidth(candidate)
+    matches.push({ el: candidate, priority, visible, width })
   }
 
-  return fallbackByLabel
+  if (matches.length === 0) return null
+  matches.sort((a, b) => {
+    // Always prefer visibly rendered anchors over hidden/collapsed desktop duplicates (e.g. mobile drawer portal).
+    if (a.visible !== b.visible) return a.visible ? -1 : 1
+    if ((a.width > 0) !== (b.width > 0)) return a.width > 0 ? -1 : 1
+    return b.priority - a.priority
+  })
+  return matches[0]!.el
 }
 
 function isInsidePluginOverlay(node: HTMLElement): boolean {
   let current: HTMLElement | null = node
   while (current !== null) {
     if (
-      current.getAttribute('role') === 'dialog' ||
       hasAttr(current, 'data-codingns-management-panel') ||
       hasAttr(current, 'data-codingns-peer-host-panel') ||
-      hasAttr(current, 'data-codingns-cc-panel')
+      hasAttr(current, 'data-codingns-cc-panel') ||
+      hasAttr(current, 'data-codingns-cc-modal') ||
+      hasAttr(current, 'data-codingns-cc-form-dialog') ||
+      hasAttr(current, 'data-codingns-cc-install-dialog') ||
+      hasAttr(current, 'data-codingns-cc-confirm-dialog')
     ) {
       return true
     }
     current = current.parentElement
   }
   return false
+}
+
+function isElementVisiblyRendered(dom: Document, node: HTMLElement): boolean {
+  let current: HTMLElement | null = node
+  while (current !== null) {
+    if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false
+    const inlineDisplay = current.style?.display
+    const inlineVisibility = current.style?.visibility
+    if (inlineDisplay === 'none' || inlineVisibility === 'hidden') return false
+    const computedDisplay = readComputedStyleProp(dom, current, 'display')
+    if (computedDisplay === 'none') return false
+    const computedVisibility = readComputedStyleProp(dom, current, 'visibility')
+    if (computedVisibility === 'hidden') return false
+    current = current.parentElement
+  }
+  return true
 }
 
 function getElementChildren(parent: HTMLElement): HTMLElement[] {
@@ -468,7 +508,7 @@ function resolveSidebarContainer(rowParent: HTMLElement): HTMLElement {
   return rowParent
 }
 
-function isSidebarCollapsed(rowParent: HTMLElement, sidebarContainer: HTMLElement): boolean {
+function isSidebarCollapsed(dom: Document, rowParent: HTMLElement, sidebarContainer: HTMLElement): boolean {
   let collapsedAttr = false
   let drawerMode = false
   let cursor: HTMLElement | null = rowParent
@@ -479,9 +519,9 @@ function isSidebarCollapsed(rowParent: HTMLElement, sidebarContainer: HTMLElemen
     if (drawer !== null && drawer !== 'false') drawerMode = true
     cursor = cursor.parentElement
   }
-  // Mobile/narrow drawer retains full expanded width and slides offscreen via transform;
-  // keep the monitor icon mounted and visible so it slides in cleanly with the drawer.
-  if (drawerMode) {
+  // Mobile/narrow drawer retains full expanded width (slides offscreen via transform or mounts as an overlay sheet);
+  // keep the monitor icon mounted and visible even when an ancestor shell carries data-sidebar-collapsed.
+  if (drawerMode || isCloudComputerMobileViewport(dom)) {
     const width = readElementWidth(sidebarContainer)
     return width > 0 && width < COLLAPSED_SIDEBAR_MAX_WIDTH_PX
   }
@@ -565,7 +605,7 @@ function readOffsetTop(element: HTMLElement): number {
 function readComputedStyleProp(
   dom: Document,
   element: HTMLElement,
-  prop: 'position' | 'borderRadius' | 'marginLeft' | 'marginRight' | 'paddingRight',
+  prop: 'position' | 'borderRadius' | 'marginLeft' | 'marginRight' | 'paddingRight' | 'display' | 'visibility',
 ): string {
   const getComputed = dom.defaultView?.getComputedStyle
   if (typeof getComputed !== 'function') return element.style[prop] ?? ''
