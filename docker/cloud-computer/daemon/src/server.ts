@@ -369,6 +369,7 @@ export class CloudComputerDaemon {
           const ac = new AbortController()
           req.once('close', () => ac.abort())
           res.once('close', () => ac.abort())
+          req.socket?.setNoDelay?.(true)
           const { stream, close } = this.desktopController.openMjpegStream(
             sessionId,
             fps,
@@ -384,13 +385,23 @@ export class CloudComputerDaemon {
             for (;;) {
               const { value, done } = await reader.read()
               if (done) break
-              if (value) res.write(value)
+              if (value && !res.write(value)) {
+                // Respect TCP backpressure so DesktopController drops stale frames instead of
+                // piling megabytes into the kernel send queue; abort if a viewer stalls >15s.
+                const drained = await waitForResponseDrain(res, ac.signal, 15_000)
+                if (!drained) {
+                  ac.abort()
+                  break
+                }
+              }
             }
           } catch {
-            // Client disconnected.
+            // Client disconnected or stalled.
           } finally {
             close()
-            res.end()
+            if (!res.writableEnded) {
+              res.end()
+            }
           }
           return
         }
@@ -606,6 +617,37 @@ export class CloudComputerDaemon {
       )
     }
   }
+}
+
+function waitForResponseDrain(
+  res: ServerResponse,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (signal.aborted || res.destroyed || res.writableEnded) {
+    return Promise.resolve(false)
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      res.off('drain', onDrain)
+      res.off('close', onClose)
+      res.off('error', onClose)
+      signal.removeEventListener('abort', onClose)
+      resolve(ok)
+    }
+    const onDrain = () => finish(true)
+    const onClose = () => finish(false)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    timer.unref()
+    res.once('drain', onDrain)
+    res.once('close', onClose)
+    res.once('error', onClose)
+    signal.addEventListener('abort', onClose, { once: true })
+  })
 }
 
 const isEntrypoint = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
