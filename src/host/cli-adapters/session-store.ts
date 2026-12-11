@@ -182,6 +182,7 @@ export class CodingNsCliSessionStore {
       const cwd = pending.cwd ?? parent.cwd
       this.upsert(pending.sessionId, {
         adapterId: parent.adapterId,
+        ...(parent.nativeApprovalMode === undefined ? {} : { nativeApprovalMode: parent.nativeApprovalMode }),
         ...(parent.modelId === undefined ? {} : { modelId: parent.modelId }),
         ...(parent.effortId === undefined ? {} : { effortId: parent.effortId }),
         ...(parent.serviceTierId === undefined ? {} : { serviceTierId: parent.serviceTierId }),

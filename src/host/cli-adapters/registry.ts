@@ -421,8 +421,8 @@ export class CodingNsCliAdapterRegistry {
     const previousSelection = options.inheritSelection === false ? undefined : sameAdapter ? previous : undefined
     const ownsNativeTeamSelection = config.adapterId === 'dsh' && Boolean(config.teamId ?? previous?.teamId)
     const rememberedSelection = options.inheritSelection === false || ownsNativeTeamSelection ? undefined : remembered
-    // Only a new binding may borrow a remembered mode. Old sessions keep their permissions.
-    const isolated = config.teamId || previous?.teamId || config.parentSessionId || previous?.parentSessionId || config.origin === 'subagent' || previous?.origin === 'subagent'
+    // Only a new binding may borrow a remembered mode. Old sessions and subagents/team children stay isolated.
+    const isolated = config.teamId || previous?.teamId || config.origin === 'subagent' || previous?.origin === 'subagent'
     const nativeApprovalMode = config.nativeApprovalMode ?? (sameAdapter ? previousSelection?.nativeApprovalMode : isolated ? undefined : rememberedSelection?.nativeApprovalMode)
     const providerSessionId = config.providerSessionId?.trim()
     const providerIdentityChanged = providerSessionId !== undefined
@@ -2033,6 +2033,7 @@ function mergeStoredSessionFields(
   if (stored === undefined || stored.adapterId !== config.adapterId) return config
   return {
     ...config,
+    ...(config.nativeApprovalMode === undefined && stored.nativeApprovalMode !== undefined ? { nativeApprovalMode: stored.nativeApprovalMode } : {}),
     ...(config.providerSessionId === undefined && stored.providerSessionId !== undefined ? { providerSessionId: stored.providerSessionId } : {}),
     ...(config.rawStoreRef === undefined && stored.rawStoreRef !== undefined ? { rawStoreRef: stored.rawStoreRef } : {}),
     ...(config.modelId === undefined && stored.modelId !== undefined ? { modelId: stored.modelId } : {}),
