@@ -1,11 +1,17 @@
 import { isNativeApprovalMode, resolveNativeApprovalPermission } from '../../shared/native-approval-modes.js'
+import {
+  nativeSessionFor,
+  resolveEffectiveSessionPermission,
+  resolveSessionPermission,
+  syncChildDshPermissionPreset,
+} from './session-permission.js'
 import { ZcodeSubagentService } from './zcode-subagent-service.js'
 import { readExternalTurn, supportsBackgroundTurns } from './background-turn.js'
 import { installBackgroundTurnDelivery } from './background-turn-delivery.js'
 import { antigravityContextProjection, zcodeContextProjection } from './provider-context-projection.js'
 import { readAntigravityContextDetails } from './antigravity-session-db.js'
 import type { FeatureModule, FeatureResourceScope } from '../../shared/contracts/feature.js'
-import type { CodingNsCliAdapterId, CodingNsCliApprovalPolicy, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliPermissionState, CodingNsCliSandboxMode, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
+import type { CodingNsCliAdapterId, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import { CommandCodeDriver } from './command-code-driver.js'
 import { ClaudeCodeDriver } from './claude-driver.js'
@@ -316,6 +322,13 @@ export function createCliAdaptersFeature(options: {
           const agent = asRecord(payload)?.agent
           if (agent && typeof agent.id === 'string') {
             teamDispatcher.initializeNativeChild(agent as TeamAgent)
+            const header = asRecord(asRecord(agent.session)?.header)
+            const parentSessionId = header?.origin === 'subagent' && typeof header.parentSession === 'string'
+              ? header.parentSession.trim()
+              : ''
+            if (parentSessionId !== '') {
+              syncChildDshPermissionPreset(dshContext, registry, agent.session, parentSessionId)
+            }
             selectExternalModelForAgent(agent, undefined, registry)
           }
         }) as never, { global: true } as never)
@@ -1013,6 +1026,7 @@ export function createCliAdaptersFeature(options: {
             sessionId,
             ...(config.modelId === undefined ? {} : { modelId: config.modelId }),
             ...(turnPermission === undefined ? {} : { permission: turnPermission }),
+            resolveLivePermission: () => resolveEffectiveSessionPermission(context.services.dshContext, registry, sessionId),
             ...(nativeSessions === undefined ? {} : { nativeSessions }),
             ...(input.signal === undefined ? {} : { signal: input.signal }),
             respondPermission: (response) => registry.respondPermission(sessionId, response),
@@ -2932,100 +2946,6 @@ function resolveDshAttachmentPath(
   } catch {
     return undefined
   }
-}
-
-/**
- * 读取 DSH 会话当前生效的权限状态。
- *
- * 三个服务各自负责一部分事实，必须与 DSH 执行侧同源：
- * - `sandboxPolicy.resolve()` 给出含部署默认的生效模式；
- * - `approval.overrideOf()` 只返回会话覆盖值，缺省时用服务自身配置的默认策略补齐；
- * - `permissionPresets.current()` 只用于诊断。
- *
- * 任一服务缺失或结构不符时留空对应字段：驱动必须区分“还没读到”和“已确认无限制”，
- * 绝不能把探测失败当成 danger-full-access。
- */
-function resolveSessionPermission(
-  dshContext: CodingNsHostServices['dshContext'],
-  sessionId: string,
-): CodingNsCliPermissionState | undefined {
-  if (dshContext === undefined || sessionId.trim() === '') return undefined
-  const session = nativeSessionFor(dshContext, sessionId)
-  if (session === undefined) return undefined
-  const sandboxMode = readSandboxMode(dshContext, session)
-  const approvalPolicy = readApprovalPolicy(dshContext, session)
-  const preset = readPermissionPreset(dshContext, session)
-  if (sandboxMode === undefined && approvalPolicy === undefined && preset === undefined) return undefined
-  return {
-    ...(sandboxMode === undefined ? {} : { sandboxMode }),
-    ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
-    ...(preset === undefined ? {} : { preset }),
-  }
-}
-
-/**
- * DSH 的 `agents` 注册表持有 Agent，而权限服务以 Agent 的 Session 为读取键。
- * 两者形状变化时都必须留空，不能把 Agent 直接当 Session 传进服务。
- */
-function nativeSessionFor(dshContext: NonNullable<CodingNsHostServices['dshContext']>, sessionId: string): unknown {
-  try {
-    const agents = dshContext.get('agents') as Record<string, unknown> | undefined
-    const get = agents?.get
-    if (typeof get !== 'function') return undefined
-    const agent = asRecord(get.call(agents, sessionId))
-    return agent?.session ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-function readSandboxMode(dshContext: NonNullable<CodingNsHostServices['dshContext']>, session: unknown): CodingNsCliSandboxMode | undefined {
-  try {
-    const service = dshContext.get('sandboxPolicy') as Record<string, unknown> | undefined
-    const resolvePolicy = service?.resolve
-    if (typeof resolvePolicy !== 'function') return undefined
-    const policy = resolvePolicy.call(service, { session })
-    // 先落到 unknown 再收窄：asRecord 返回的 any 属性不会触发类型谓词收窄，
-    // 直接返回会退化成 boolean，无法赋给 CodingNsCliSandboxMode。
-    const mode: unknown = asRecord(policy)?.mode
-    return isSandboxMode(mode) ? mode : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function readApprovalPolicy(dshContext: NonNullable<CodingNsHostServices['dshContext']>, session: unknown): CodingNsCliApprovalPolicy | undefined {
-  try {
-    const service = dshContext.get('approval') as Record<string, unknown> | undefined
-    const overrideOf = service?.overrideOf
-    const override = typeof overrideOf === 'function' ? overrideOf.call(service, session) : undefined
-    if (isApprovalPolicy(override)) return override
-    // 没有会话覆盖时，服务自身配置的策略就是生效值；缺省与 DSH 一致按 ask 处理。
-    const configured = asRecord(service?.config)?.policy
-    return isApprovalPolicy(configured) ? configured : 'ask'
-  } catch {
-    return undefined
-  }
-}
-
-function readPermissionPreset(dshContext: NonNullable<CodingNsHostServices['dshContext']>, session: unknown): string | undefined {
-  try {
-    const service = dshContext.get('permissionPresets') as Record<string, unknown> | undefined
-    const current = service?.current
-    if (typeof current !== 'function') return undefined
-    const preset = current.call(service, session)
-    return typeof preset === 'string' && preset.trim() !== '' ? preset.trim() : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function isSandboxMode(value: unknown): value is CodingNsCliSandboxMode {
-  return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access'
-}
-
-function isApprovalPolicy(value: unknown): value is CodingNsCliApprovalPolicy {
-  return value === 'ask' || value === 'never'
 }
 
 function resolveSessionCwd(

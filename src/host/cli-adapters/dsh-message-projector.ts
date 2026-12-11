@@ -1,4 +1,5 @@
 import { toCliProviderId } from '../../shared/cli-provider-route.js'
+import { isUnattendedFullAccessPermission } from '../../shared/native-approval-modes.js'
 import type {
   CodingNsAgentEvent,
   CodingNsAgentQuestion,
@@ -23,6 +24,8 @@ export interface CodingNsDshMessageProjectorOptions {
   readonly sessionId: string
   readonly modelId?: string
   readonly permission?: CodingNsCliPermissionState
+  /** Read the session's live effective permission so a mid-turn upgrade to full access applies to subsequent approval requests. */
+  readonly resolveLivePermission?: () => CodingNsCliPermissionState | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge
   readonly signal?: AbortSignal
   readonly respondPermission?: (response: CodingNsAgentPermissionResponse) => Promise<void> | void
@@ -446,6 +449,12 @@ export class CodingNsDshMessageProjector {
     if (responder === undefined) throw new Error('外部 Agent 发送了权限请求，但适配器没有权限回复接口')
     let detail = event.detail
     const planReview = event.kind === 'plan' || ['exitplanmode', 'exit_plan_mode'].includes(event.toolName?.toLowerCase() ?? '')
+    const workflowApproval = this.options.adapterId === 'zcode' && event.toolName === 'CreateWorkflow'
+      ? event.createWorkflowApproval : undefined
+    if (!planReview && workflowApproval === undefined && isUnattendedFullAccessPermission(this.options.resolveLivePermission?.())) {
+      await responder({ requestId: event.requestId, approved: true, allowForSession: true })
+      return []
+    }
     if (planReview && detail && this.options.translation?.shouldTranslate(this.options.adapterId, 'assistant', this.options.translationEnabled)) {
       try {
         const record = await this.options.translation.translateOutput(this.options.adapterId, 'assistant', detail, this.options.signal, this.options.translationEnabled)
@@ -461,8 +470,6 @@ export class CodingNsDshMessageProjector {
       ...(this.options.signal === undefined ? {} : { signal: this.options.signal }),
     }
     const native = this.options.nativeSessions
-    const workflowApproval = this.options.adapterId === 'zcode' && event.toolName === 'CreateWorkflow'
-      ? event.createWorkflowApproval : undefined
     const outcome = await (workflowApproval !== undefined && native?.requestCreateWorkflowApproval !== undefined
       ? native.requestCreateWorkflowApproval(this.options.sessionId, request, workflowApproval)
       : native?.requestApproval?.(this.options.sessionId, request)) ?? 'unavailable'

@@ -136,6 +136,7 @@ interface AcpSession {
   readonly cwd: string | undefined
   readonly argsKey: string
   acpSessionId: string
+  currentInput: CodingNsCliTurnInput
   readonly permissions: Map<string, AcpPermissionRequest>
   readonly questions: Map<string, AcpPendingQuestionRequest>
   /** 已由 Host 自动回应的请求不会再投影成 UI 权限组件。 */
@@ -540,7 +541,10 @@ export class AcpCliDriver implements CodingNsCliDriver {
     const argsKey = JSON.stringify(args)
     const previous = this.sessions.get(input.sessionId)
     const teamToken = teamBridgeToken(input.sessionId)
-    if (previous !== undefined && previous.cwd === input.cwd && previous.argsKey === argsKey && previous.teamToken === teamToken && !previous.rpc.isClosed) return previous
+    if (previous !== undefined && previous.cwd === input.cwd && previous.argsKey === argsKey && previous.teamToken === teamToken && !previous.rpc.isClosed) {
+      previous.currentInput = input
+      return previous
+    }
     previous?.rpc.dispose()
     // 会话级注入必须在每次创建 ACP 进程时重新计算：桥接端点、令牌和父会话身份
     // 都是运行时状态，不能在驱动构造时静态捕获。runtimeEnv 先于专用注入合并，
@@ -560,6 +564,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
       cwd: input.cwd,
       argsKey,
       acpSessionId: '',
+      currentInput: input,
       permissions: new Map(),
       questions: new Map(),
       autoResolvedPermissions: new Set(),
@@ -584,8 +589,9 @@ export class AcpCliDriver implements CodingNsCliDriver {
       if (permission === null || message.id === undefined || message.id === null) {
         return { outcome: { outcome: 'cancelled' } }
       }
-      const decision = this.decidePermission?.(message, input)
-      if (decision !== undefined || (this.permissionOptions === 'once' && input.signal?.aborted)) {
+      const activeInput = state.currentInput
+      const decision = this.decidePermission?.(message, activeInput)
+      if (decision !== undefined || (this.permissionOptions === 'once' && activeInput.signal?.aborted)) {
         state.autoResolvedPermissions.add(permission.requestId)
         return acpPermissionOutcome(decision === 'allow' ? permission.allowOptionId : decision === 'reject' ? permission.rejectOptionId : undefined)
       }
@@ -593,7 +599,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
         rpcId: message.id,
         allowOptionId: permission.allowOptionId,
         rejectOptionId: permission.rejectOptionId,
-        ...(this.permissionOptions === 'once' ? { signal: input.signal } : {}),
+        ...(this.permissionOptions === 'once' ? { signal: activeInput.signal } : {}),
       })
       return new Promise<never>(() => undefined)
     })
