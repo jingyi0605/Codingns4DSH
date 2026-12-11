@@ -570,9 +570,10 @@ async function waitForTrigger(view: SlotView): Promise<Element> {
   return findElement(view.render(), (props) => props.className === 'codingns4dsh-subscription-trigger') ?? trigger
 }
 
-test('Claude Code 入口只显示百分比环，订阅等级放悬停提示，弹层按模型分组显示周额度', async (t) => {
+test('Claude Code 入口正常显示重置倒计时，订阅等级仅放悬停提示，弹层按模型分组显示周额度', async (t) => {
   const { mount } = registerSlot(t)
-  const window = (remainingPercent: number) => ({ usedPercent: 100 - remainingPercent, remainingPercent, windowDurationMins: null, resetsAt: null })
+  const window = (remainingPercent: number, resetsAt: number | null = null) => ({ usedPercent: 100 - remainingPercent, remainingPercent, windowDurationMins: null, resetsAt })
+  const primaryResetsAt = Math.floor(Date.now() / 1000) + 150 * 60
   const view = mount({
     call: async (_channel: string, method: string) => ({
       ok: true,
@@ -581,7 +582,7 @@ test('Claude Code 入口只显示百分比环，订阅等级放悬停提示，�
         : {
             magpie: null,
             providerUsage: {
-              authenticated: true, planType: 'max 20x', primary: window(90), secondary: window(80), monthly: null,
+              authenticated: true, planType: 'max 20x', primary: window(90, primaryResetsAt), secondary: window(80), monthly: null,
               groups: [
                 { id: 'all-models', displayName: 'All models', windows: [{ kind: 'weekly', label: null, window: window(80) }] },
                 { id: 'model-opus', displayName: 'Opus', windows: [{ kind: 'weekly', label: null, window: window(70) }] },
@@ -592,8 +593,9 @@ test('Claude Code 入口只显示百分比环，订阅等级放悬停提示，�
     }),
   })
   const trigger = await waitForTrigger(view)
-  assert.doesNotMatch(textOf(trigger), /订阅余量|Max 20x/u, '底部只显示百分比环，不再带文字标签')
-  assert.match(String(trigger.props?.title), /Max 20x · 订阅余量/u, '订阅等级收进悬停提示')
+  assert.match(textOf(trigger), /2\s*小时/u, 'reset countdown renders normally in the trigger')
+  assert.doesNotMatch(textOf(trigger), /Max 20x/u, 'subscription tier does not render in the trigger label')
+  assert.equal(trigger.props?.title, 'Max 20x', 'subscription tier is shown only in the hover tooltip')
   ;(trigger.props!.onClick as () => void)()
   const popover = textOf(renderPopoverContent(view.render()))
   assert.match(popover, /Max 20x.*全部模型.*周额度.*Opus.*周额度/u)
