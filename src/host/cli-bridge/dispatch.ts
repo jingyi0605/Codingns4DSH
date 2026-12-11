@@ -53,8 +53,8 @@ export async function dispatchBridgeSubagent(
   if (action === 'read' || action === 'wait') {
     const childSessionId = request.childSessionId?.trim() ?? ''
     const lifecycle = action === 'read'
-      ? readNativeSubagentLifecycle(childSessionId)
-      : await waitNativeSubagentLifecycle(childSessionId, request.timeoutMs)
+      ? readNativeSubagentLifecycle(childSessionId, deps.nativeSessions)
+      : await waitNativeSubagentLifecycle(childSessionId, request.timeoutMs, deps.nativeSessions)
     if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) return bridgeFailure(`DELEGATE_CHILD_NOT_FOUND: no child session was found under the parent session: ${childSessionId}`)
     const reviewed = reviewNativeSubagentFailure(childSessionId) ?? lifecycle
     return { ok: reviewed.status === 'completed', completed: reviewed.completed, status: reviewed.status, text: reviewed.text ?? 'The subagent has not produced a text result yet.', childSessionId: reviewed.childSessionId, ...(reviewed.error === undefined ? {} : { error: reviewed.error }), ...nativeSubagentFailureReviewFields(reviewed) }
@@ -72,7 +72,7 @@ export async function dispatchBridgeSubagent(
         : bridgeFailure(sent.error ?? 'Failed to send the report to the parent session.')
     }
     const childSessionId = requestedTargetId
-    const lifecycle = readNativeSubagentLifecycle(childSessionId)
+    const lifecycle = readNativeSubagentLifecycle(childSessionId, deps.nativeSessions)
     if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) return bridgeFailure(`DELEGATE_CHILD_NOT_FOUND: no child session was found under the parent session: ${childSessionId}`)
     const reviewed = reviewNativeSubagentFailure(childSessionId) ?? lifecycle
     const cursor = nativeSubagentEventCursor(deps.nativeSessions, childSessionId)
@@ -110,7 +110,7 @@ export async function dispatchBridgeSubagent(
     if (turnWatcher.signal.aborted || !isDelegationTargetAllowed(parentId, adapterId)) {
       return bridgeFailure(`DELEGATE_TARGET_NOT_ALLOWED: this conversation is not authorized to use ${adapterId}`)
     }
-    const dependencyStates = (request.dependsOn ?? []).map((id) => readNativeSubagentLifecycle(id))
+    const dependencyStates = (request.dependsOn ?? []).map((id) => readNativeSubagentLifecycle(id, deps.nativeSessions))
     if (dependencyStates.some((state) => state === undefined || state.parentSessionId !== parentId || state.status !== 'completed')) {
       const failedDependency = dependencyStates.find((state) => state !== undefined && nativeSubagentFailureNeedsReview(state))
       return bridgeFailure(failedDependency === undefined

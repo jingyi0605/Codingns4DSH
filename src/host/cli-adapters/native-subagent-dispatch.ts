@@ -255,7 +255,7 @@ export function trackNativeSubagentFollowup(
   messageId?: string,
 ): void {
   const id = childSessionId.trim()
-  const current = lifecycleStates.get(id)
+  const current = readNativeSubagentLifecycle(id, sessions)
   if (current === undefined || lifecycleWaiters.has(id)) return
   const lifecycle: NativeSubagentLifecycle = {
     childSessionId: current.childSessionId,
@@ -331,8 +331,117 @@ function lifecycleFromResult(
   }
 }
 
-export function readNativeSubagentLifecycle(childSessionId: string): NativeSubagentLifecycle | undefined {
-  return lifecycleStates.get(childSessionId.trim())
+export function readNativeSubagentLifecycle(
+  childSessionId: string,
+  sessions?: CodingNsNativeSessionBridge,
+): NativeSubagentLifecycle | undefined {
+  const id = childSessionId.trim()
+  if (id === '') return undefined
+  return lifecycleStates.get(id) ?? recoverNativeSubagentLifecycle(id, sessions)
+}
+
+/**
+ * Reconstruct a child lifecycle from persisted native session history or sessionStore
+ * after a Host restart so read/wait/send/depends_on can resume existing child sessions.
+ */
+function recoverNativeSubagentLifecycle(
+  childSessionId: string,
+  sessions?: CodingNsNativeSessionBridge,
+): NativeSubagentLifecycle | undefined {
+  const parentSessionId = nativeSubagentParentSessionId(sessions, childSessionId)
+  if (parentSessionId === undefined) return undefined
+  let stored: { readonly adapterId?: string; readonly status?: string; readonly lastError?: string } | undefined
+  try { stored = getAdapterRegistry()?.sessionRecords?.get(childSessionId) }
+  catch { stored = undefined }
+  const adapterId = stored?.adapterId?.trim() || 'dsh'
+  let snapshot: { snapshotEvents?: () => readonly unknown[] } | undefined
+  try { snapshot = sessions?.get(childSessionId) as { snapshotEvents?: () => readonly unknown[] } | undefined }
+  catch { snapshot = undefined }
+  const events = snapshot?.snapshotEvents?.() ?? []
+  let recovered: NativeSubagentLifecycle | undefined
+  if (events.length > 0) {
+    let text = ''
+    let toolCalls = 0
+    let sawTurnStart = false
+    let turnEnded = false
+    let outcome: { ok: boolean; error?: string } = { ok: true }
+    for (const event of events) {
+      const row = asRecord(event)
+      if (row === undefined) continue
+      const type = typeof row.type === 'string' ? row.type : ''
+      const data = asRecord(row.data) ?? row
+      if (type === 'turn/start') {
+        sawTurnStart = true
+        turnEnded = false
+      } else if (type === 'assistant/message') {
+        const message = asRecord(data.message)
+        const content = Array.isArray(message?.content) ? message.content : []
+        for (const block of content) {
+          if (asRecord(block)?.type === 'text' && typeof asRecord(block)?.text === 'string') {
+            text = asRecord(block)!.text as string
+          }
+        }
+      } else if (type === 'tool/result') {
+        toolCalls += 1
+      } else if (type === 'turn/end') {
+        turnEnded = true
+        outcome = readTurnOutcome(data)
+      }
+    }
+    if (turnEnded) {
+      const status = outcome.ok ? 'completed' : 'failed'
+      const error = outcome.ok ? undefined : (outcome.error?.trim() || 'The subagent failed.')
+      recovered = {
+        childSessionId,
+        parentSessionId,
+        adapterId,
+        status,
+        completed: outcome.ok,
+        text: text.trim() !== '' ? text : (error ?? 'The subagent completed with no text output.'),
+        toolCalls,
+        ...(error === undefined ? {} : { error }),
+        ...(status === 'failed' ? { failureReviewed: false } : {}),
+      }
+    } else if (sawTurnStart) {
+      const error = 'The subagent turn was interrupted before completion.'
+      recovered = {
+        childSessionId,
+        parentSessionId,
+        adapterId,
+        status: 'interrupted',
+        completed: false,
+        text: text.trim() !== '' ? text : error,
+        error,
+        toolCalls,
+      }
+    }
+  }
+  if (recovered === undefined) {
+    if (stored?.status === 'error') {
+      const error = stored.lastError?.trim() || 'The subagent failed.'
+      recovered = {
+        childSessionId,
+        parentSessionId,
+        adapterId,
+        status: 'failed',
+        completed: false,
+        text: error,
+        error,
+        failureReviewed: false,
+      }
+    } else {
+      recovered = {
+        childSessionId,
+        parentSessionId,
+        adapterId,
+        status: 'completed',
+        completed: true,
+        text: 'Recovered child session from persisted history.',
+      }
+    }
+  }
+  saveLifecycle(recovered)
+  return recovered
 }
 
 /**
@@ -431,10 +540,11 @@ export function markNativeSubagentParentTurnStarted(parentSessionId: string): vo
 export async function waitNativeSubagentLifecycle(
   childSessionId: string,
   timeoutMs = NATIVE_SUBAGENT_TIMEOUT_MS,
+  sessions?: CodingNsNativeSessionBridge,
 ): Promise<NativeSubagentLifecycle | undefined> {
   const id = childSessionId.trim()
   if (id === '') return undefined
-  const current = lifecycleStates.get(id)
+  const current = readNativeSubagentLifecycle(id, sessions)
   if (current === undefined) return undefined
   if (current.status !== 'running' && current.status !== 'creating') return current
   const pending = lifecycleWaiters.get(id)

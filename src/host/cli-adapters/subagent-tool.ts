@@ -56,7 +56,7 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
         return { ok: false, status: 'failed', error: '当前会话禁止嵌套子代理：子会话只能通过 send 回传父会话报告' }
       }
       if (action === 'read') {
-        const lifecycle = readNativeSubagentLifecycle(childSessionId)
+        const lifecycle = readNativeSubagentLifecycle(childSessionId, options.nativeSessions)
         if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) {
           return { ok: false, status: 'failed', error: `DELEGATE_CHILD_NOT_FOUND: 找不到父会话下的子会话：${childSessionId}` }
         }
@@ -64,7 +64,7 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
         return { ok: true, ...reviewed, ...nativeSubagentFailureReviewFields(reviewed) }
       }
       if (action === 'wait') {
-        const lifecycle = await waitNativeSubagentLifecycle(childSessionId, typeof args.timeout_ms === 'number' ? args.timeout_ms : NATIVE_SUBAGENT_TIMEOUT_MS)
+        const lifecycle = await waitNativeSubagentLifecycle(childSessionId, typeof args.timeout_ms === 'number' ? args.timeout_ms : NATIVE_SUBAGENT_TIMEOUT_MS, options.nativeSessions)
         if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) {
           return { ok: false, status: 'failed', error: `DELEGATE_CHILD_NOT_FOUND: 找不到父会话下的子会话：${childSessionId}` }
         }
@@ -84,7 +84,7 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
             : { ok: false, status: 'failed', parentSessionId: parentTarget, error: sent.error ?? '父会话报告回传失败。' }
         }
         if (native === undefined) throw new Error('DSH 原生 Subagent 能力不可用，当前 Host 未提供可续子会话')
-        const lifecycle = readNativeSubagentLifecycle(childSessionId)
+        const lifecycle = readNativeSubagentLifecycle(childSessionId, options.nativeSessions)
         if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) {
           return { ok: false, status: 'failed', error: `DELEGATE_CHILD_NOT_FOUND: 找不到父会话下的子会话：${childSessionId}` }
         }
@@ -121,7 +121,7 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
       const dependsOn = Array.isArray(args.depends_on)
         ? args.depends_on.filter((value): value is string => typeof value === 'string' && value.trim() !== '').map((value) => value.trim())
         : []
-      const dependencyStates = dependsOn.map((id) => readNativeSubagentLifecycle(id))
+      const dependencyStates = dependsOn.map((id) => readNativeSubagentLifecycle(id, options.nativeSessions))
       const blocked = dependencyStates.some((state) => state === undefined || state.parentSessionId !== parentId || state.status !== 'completed')
       if (blocked) {
         const failedDependency = dependencyStates.find((state) => state !== undefined && nativeSubagentFailureNeedsReview(state))
