@@ -614,7 +614,7 @@ function preventDefault(event: unknown): void {
   }
 }
 
-/** 输入控件、终端与右栏标签条内部的触摸交给原生交互。 */
+/** 输入控件、终端、右栏标签条以及云电脑悬浮缩略图/弹窗内部的触摸交给原生交互。 */
 function isNativeInteractionTarget(target: unknown): boolean {
   if (typeof target !== 'object' || target === null) return false
   const closest = (target as { closest?: unknown }).closest
@@ -622,7 +622,7 @@ function isNativeInteractionTarget(target: unknown): boolean {
   try {
     return (closest as (selector: string) => unknown).call(
       target,
-      'input, textarea, select, [contenteditable="true"], [data-sidebar-terminal], .xterm, .cm-editor, [data-sidebar-right-panel] [data-dockkit-strip]',
+      'input, textarea, select, [contenteditable="true"], [data-sidebar-terminal], .xterm, .cm-editor, [data-sidebar-right-panel] [data-dockkit-strip], [data-codingns-cc-right-preview][data-codingns-cc-preview-surface="floating"], [data-codingns-cc-modal]',
     ) !== null
   } catch {
     return false

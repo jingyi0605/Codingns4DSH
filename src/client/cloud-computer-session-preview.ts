@@ -5,6 +5,7 @@ import {
   type CloudComputerManagementApi,
 } from './cloud-computer-api.js'
 import {
+  CLOUD_COMPUTER_CLOSE_EVENT,
   CLOUD_COMPUTER_FLOAT_EVENT,
   CLOUD_COMPUTER_OPEN_EVENT,
   createCloudComputerMonitorSvg,
@@ -27,6 +28,25 @@ const PREVIEW_MJPEG_FPS = 2
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
 const PREVIEW_CARD_CSS = `
+@keyframes codingnsCcAgentBorderPulse {
+  0%, 100% {
+    border-color: rgba(59, 130, 246, 0.7);
+    box-shadow: 0 0 0 0.5px rgba(59, 130, 246, 0.35), 0 0 5px rgba(59, 130, 246, 0.28), 0 6px 18px rgba(0, 0, 0, 0.18);
+  }
+  50% {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 1.5px rgba(59, 130, 246, 0.82), 0 0 11px rgba(59, 130, 246, 0.65), 0 6px 18px rgba(0, 0, 0, 0.18);
+  }
+}
+[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}][data-codingns-cc-preview-surface="floating"][data-agent-active="true"] {
+  border-color: #3b82f6 !important;
+  animation: codingnsCcAgentBorderPulse 1.15s ease-in-out infinite;
+}
+[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}]:not([data-codingns-cc-preview-surface="floating"])[data-agent-active="true"] [data-codingns-cc-preview-viewport] {
+  border-color: #3b82f6 !important;
+  border-width: 1px !important;
+  animation: codingnsCcAgentBorderPulse 1.15s ease-in-out infinite;
+}
 [${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}] button {
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
   outline: none;
@@ -54,8 +74,10 @@ const PREVIEW_CARD_CSS = `
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  [${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}],
   [${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}] button,
   [${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}] [data-codingns-cc-preview-viewport] {
+    animation: none !important;
     transition: none !important;
     transform: none !important;
   }
@@ -98,7 +120,9 @@ export function startCloudComputerSessionPreview(
   let rafId: number | undefined
   let syncTimeoutId: ReturnType<typeof setTimeout> | undefined
   let pollTimer: ReturnType<typeof setInterval> | undefined
-  let pngPollTimer: ReturnType<typeof setInterval> | undefined
+  let pngPollTimer: ReturnType<typeof setTimeout> | undefined
+  let pngFrameCleanup: (() => void) | null = null
+  let pngPollGeneration = 0
   let observer: MutationObserver | undefined
 
   let activeSessionId: string | undefined
@@ -124,8 +148,10 @@ export function startCloudComputerSessionPreview(
   let statusDotEl: HTMLElement | null = null
   let statusLabelEl: HTMLElement | null = null
   let subtitleEl: HTMLElement | null = null
+  let viewportEl: HTMLElement | null = null
   let frameImgEl: HTMLImageElement | null = null
   let activeDragCleanup: (() => void) | null = null
+  let suppressNextClickUntil = 0
 
   const getDisplayBinding = (): CloudComputerSessionBindingSnapshot | null => {
     if (manualFloatBinding !== null) return manualFloatBinding
@@ -148,10 +174,13 @@ export function startCloudComputerSessionPreview(
   }
 
   const stopPngPolling = (): void => {
+    pngPollGeneration += 1
     if (pngPollTimer !== undefined) {
-      clearInterval(pngPollTimer)
+      clearTimeout(pngPollTimer)
       pngPollTimer = undefined
     }
+    pngFrameCleanup?.()
+    pngFrameCleanup = null
   }
 
   const stopFrameStream = (): void => {
@@ -306,27 +335,37 @@ export function startCloudComputerSessionPreview(
     closeBtn.title = t('cloudComputer.previewClose')
     closeBtn.hidden = true
     Object.assign(closeBtn.style, {
+      position: 'absolute',
+      top: '5px',
+      right: '5px',
+      zIndex: '2',
       display: 'none',
       alignItems: 'center',
       justifyContent: 'center',
-      width: '24px',
-      height: '24px',
+      width: '22px',
+      height: '22px',
       padding: '0',
-      borderRadius: '6px',
-      border: `1px solid ${dshThemeColor.border}`,
-      background: dshThemeColor.buttonBackground,
-      color: dshThemeColor.labelSecondary,
+      borderRadius: '999px',
+      border: '1px solid rgba(255, 255, 255, 0.28)',
+      background: 'rgba(15, 20, 26, 0.72)',
+      color: '#ffffff',
       cursor: 'pointer',
       flex: '0 0 auto',
     })
-    closeBtn.append(createCloseIconSvg(dom, 12))
+    closeBtn.append(createCloseIconSvg(dom, 11))
+    closeBtn.addEventListener('touchstart', (event) => {
+      event.stopPropagation()
+    }, { passive: true })
+    closeBtn.addEventListener('mousedown', (event) => {
+      event.stopPropagation()
+    })
     closeBtn.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
       dismissFloatingPreview()
     })
 
-    headerActions.append(openBtn, closeBtn)
+    headerActions.append(openBtn)
     header.append(headerLeft, headerActions)
 
     const beginDrag = (startX: number, startY: number, isTouch: boolean): void => {
@@ -337,19 +376,26 @@ export function startCloudComputerSessionPreview(
       const rect = readRect(cardEl)
       const viewW = win.innerWidth || dom.documentElement?.clientWidth || 390
       const viewH = win.innerHeight || dom.documentElement?.clientHeight || 844
-      const cardW = rect && rect.width > 0 ? rect.width : 220
-      const cardH = rect && rect.height > 0 ? rect.height : 180
+      const cardW = rect && rect.width > 0 ? rect.width : 176
+      const cardH = rect && rect.height > 0 ? rect.height : 112
       const initialLeft = floatingPos?.left ?? (rect && rect.left > 0 ? rect.left : Math.max(8, viewW - cardW - 12))
       const initialTop = floatingPos?.top ?? (rect && rect.top > 0 ? rect.top : Math.max(8, viewH - cardH - 88))
-      cardEl.setAttribute('data-dragging', 'true')
-      header.style.cursor = 'grabbing'
+      let moved = false
 
       const moveTo = (clientX: number, clientY: number): void => {
         if (cardEl === null) return
+        const dx = clientX - startX
+        const dy = clientY - startY
+        if (!moved) {
+          if (Math.hypot(dx, dy) < 6) return
+          moved = true
+          cardEl.setAttribute('data-dragging', 'true')
+          if (viewportEl) viewportEl.style.cursor = 'grabbing'
+        }
         const maxLeft = Math.max(8, viewW - cardW - 8)
         const maxTop = Math.max(8, viewH - cardH - 8)
-        const nextLeft = Math.round(Math.min(maxLeft, Math.max(8, initialLeft + (clientX - startX))))
-        const nextTop = Math.round(Math.min(maxTop, Math.max(8, initialTop + (clientY - startY))))
+        const nextLeft = Math.round(Math.min(maxLeft, Math.max(8, initialLeft + dx)))
+        const nextTop = Math.round(Math.min(maxTop, Math.max(8, initialTop + dy)))
         floatingPos = { left: nextLeft, top: nextTop }
         cardEl.style.left = `${nextLeft}px`
         cardEl.style.top = `${nextTop}px`
@@ -358,6 +404,9 @@ export function startCloudComputerSessionPreview(
       }
 
       const endDrag = (): void => {
+        if (moved) {
+          suppressNextClickUntil = Date.now() + 350
+        }
         activeDragCleanup?.()
       }
 
@@ -365,6 +414,7 @@ export function startCloudComputerSessionPreview(
         const onTouchMove = (ev: Event): void => {
           const touch = (ev as TouchEvent).touches?.[0]
           if (!touch) return
+          ev.stopPropagation()
           ev.preventDefault()
           moveTo(touch.clientX, touch.clientY)
         }
@@ -374,7 +424,7 @@ export function startCloudComputerSessionPreview(
         activeDragCleanup = () => {
           activeDragCleanup = null
           cardEl?.removeAttribute('data-dragging')
-          if (headerEl) headerEl.style.cursor = currentSurface === 'floating' ? 'grab' : 'default'
+          if (viewportEl) viewportEl.style.cursor = currentSurface === 'floating' ? 'grab' : 'pointer'
           win.removeEventListener('touchmove', onTouchMove)
           win.removeEventListener('touchend', endDrag)
           win.removeEventListener('touchcancel', endDrag)
@@ -389,7 +439,7 @@ export function startCloudComputerSessionPreview(
         activeDragCleanup = () => {
           activeDragCleanup = null
           cardEl?.removeAttribute('data-dragging')
-          if (headerEl) headerEl.style.cursor = currentSurface === 'floating' ? 'grab' : 'default'
+          if (viewportEl) viewportEl.style.cursor = currentSurface === 'floating' ? 'grab' : 'pointer'
           win.removeEventListener('mousemove', onMouseMove)
           win.removeEventListener('mouseup', endDrag)
         }
@@ -398,26 +448,12 @@ export function startCloudComputerSessionPreview(
 
     const isActionTarget = (target: EventTarget | null): boolean => {
       let cur = target as HTMLElement | null
-      while (cur !== null && cur !== header) {
+      while (cur !== null && cur !== card) {
         if (cur === openBtn || cur === closeBtn) return true
         cur = cur.parentElement
       }
       return false
     }
-
-    header.addEventListener('mousedown', (ev) => {
-      if (currentSurface !== 'floating' || isActionTarget(ev.target)) return
-      const me = ev as MouseEvent
-      if (me.button !== 0 && me.button !== undefined) return
-      ev.preventDefault()
-      beginDrag(me.clientX, me.clientY, false)
-    })
-    header.addEventListener('touchstart', (ev) => {
-      if (currentSurface !== 'floating' || isActionTarget(ev.target)) return
-      const touch = (ev as TouchEvent).touches?.[0]
-      if (!touch) return
-      beginDrag(touch.clientX, touch.clientY, true)
-    }, { passive: true })
 
     const subtitle = dom.createElement('div')
     subtitle.setAttribute('data-codingns-cc-preview-subtitle', '')
@@ -449,7 +485,25 @@ export function startCloudComputerSessionPreview(
       cursor: 'pointer',
       boxSizing: 'border-box',
     })
-    viewport.addEventListener('click', () => openBoundComputer())
+    viewport.addEventListener('mousedown', (ev) => {
+      if (currentSurface !== 'floating' || isActionTarget(ev.target)) return
+      const me = ev as MouseEvent
+      if (me.button !== 0 && me.button !== undefined) return
+      ev.preventDefault()
+      beginDrag(me.clientX, me.clientY, false)
+    })
+    viewport.addEventListener('touchstart', (ev) => {
+      if (currentSurface !== 'floating' || isActionTarget(ev.target)) return
+      const touch = (ev as TouchEvent).touches?.[0]
+      if (!touch) return
+      ev.stopPropagation()
+      beginDrag(touch.clientX, touch.clientY, true)
+    }, { passive: true })
+    viewport.addEventListener('click', (event) => {
+      if (isActionTarget(event.target)) return
+      if (Date.now() < suppressNextClickUntil) return
+      openBoundComputer()
+    })
     viewport.addEventListener('keydown', (event) => {
       const key = (event as KeyboardEvent).key
       if (key === 'Enter' || key === ' ') {
@@ -477,7 +531,7 @@ export function startCloudComputerSessionPreview(
         syncFrameStream(true)
       }
     })
-    viewport.append(img)
+    viewport.append(img, closeBtn)
 
     card.append(style, header, subtitle, viewport)
 
@@ -488,28 +542,79 @@ export function startCloudComputerSessionPreview(
     statusDotEl = dot
     statusLabelEl = statusLabel
     subtitleEl = subtitle
+    viewportEl = viewport
     frameImgEl = img
     return card
+  }
+
+  const resolveEffectiveStreamMode = (): 'mjpeg' | 'png' => {
+    // Mobile floating thumbnails use single-in-flight PNG snapshot polling so iOS Safari / WebView
+    // virtual keyboard popups, scrolling, or modal overlays can never freeze an MJPEG <img> socket.
+    if (currentSurface === 'floating' && isCloudComputerMobileViewport(dom)) {
+      return 'png'
+    }
+    return streamMode
   }
 
   const startPngPolling = (computerId: string, sessionId: string): void => {
     stopPngPolling()
     if (disposed || frameImgEl === null) return
+    const generation = pngPollGeneration
+
+    const scheduleNext = (): void => {
+      if (generation !== pngPollGeneration || disposed || pngPollIntervalMs <= 0) return
+      const binding = getDisplayBinding()
+      const agentActive = Boolean(binding && (binding.isAgentActive || binding.lock?.mode === 'agent'))
+      const delayMs = agentActive
+        ? Math.min(pngPollIntervalMs, 1_200)
+        : Math.min(pngPollIntervalMs, 2_000)
+      pngPollTimer = setTimeout(() => {
+        pngPollTimer = undefined
+        loadFrame()
+      }, delayMs)
+    }
+
     const loadFrame = (): void => {
-      if (disposed || frameImgEl === null || getDisplayBinding() === null || streamMode !== 'png') return
+      if (generation !== pngPollGeneration || disposed || frameImgEl === null || getDisplayBinding() === null) return
+      if (resolveEffectiveStreamMode() !== 'png') return
       if (isDocumentHidden(dom)) return
+      const imgEl = frameImgEl
+      pngFrameCleanup?.()
+      pngFrameCleanup = null
+
+      if (pngPollIntervalMs > 0) {
+        let settled = false
+        const onSettled = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(safetyTimer)
+          imgEl.removeEventListener('load', onSettled)
+          imgEl.removeEventListener('error', onSettled)
+          if (pngFrameCleanup === cleanup) pngFrameCleanup = null
+          scheduleNext()
+        }
+        const safetyTimer = setTimeout(onSettled, 8_000)
+        const cleanup = (): void => {
+          settled = true
+          clearTimeout(safetyTimer)
+          imgEl.removeEventListener('load', onSettled)
+          imgEl.removeEventListener('error', onSettled)
+        }
+        pngFrameCleanup = cleanup
+        imgEl.addEventListener('load', onSettled, { once: true })
+        imgEl.addEventListener('error', onSettled, { once: true })
+      }
+
       pngSequence += 1
-      frameImgEl.src = buildCloudComputerFrameUrl({
+      imgEl.src = buildCloudComputerFrameUrl({
         computerId,
         sessionId,
         mode: 'png',
         cacheBust: pngSequence,
       })
     }
+
     loadFrame()
-    if (pngPollIntervalMs > 0) {
-      pngPollTimer = setInterval(loadFrame, pngPollIntervalMs)
-    }
   }
 
   const syncFrameStream = (force = false): void => {
@@ -518,12 +623,13 @@ export function startCloudComputerSessionPreview(
       stopFrameStream()
       return
     }
-    const nextKey = `${binding.computerId}\u0000${binding.desktopSessionId}\u0000${streamMode}`
+    const effectiveMode = resolveEffectiveStreamMode()
+    const nextKey = `${binding.computerId}\u0000${binding.desktopSessionId}\u0000${effectiveMode}`
     if (!force && activeStreamKey === nextKey) return
     activeStreamKey = nextKey
     frameImgEl.hidden = false
     frameImgEl.style.display = 'block'
-    if (streamMode === 'png') {
+    if (effectiveMode === 'png') {
       startPngPolling(binding.computerId, binding.desktopSessionId)
       return
     }
@@ -544,6 +650,8 @@ export function startCloudComputerSessionPreview(
     const binding = getDisplayBinding()
     if (binding === null) return
     ensureCardElements()
+    const agentActive = Boolean(binding.isAgentActive || binding.lock?.mode === 'agent')
+    cardEl?.setAttribute('data-agent-active', agentActive ? 'true' : 'false')
     if (subtitleEl !== null) {
       subtitleEl.textContent = `${binding.computerName} · ${binding.desktopSessionName}`
       subtitleEl.title = subtitleEl.textContent
@@ -558,6 +666,7 @@ export function startCloudComputerSessionPreview(
 
   const unmountCard = (): void => {
     activeDragCleanup?.()
+    suppressNextClickUntil = 0
     stopFrameStream()
     if (cardEl !== null && cardEl.parentElement !== null) {
       cardEl.remove()
@@ -615,14 +724,32 @@ export function startCloudComputerSessionPreview(
       if (anchor !== null && anchor.parentElement !== null) {
         currentSurface = isInsideSessionPanel(anchor) ? 'session-panel' : 'standalone'
         applyCardSurfaceStyle(card, currentSurface, mobile, floatingPos)
-        if (closeBtnEl) {
-          closeBtnEl.hidden = true
-          closeBtnEl.style.display = 'none'
-        }
         if (headerEl) {
+          headerEl.hidden = false
+          headerEl.style.display = 'flex'
+          headerEl.setAttribute('data-codingns-cc-preview-drag-handle', '')
           headerEl.style.cursor = 'default'
           headerEl.style.touchAction = ''
           headerEl.title = ''
+        }
+        if (subtitleEl) {
+          subtitleEl.hidden = false
+          subtitleEl.style.display = ''
+        }
+        if (viewportEl) {
+          viewportEl.removeAttribute('data-codingns-cc-preview-drag-handle')
+          Object.assign(viewportEl.style, {
+            minHeight: '124px',
+            borderRadius: '8px',
+            border: `1px solid ${dshThemeColor.border}`,
+            cursor: 'pointer',
+            touchAction: '',
+          })
+          viewportEl.title = t('cloudComputer.previewClickHint')
+        }
+        if (closeBtnEl) {
+          closeBtnEl.hidden = true
+          closeBtnEl.style.display = 'none'
         }
         const parent = anchor.parentElement
         if (card.parentElement !== parent || anchor.nextSibling !== card) {
@@ -637,14 +764,29 @@ export function startCloudComputerSessionPreview(
         }
         currentSurface = 'floating'
         applyCardSurfaceStyle(card, 'floating', mobile, floatingPos)
+        if (headerEl) {
+          headerEl.hidden = true
+          headerEl.style.display = 'none'
+          headerEl.removeAttribute('data-codingns-cc-preview-drag-handle')
+        }
+        if (subtitleEl) {
+          subtitleEl.hidden = true
+          subtitleEl.style.display = 'none'
+        }
+        if (viewportEl) {
+          viewportEl.setAttribute('data-codingns-cc-preview-drag-handle', '')
+          Object.assign(viewportEl.style, {
+            minHeight: '0',
+            borderRadius: '8px',
+            border: 'none',
+            cursor: 'grab',
+            touchAction: 'none',
+          })
+          viewportEl.title = t('cloudComputer.previewDragHint')
+        }
         if (closeBtnEl) {
           closeBtnEl.hidden = false
           closeBtnEl.style.display = 'inline-flex'
-        }
-        if (headerEl) {
-          headerEl.style.cursor = 'grab'
-          headerEl.style.touchAction = 'none'
-          headerEl.title = t('cloudComputer.previewDragHint')
         }
         if (card.parentElement !== body) {
           body.append(card)
@@ -916,6 +1058,17 @@ export function startCloudComputerSessionPreview(
       streamMode = 'mjpeg'
     }
     syncMount()
+    syncFrameStream(true)
+  }
+
+  const onModalCloseEvent = (): void => {
+    if (disposed || isDocumentHidden(dom)) return
+    syncFrameStream(true)
+  }
+
+  const onWindowFocus = (): void => {
+    if (disposed || isDocumentHidden(dom)) return
+    syncFrameStream(true)
   }
 
   const onWindowResize = (): void => {
@@ -947,6 +1100,9 @@ export function startCloudComputerSessionPreview(
 
   dom.addEventListener?.('visibilitychange', onVisibilityChange)
   dom.defaultView?.addEventListener(CLOUD_COMPUTER_FLOAT_EVENT, onFloatEvent)
+  dom.defaultView?.addEventListener(CLOUD_COMPUTER_CLOSE_EVENT, onModalCloseEvent)
+  dom.defaultView?.addEventListener('focus', onWindowFocus)
+  dom.defaultView?.addEventListener('pageshow', onWindowFocus)
   dom.defaultView?.addEventListener('resize', onWindowResize)
   observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(onMutation)
   if (pollIntervalMs > 0) {
@@ -994,6 +1150,9 @@ export function startCloudComputerSessionPreview(
       observer?.disconnect()
       dom.removeEventListener?.('visibilitychange', onVisibilityChange)
       dom.defaultView?.removeEventListener(CLOUD_COMPUTER_FLOAT_EVENT, onFloatEvent)
+      dom.defaultView?.removeEventListener(CLOUD_COMPUTER_CLOSE_EVENT, onModalCloseEvent)
+      dom.defaultView?.removeEventListener('focus', onWindowFocus)
+      dom.defaultView?.removeEventListener('pageshow', onWindowFocus)
       dom.defaultView?.removeEventListener('resize', onWindowResize)
       unmountCard()
       styleEl?.remove()
@@ -1109,13 +1268,16 @@ function applyCardSurfaceStyle(
     Object.assign(card.style, {
       position: 'fixed',
       zIndex: '9990',
-      width: mobile ? 'min(220px, 60vw)' : '256px',
+      width: mobile ? 'min(176px, 46vw)' : '220px',
       marginTop: '0',
-      padding: '8px 10px',
-      borderRadius: '12px',
+      padding: '0',
+      gap: '0',
+      borderRadius: '10px',
       border: `1px solid ${dshThemeColor.border}`,
       borderTop: `1px solid ${dshThemeColor.border}`,
-      background: dshThemeColor.menuBackground,
+      background: '#101418',
+      overflow: 'hidden',
+      touchAction: 'none',
       boxShadow: dshThemeColor.prominentShadow,
       ...(floatingPos !== null
         ? {
@@ -1141,6 +1303,9 @@ function applyCardSurfaceStyle(
     right: 'auto',
     bottom: 'auto',
     width: '100%',
+    gap: '8px',
+    overflow: 'visible',
+    touchAction: '',
     boxShadow: 'none',
   })
   if (surface === 'session-panel') {
