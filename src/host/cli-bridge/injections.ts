@@ -166,8 +166,16 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
   return sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)
 }
 
+/** Delegation mode explicitly required by the current turn (active /delegate or pending settlement). */
+export function antigravityTurnDelegationMode(sessionId: string, messages: readonly CodingNsCliMessage[]): 'delegate' | 'follow-up' | undefined {
+  if (hasDelegationAuthorization(sessionId)) return 'delegate'
+  if (hasPendingNativeSubagents(sessionId) || hasNativeStepNoticeInput(messages, 'codingns-external-step-subagent-settlement-')) return 'follow-up'
+  return undefined
+}
+
 export function antigravityDelegationMode(sessionId: string, messages: readonly CodingNsCliMessage[]): 'delegate' | 'follow-up' | undefined {
   if (hasDelegationAuthorization(sessionId)) return 'delegate'
+  if ((getAdapterRegistry()?.getDelegatedTargets?.(sessionId)?.length ?? 0) > 0) return 'delegate'
   if (hasPendingNativeSubagents(sessionId) || hasNativeStepNoticeInput(messages, 'codingns-external-step-subagent-settlement-')) return 'follow-up'
   return undefined
 }
@@ -511,7 +519,9 @@ export function bridgeSubagentGuidance(toolName: string): string {
 export function openCodeBridgePrompt(sessionId: string, prompt: string): string {
   const child = isSubagentChildSession(sessionId)
   const team = getSubagentBridge()?.teamSession?.(sessionId)
-  if (!subagentBridgeActive(sessionId) || (!team && !child && !looksLikeSubagentRequest(prompt))) return prompt
+  const delegatedSession = (getAdapterRegistry()?.getDelegatedTargets?.(sessionId)?.length ?? 0) > 0
+    || hasPendingNativeSubagents(sessionId)
+  if (!subagentBridgeActive(sessionId) || (!team && !child && !delegatedSession && !looksLikeSubagentRequest(prompt))) return prompt
   const toolName = openCodeBridgeToolName(sessionId)
   if (prompt.includes(toolName)) return prompt
   return `[CodingNS coordination instructions]\n${bridgeSessionGuidance(sessionId, toolName)}\n\n[User request]\n${prompt}`

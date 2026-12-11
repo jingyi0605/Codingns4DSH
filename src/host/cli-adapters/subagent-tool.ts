@@ -3,7 +3,7 @@ import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from './native-team-subagent.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, NATIVE_SUBAGENT_TIMEOUT_MS, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from './native-subagent-dispatch.js'
-import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { getAdapterRegistry } from './registry-holder.js'
 
 export function createAgentSubagentTool(options: { readonly nativeSessions?: CodingNsNativeSessionBridge | undefined } = {}): Record<string, unknown> {
@@ -97,7 +97,15 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
         }
         return { ok: false, status: 'failed', childSessionId, error: sent.error ?? '子代理消息发送失败。', ...nativeSubagentFailureReviewFields(reviewed) }
       }
-      const authorizedTarget = getSingleDelegationTarget(parentId)
+      const hasTurnAuthorization = hasDelegationAuthorization(parentId)
+      const sessionDelegatedTargets = !hasTurnAuthorization
+        ? (getAdapterRegistry()?.getDelegatedTargets?.(parentId) ?? [])
+        : []
+      const authorizedTarget = hasTurnAuthorization
+        ? getSingleDelegationTarget(parentId)
+        : sessionDelegatedTargets.length === 1
+          ? sessionDelegatedTargets[0]
+          : undefined
       const sessionAdapterId = readSessionAdapterId(parentId) ?? 'dsh'
       const adapterId = isExternalSubagentId(requestedAgent)
         ? requestedAgent
@@ -115,9 +123,10 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
       // 委派 carrier 中的模型是用户在二级选择器里明确选定的事实。父模型可能
       // 自己猜一个 model 参数，不能覆盖该授权；旧 v1 carrier 没有模型时仍沿用
       // 工具参数/适配器默认值，保持向后兼容。
+      const rememberedTarget = sessionDelegatedTargets.find((target) => target.adapterId === adapterId)
       const authorizedModelId = getDelegationModel(parentId, adapterId)
       const requestedModelId = typeof args.model === 'string' && args.model.trim() !== '' ? args.model.trim() : undefined
-      const modelId = authorizedModelId ?? requestedModelId ?? modelFromAgent
+      const modelId = authorizedModelId ?? requestedModelId ?? modelFromAgent ?? rememberedTarget?.modelId
       const dependsOn = Array.isArray(args.depends_on)
         ? args.depends_on.filter((value): value is string => typeof value === 'string' && value.trim() !== '').map((value) => value.trim())
         : []

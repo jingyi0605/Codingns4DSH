@@ -19,7 +19,7 @@ import { normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
-import { antigravityDelegationMode, subagentBridgeActive } from '../cli-bridge/injections.js'
+import { antigravityTurnDelegationMode, subagentBridgeActive } from '../cli-bridge/injections.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
 
@@ -311,7 +311,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
       && nativeMode === 'full-access' && antigravityPermissionMode(input.permission) === null
     const useAcp = hasImage || (nativeMode !== undefined && !canUseMagpieStream)
     const bridgeActive = subagentBridgeActive(input.sessionId)
-    if ((!bridgeActive || !useAcp) && antigravityDelegationMode(input.sessionId, input.messages) !== undefined) {
+    if ((!bridgeActive || !useAcp) && antigravityTurnDelegationMode(input.sessionId, input.messages) !== undefined) {
       if (!bridgeActive) {
         yield { type: 'finish', reason: 'error', failure: { code: 'AGY_DELEGATION_BRIDGE_UNAVAILABLE', message: 'Enable Managed subagents to use /delegate with Antigravity.' } }
         return

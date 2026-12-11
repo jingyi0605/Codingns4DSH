@@ -196,7 +196,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
             : {}),
         ...(Array.isArray(args.depends_on) ? { dependsOn: args.depends_on.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) } : {}),
         ...(action === 'wait' ? { timeoutMs: boundedWaitTimeout(args.timeout_ms) } : {}),
-        ...(typeof args.agent === 'string' && args.agent.trim() !== '' ? { agent: args.agent.trim() } : IS_ANTIGRAVITY ? {} : { agent: ADAPTER_ID }),
+        ...(typeof args.agent === 'string' && args.agent.trim() !== '' ? { agent: args.agent.trim() } : {}),
         ...(typeof args.model === 'string' && args.model.trim() !== '' ? { model: args.model.trim() } : {}),
         ...(typeof args.description === 'string' && args.description.trim() !== '' ? { description: args.description.trim() } : {}),
         ...(typeof args.subagent_type === 'string' && args.subagent_type.trim() !== '' ? { subagentType: args.subagent_type.trim() } : {}),

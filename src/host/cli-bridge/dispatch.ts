@@ -1,6 +1,6 @@
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from '../cli-adapters/native-subagent-dispatch.js'
-import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
 import { getNativeSubagents } from '../cli-adapters/native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from '../cli-adapters/native-team-subagent.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
@@ -81,9 +81,19 @@ export async function dispatchBridgeSubagent(
     trackNativeSubagentFollowup(deps.nativeSessions, childSessionId, cursor, sent.messageId)
     return { ok: true, completed: false, status: 'running', text: 'The follow-up message was sent to the subagent.', childSessionId, ...(sent.messageId === undefined ? {} : { messageId: sent.messageId }) }
   }
-  const authorizedTarget = getSingleDelegationTarget(parentId)
+  const hasTurnAuthorization = hasDelegationAuthorization(parentId)
+  const sessionAdapterId = resolveSessionAdapter(request.sessionId)
+  const sessionDelegatedTargets = !hasTurnAuthorization
+    ? (getAdapterRegistry()?.getDelegatedTargets?.(parentId) ?? [])
+    : []
+  const enforceSessionTargets = !hasTurnAuthorization && sessionAdapterId === 'antigravity' && sessionDelegatedTargets.length > 0
+  const authorizedTarget = hasTurnAuthorization
+    ? getSingleDelegationTarget(parentId)
+    : sessionDelegatedTargets.length === 1
+      ? sessionDelegatedTargets[0]
+      : undefined
   const requestedAgent = request.agent?.trim() ?? ''
-  const fallbackAdapterId = (authorizedTarget?.adapterId ?? resolveSessionAdapter(request.sessionId) ?? '').trim()
+  const fallbackAdapterId = (authorizedTarget?.adapterId ?? sessionAdapterId ?? '').trim()
   const adapterId = isExternalSubagentId(requestedAgent) ? requestedAgent : fallbackAdapterId
   let inferredModelId: string | undefined
   if (requestedAgent !== '' && !isExternalSubagentId(requestedAgent)) {
@@ -107,7 +117,9 @@ export async function dispatchBridgeSubagent(
         return bridgeFailure(`${adapterId} is not installed or enabled.`)
       }
     }
-    if (turnWatcher.signal.aborted || !isDelegationTargetAllowed(parentId, adapterId)) {
+    if (turnWatcher.signal.aborted
+      || !isDelegationTargetAllowed(parentId, adapterId)
+      || (enforceSessionTargets && !sessionDelegatedTargets.some((target) => target.adapterId === adapterId))) {
       return bridgeFailure(`DELEGATE_TARGET_NOT_ALLOWED: this conversation is not authorized to use ${adapterId}`)
     }
     const dependencyStates = (request.dependsOn ?? []).map((id) => readNativeSubagentLifecycle(id, deps.nativeSessions))
@@ -117,7 +129,10 @@ export async function dispatchBridgeSubagent(
         ? 'DELEGATE_DEPENDENCY_NOT_READY: a prerequisite child session is not completed; call wait/read first.'
         : 'DELEGATE_DEPENDENCY_FAILED_REVIEW_REQUIRED: a prerequisite subagent failed; call read/wait to inspect it before recreating or taking it over.')
     }
-    const modelId = getDelegationModel(parentId, adapterId) ?? (request.model?.trim() || inferredModelId)
+    const rememberedTarget = sessionDelegatedTargets.find((target) => target.adapterId === adapterId)
+    const explicitModelId = request.model?.trim() || inferredModelId
+    const modelId = getDelegationModel(parentId, adapterId)
+      ?? (enforceSessionTargets ? (rememberedTarget?.modelId ?? explicitModelId) : (explicitModelId ?? rememberedTarget?.modelId))
     const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const result = await dispatchNativeSubagent(native, deps.nativeSessions, {
       adapterId,
