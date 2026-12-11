@@ -1,0 +1,32 @@
+services:
+  cloud-computer:
+    image: ${CLOUD_COMPUTER_IMAGE:-ghcr.io/jingyi0605/codingns4dsh-cloud-computer:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dsh-cloud-computer
+    restart: unless-stopped
+    mem_limit: ${CLOUD_COMPUTER_MEMORY_LIMIT:-3g}
+    memswap_limit: ${CLOUD_COMPUTER_MEMORY_LIMIT:-3g}
+    cpus: ${CLOUD_COMPUTER_CPUS:-2}
+    pids_limit: ${CLOUD_COMPUTER_PIDS_LIMIT:-1024}
+    shm_size: ${CLOUD_COMPUTER_SHM_SIZE:-512m}
+    ports:
+      - "${CLOUD_COMPUTER_PORT:-8790}:8790"
+    environment:
+      CLOUD_COMPUTER_PORT: "8790"
+      CLOUD_COMPUTER_PAIRING_CODE: "${CLOUD_COMPUTER_PAIRING_CODE:-}"
+      CLOUD_COMPUTER_SCREEN_WIDTH: "${CLOUD_COMPUTER_SCREEN_WIDTH:-1280}"
+      CLOUD_COMPUTER_SCREEN_HEIGHT: "${CLOUD_COMPUTER_SCREEN_HEIGHT:-800}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - cloud_computer_workspace:/workspace
+      - cloud_computer_home:/home/box
+      - cloud_computer_usr_local:/usr/local
+      - cloud_computer_store:/computer-store
+
+volumes:
+  cloud_computer_workspace:
+  cloud_computer_home:
+  cloud_computer_usr_local:
+  cloud_computer_store:

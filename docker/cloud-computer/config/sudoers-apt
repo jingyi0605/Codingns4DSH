@@ -1,0 +1,4 @@
+# Restrict operational user `box` to passwordless apt/apt-get/dpkg only.
+# Denies arbitrary root shells or direct access to /computer-store.
+Defaults!/usr/bin/apt,/usr/bin/apt-get,/usr/bin/dpkg secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+box ALL=(root) NOPASSWD: /usr/bin/apt, /usr/bin/apt-get, /usr/bin/dpkg

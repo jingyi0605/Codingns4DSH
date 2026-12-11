@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+SCREEN_CWD="${CLOUD_COMPUTER_SCREEN_CWD:-/workspace}"
+BROWSER_PROFILE="${CLOUD_COMPUTER_BROWSER_PROFILE:-/home/box/chrome-profile}"
+BROWSER_DEBUG_PORT="${CLOUD_COMPUTER_BROWSER_DEBUG_PORT:-9300}"
+TOOLS_DIR="${CLOUD_COMPUTER_TOOLS_DIR:-/usr/lib/cloud-computer/bin}"
+
+case "${1:-}" in
+  chromium)
+    shift
+    for browser_arg do
+      case "$browser_arg" in
+        --headless|--headless=*)
+          exec "$TOOLS_DIR/google-chrome" --no-sandbox --disable-dev-shm-usage "$@"
+          ;;
+      esac
+    done
+    if [ "$#" -eq 0 ]; then
+      set -- about:blank
+    fi
+    exec "$TOOLS_DIR/google-chrome" \
+      --no-sandbox \
+      --test-type \
+      --disable-dev-shm-usage \
+      --no-first-run \
+      --disable-default-apps \
+      --hide-crash-restore-bubble \
+      --disable-features=Translate \
+      --user-data-dir="$BROWSER_PROFILE" \
+      --remote-debugging-address=127.0.0.1 \
+      --remote-allow-origins='*' \
+      --remote-debugging-port="$BROWSER_DEBUG_PORT" \
+      --new-window "$@"
+    ;;
+  thunar)
+    shift
+    if [ "$#" -eq 0 ]; then
+      exec thunar "$SCREEN_CWD"
+    fi
+    exec thunar "$@"
+    ;;
+  terminal)
+    shift
+    cd "$SCREEN_CWD"
+    exec xfce4-terminal --disable-server "$@"
+    ;;
+  editor)
+    shift
+    exec mousepad --disable-server "$@"
+    ;;
+  *)
+    echo "usage: screen-launch chromium|thunar|terminal|editor [args...]" >&2
+    exit 2
+    ;;
+esac

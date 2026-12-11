@@ -1,0 +1,144 @@
+name: 构建并推送云电脑镜像 (GHCR)
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'cloud-computer-v*'
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: '可选自定义镜像标签（留空则按 package.json 版本自动生成）'
+        required: false
+        default: ''
+      push_latest:
+        description: '是否同步更新 latest 标签'
+        type: boolean
+        required: false
+        default: true
+      platforms:
+        description: '目标架构列表'
+        required: false
+        default: 'linux/amd64,linux/arm64'
+  pull_request:
+    paths:
+      - 'docker/cloud-computer/**'
+      - '.github/workflows/publish-cloud-computer-image.yml'
+
+concurrency:
+  group: cloud-computer-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: jingyi0605/codingns4dsh-cloud-computer
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  daemon-test:
+    name: 校验容器守护进程
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: docker/cloud-computer/daemon/package-lock.json
+
+      - name: 安装依赖并运行守护进程测试
+        working-directory: docker/cloud-computer/daemon
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+  build-and-push:
+    name: 构建并推送多架构镜像
+    needs: daemon-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 QEMU 多架构模拟
+        uses: docker/setup-qemu-action@v3
+
+      - name: 配置 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 计算镜像标签
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${REGISTRY}/${IMAGE_NAME}"
+          short_sha="$(git rev-parse --short=8 HEAD)"
+          pkg_version="$(node -p "require('./package.json').version")"
+          tags=()
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            custom_tag="${{ inputs.image_tag }}"
+            version_tag="${custom_tag:-$pkg_version}"
+            tags+=("${image}:${version_tag}")
+            tags+=("${image}:sha-${short_sha}")
+            if [[ "${{ inputs.push_latest }}" == "true" ]]; then
+              tags+=("${image}:latest")
+            fi
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            raw_tag="${{ github.ref_name }}"
+            clean_tag="${raw_tag#cloud-computer-}"
+            clean_tag="${clean_tag#v}"
+            tags+=("${image}:${clean_tag}")
+            tags+=("${image}:sha-${short_sha}")
+            if [[ "$clean_tag" == *-* ]]; then
+              tags+=("${image}:next")
+            else
+              tags+=("${image}:latest")
+            fi
+          else
+            tags+=("${image}:pr-${short_sha}")
+          fi
+
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "platforms=linux/amd64" >> "$GITHUB_OUTPUT"
+          else
+            requested_platforms="${{ inputs.platforms }}"
+            echo "platforms=${requested_platforms:-linux/amd64,linux/arm64}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 构建并推送容器镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/cloud-computer
+          file: docker/cloud-computer/Dockerfile
+          platforms: ${{ steps.meta.outputs.platforms }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=CodingNS4DSH Cloud Computer
+            org.opencontainers.image.description=Isolated Linux desktop, browser, terminal, and snapshot container for CodingNS4DSH
+            org.opencontainers.image.source=https://github.com/jingyi0605/Codingns4DSH
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=cloud-computer
+          cache-to: type=gha,mode=max,scope=cloud-computer

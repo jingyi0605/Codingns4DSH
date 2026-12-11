@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Files
+Comment=Browse the Cloud Computer workspace
+Exec=cloud-computer-screen-launch thunar
+Icon=org.xfce.thunar
+Terminal=false
+StartupNotify=true

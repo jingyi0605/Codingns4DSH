@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chromium
+Comment=Open the Cloud Computer browser
+Exec=cloud-computer-screen-launch chromium
+Icon=chromium
+Terminal=false
+StartupNotify=true
