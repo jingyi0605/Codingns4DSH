@@ -572,10 +572,11 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
   const activeGroup = usage.activeGroupId === undefined ? undefined : usage.groups?.find((group) => group.id === usage.activeGroupId)
   const activeGroupLabel = activeGroup === undefined ? null : formatSubscriptionGroupLabel(activeGroup, t)
   const groupTitle = activeGroupLabel === null ? undefined : remaining === null ? activeGroupLabel : `${activeGroupLabel} · ${formatPercent(remaining)}%`
-  // Claude Code 底部只保留百分比环；订阅等级和重置倒计时收进悬停提示，信息不丢。
-  const isCompactRing = adapterId === 'claude-code' && sub2api === undefined && deepseek === undefined && providerBalance === undefined
-  const compactTitle = isCompactRing ? formatWindowTriggerLabel(adapterId, usage.planType, resetLabel, t) : undefined
-  const triggerTitle = compactTitle === undefined ? groupTitle : groupTitle === undefined ? compactTitle : `${compactTitle} · ${groupTitle}`
+  // Keep the reset countdown visible in the bottom trigger and show Claude Code's subscription tier only in the hover tooltip.
+  const planTitle = adapterId === 'claude-code' && sub2api === undefined && deepseek === undefined && providerBalance === undefined && usage.planType
+    ? (formatPlanType(usage.planType) || undefined)
+    : undefined
+  const triggerTitle = planTitle === undefined ? groupTitle : groupTitle === undefined ? planTitle : `${planTitle} · ${groupTitle}`
   const newApiHeadline = isNewApiProvider && providerBalance !== undefined ? formatNewApiHeadline(providerBalance) : null
   // 官方余额读取器可能没有可直连的 Provider Logo；此时统一回退到当前
   // 适配器注册的内置图标，ZCode 等 Agent 不再显示空 src 的破图。
@@ -650,9 +651,9 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
       style: subscriptionTriggerStyle,
     },
       triggerContent,
-      !isCompactRing && createElement('span', { className: 'codingns4dsh-subscription-label', style: subscriptionLabelStyle },
+      createElement('span', { className: 'codingns4dsh-subscription-label', style: subscriptionLabelStyle },
         sub2api === undefined && deepseek === undefined && providerBalance === undefined
-          ? formatWindowTriggerLabel(adapterId, usage.planType, resetLabel, t)
+          ? (resetLabel ?? t('usage.subscriptionRemaining'))
           : sub2api !== undefined ? t('usage.todayCostShort', { amount: formatSub2ApiMoney(sub2api.today.cost, sub2api.unit) }) : deepseek !== undefined || providerBalance?.r4 !== undefined ? t('usage.accountBalance') : isNewApiProvider ? providerName : providerBalancePlan ?? t('usage.officialRemaining'),
       ),
     ),
@@ -2219,11 +2220,6 @@ function isTokenUnit(unit: string): boolean { return /^(?:TOKENS?|TOKEN_COUNT)$/
 function formatSub2ApiPercent(value: number): string { return `${Math.max(0, Math.min(100, value)).toFixed(1)}%` }
 function formatInteger(value: number): string { return new Intl.NumberFormat('zh-CN').format(Math.max(0, Math.round(value))) }
 function formatPlanType(value: string): string { return value.replace(/^individual-/u, '').replace(/(^|-)([a-z])/gu, (_match, _separator, letter: string) => ` ${letter.toUpperCase()}`).trim() }
-/** Claude Code 的各档额度差别很大，底部入口在重置倒计时前标出订阅等级。 */
-function formatWindowTriggerLabel(adapterId: string | null, planType: string | null, resetLabel: string | null, t: CodingNsTranslator): string {
-  const label = resetLabel ?? t('usage.subscriptionRemaining')
-  return adapterId !== 'claude-code' || !planType ? label : t('usage.planWithReset', { plan: formatPlanType(planType), time: label })
-}
 function formatCountdown(timestampSeconds: number | null, t: CodingNsTranslator, nowMs = Date.now()): string | null {
   if (timestampSeconds === null) return null
   const minutes = Math.max(0, Math.ceil((timestampSeconds * 1000 - nowMs) / 60_000))
