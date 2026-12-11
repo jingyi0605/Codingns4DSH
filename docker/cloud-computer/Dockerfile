@@ -4,8 +4,8 @@ FROM node:22-bookworm-slim AS node-runtime
 
 FROM node:22-bookworm-slim AS daemon-build
 WORKDIR /build/daemon
-COPY daemon/package.json ./
-RUN npm install --no-audit --no-fund
+COPY daemon/package.json daemon/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY daemon/tsconfig.json ./
 COPY daemon/src ./src
 RUN npm run build && npm prune --omit=dev
@@ -13,6 +13,13 @@ RUN npm run build && npm prune --omit=dev
 FROM debian:bookworm-slim AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG CLOUD_COMPUTER_VERSION=0.1.0
+ARG CLOUD_COMPUTER_BUILD_SHA=
+
+LABEL org.opencontainers.image.title="CodingNS4DSH Cloud Computer" \
+  org.opencontainers.image.version="${CLOUD_COMPUTER_VERSION}" \
+  org.opencontainers.image.revision="${CLOUD_COMPUTER_BUILD_SHA}" \
+  org.opencontainers.image.licenses="GPL-3.0-or-later"
 
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
   && apt-get update \
@@ -100,6 +107,8 @@ RUN mkdir -p /usr/share/cloud-computer \
 
 ENV LANG=C.UTF-8 \
   PATH=/usr/lib/cloud-computer/node/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  CLOUD_COMPUTER_VERSION=${CLOUD_COMPUTER_VERSION} \
+  CLOUD_COMPUTER_BUILD_SHA=${CLOUD_COMPUTER_BUILD_SHA} \
   CLOUD_COMPUTER_PORT=8790 \
   CLOUD_COMPUTER_STORE_ROOT=/computer-store \
   CLOUD_COMPUTER_WORKSPACE=/workspace \

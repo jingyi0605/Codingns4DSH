@@ -114,6 +114,7 @@
     "i18n:check": "node scripts/check-client-i18n.mjs",
     "i18n:report": "node scripts/check-client-i18n.mjs --warn-only",
     "version:set-plugin": "node scripts/set-plugin-version.mjs",
+    "version:set-cloud-computer": "node scripts/set-cloud-computer-version.mjs",
     "version:set-dsh": "node scripts/set-dsh-version.mjs",
     "prebuild": "pnpm run version:check",
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && pnpm run bundle:client && pnpm run bundle:h5",

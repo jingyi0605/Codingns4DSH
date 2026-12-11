@@ -4,12 +4,13 @@ import { AptTracker } from './apt-tracker.js'
 import { AuthManager } from './auth.js'
 import { BrowserController, type BrowserActionName } from './browser-controller.js'
 import {
-  CLOUD_COMPUTER_DAEMON_VERSION,
   CLOUD_COMPUTER_DEFAULT_PORT,
   CLOUD_COMPUTER_ERROR_CODES,
   CLOUD_COMPUTER_PROTOCOL_VERSION,
   DaemonHttpError,
   formatErrorResponse,
+  resolveCloudComputerBuildSha,
+  resolveCloudComputerDaemonVersion,
   type SessionLockActorType,
 } from './contracts.js'
 import {
@@ -222,9 +223,11 @@ export class CloudComputerDaemon {
 
     try {
       if (method === 'GET' && pathname === '/health/live') {
+        const buildSha = resolveCloudComputerBuildSha()
         sendJson(res, 200, {
           ok: true,
-          version: CLOUD_COMPUTER_DAEMON_VERSION,
+          version: resolveCloudComputerDaemonVersion(),
+          ...(buildSha !== null ? { buildSha } : {}),
           protocolVersion: CLOUD_COMPUTER_PROTOCOL_VERSION,
         })
         return
@@ -253,10 +256,12 @@ export class CloudComputerDaemon {
         const disk = await this.snapshotEngine.getDiskSpace()
         const activeSnapshotId = await this.snapshotEngine.getActiveSnapshotId()
         const resolution = this.sessionManager.getDefaultResolution()
+        const buildSha = resolveCloudComputerBuildSha()
         sendJson(res, 200, {
           ok: true,
           computerId: this.authManager.getComputerId(),
-          version: CLOUD_COMPUTER_DAEMON_VERSION,
+          version: resolveCloudComputerDaemonVersion(),
+          ...(buildSha !== null ? { buildSha } : {}),
           protocolVersion: CLOUD_COMPUTER_PROTOCOL_VERSION,
           activeSnapshotId,
           screenWidth: resolution.width,

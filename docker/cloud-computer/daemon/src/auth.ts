@@ -5,6 +5,8 @@ import {
   CLOUD_COMPUTER_ERROR_CODES,
   CLOUD_COMPUTER_PROTOCOL_VERSION,
   DaemonHttpError,
+  resolveCloudComputerBuildSha,
+  resolveCloudComputerDaemonVersion,
 } from './contracts.js'
 
 export interface StoredTokenEntry {
@@ -35,6 +37,8 @@ export interface PairResult {
   readonly ok: true
   readonly token: string
   readonly computerId: string
+  readonly daemonVersion: string
+  readonly buildSha?: string
   readonly protocolVersion: number
   readonly capabilities: readonly string[]
 }
@@ -227,10 +231,13 @@ export class AuthManager {
     }
     await atomicWriteJson(this.authFilePath, this.data, 0o600)
 
+    const buildSha = resolveCloudComputerBuildSha()
     return {
       ok: true,
       token,
       computerId: this.data.computerId,
+      daemonVersion: resolveCloudComputerDaemonVersion(),
+      ...(buildSha !== null ? { buildSha } : {}),
       protocolVersion: CLOUD_COMPUTER_PROTOCOL_VERSION,
       capabilities: DAEMON_CAPABILITIES,
     }

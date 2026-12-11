@@ -1,5 +1,17 @@
 export const CLOUD_COMPUTER_PROTOCOL_VERSION = 1 as const
 export const CLOUD_COMPUTER_DAEMON_VERSION = '0.1.0' as const
+
+/** Resolve runtime container/daemon version injected at image build time, falling back to the compiled constant. */
+export function resolveCloudComputerDaemonVersion(): string {
+  const envVersion = process.env.CLOUD_COMPUTER_VERSION?.trim()
+  return envVersion || CLOUD_COMPUTER_DAEMON_VERSION
+}
+
+/** Resolve optional Git commit SHA injected at image build time. */
+export function resolveCloudComputerBuildSha(): string | null {
+  const envSha = process.env.CLOUD_COMPUTER_BUILD_SHA?.trim()
+  return envSha || null
+}
 export const CLOUD_COMPUTER_DEFAULT_PORT = 8790 as const
 export const CLOUD_COMPUTER_DEFAULT_SCREEN_WIDTH = 1280 as const
 export const CLOUD_COMPUTER_DEFAULT_SCREEN_HEIGHT = 800 as const

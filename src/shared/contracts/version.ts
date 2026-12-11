@@ -36,6 +36,9 @@ export function isLegacyDshVersion(version: string): boolean {
 /** Codingns4DSH 插件自身的 npm 版本。 */
 export const CODINGNS_VERSION = '0.2.3-beta.10' as const
 
+/** Independent Cloud Computer container/daemon semantic version. */
+export const CLOUD_COMPUTER_VERSION = '0.1.0' as const
+
 interface ParsedVersion {
   readonly major: number
   readonly minor: number
@@ -62,10 +65,22 @@ export function isDshVersionAtLeast(version: string, minimum: string): boolean {
 
 /** 按语义版本比较大小；预发布标识参与排序，构建元数据不影响优先级，非法版本不放行。 */
 export function isVersionAtLeast(version: string, minimum: string): boolean {
-  const actual = parseVersion(version)
-  const required = parseVersion(minimum)
-  if (!actual || !required) return false
-  return compareVersions(actual, required) >= 0
+  const cmp = compareSemverVersions(version, minimum)
+  return cmp !== undefined && cmp >= 0
+}
+
+/** Compare two semantic versions; returns undefined if either string is not valid SemVer. */
+export function compareSemverVersions(left: string, right: string): number | undefined {
+  const parsedLeft = parseVersion(left)
+  const parsedRight = parseVersion(right)
+  if (!parsedLeft || !parsedRight) return undefined
+  return compareVersions(parsedLeft, parsedRight)
+}
+
+/** Return true if candidate is strictly newer than current according to SemVer ordering. */
+export function isVersionNewer(candidate: string, current: string): boolean {
+  const cmp = compareSemverVersions(candidate, current)
+  return cmp !== undefined && cmp > 0
 }
 
 function parseVersion(value: string): ParsedVersion | undefined {

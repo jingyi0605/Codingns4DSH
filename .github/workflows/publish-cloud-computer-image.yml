@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: '可选自定义镜像标签（留空则按 package.json 版本自动生成）'
+        description: '可选自定义镜像标签（留空则按 version.json.cloudComputerVersion 自动生成）'
         required: false
         default: ''
       push_latest:
@@ -52,6 +52,9 @@ jobs:
           cache: npm
           cache-dependency-path: docker/cloud-computer/daemon/package-lock.json
 
+      - name: 校验版本同步
+        run: node scripts/check-version-sync.mjs
+
       - name: 安装依赖并运行守护进程测试
         working-directory: docker/cloud-computer/daemon
         run: |
@@ -88,32 +91,52 @@ jobs:
           set -euo pipefail
           image="${REGISTRY}/${IMAGE_NAME}"
           short_sha="$(git rev-parse --short=8 HEAD)"
-          pkg_version="$(node -p "require('./package.json').version")"
+          cc_version="$(node -p "require('./version.json').cloudComputerVersion")"
+          if [[ -z "$cc_version" || "$cc_version" == "undefined" ]]; then
+            echo "version.json.cloudComputerVersion is missing" >&2
+            exit 1
+          fi
           tags=()
+          resolved_version="$cc_version"
 
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             custom_tag="${{ inputs.image_tag }}"
-            version_tag="${custom_tag:-$pkg_version}"
-            tags+=("${image}:${version_tag}")
+            resolved_version="${custom_tag:-$cc_version}"
+            tags+=("${image}:${resolved_version}")
             tags+=("${image}:sha-${short_sha}")
             if [[ "${{ inputs.push_latest }}" == "true" ]]; then
               tags+=("${image}:latest")
             fi
           elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
             raw_tag="${{ github.ref_name }}"
-            clean_tag="${raw_tag#cloud-computer-}"
-            clean_tag="${clean_tag#v}"
-            tags+=("${image}:${clean_tag}")
-            tags+=("${image}:sha-${short_sha}")
-            if [[ "$clean_tag" == *-* ]]; then
-              tags+=("${image}:next")
+            if [[ "$raw_tag" == cloud-computer-v* ]]; then
+              tag_version="${raw_tag#cloud-computer-v}"
+              if [[ "$tag_version" != "$cc_version" ]]; then
+                echo "Tag ${raw_tag} does not match version.json.cloudComputerVersion (${cc_version})" >&2
+                exit 1
+              fi
+              resolved_version="$tag_version"
+              tags+=("${image}:${tag_version}")
+              tags+=("${image}:sha-${short_sha}")
+              if [[ "$tag_version" == *-* ]]; then
+                tags+=("${image}:next")
+              fi
+              tags+=("${image}:latest")
             else
+              plugin_tag="${raw_tag#v}"
+              tags+=("${image}:${cc_version}")
+              tags+=("${image}:sha-${short_sha}")
+              if [[ "$cc_version" == *-* || "$plugin_tag" == *-* ]]; then
+                tags+=("${image}:next")
+              fi
               tags+=("${image}:latest")
             fi
           else
             tags+=("${image}:pr-${short_sha}")
           fi
 
+          echo "cc_version=${resolved_version}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
           {
             echo "tags<<EOF"
             printf '%s\n' "${tags[@]}"
@@ -135,10 +158,15 @@ jobs:
           platforms: ${{ steps.meta.outputs.platforms }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            CLOUD_COMPUTER_VERSION=${{ steps.meta.outputs.cc_version }}
+            CLOUD_COMPUTER_BUILD_SHA=${{ steps.meta.outputs.short_sha }}
           labels: |
             org.opencontainers.image.title=CodingNS4DSH Cloud Computer
             org.opencontainers.image.description=Isolated Linux desktop, browser, terminal, and snapshot container for CodingNS4DSH
+            org.opencontainers.image.version=${{ steps.meta.outputs.cc_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/jingyi0605/Codingns4DSH
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
           cache-from: type=gha,scope=cloud-computer
           cache-to: type=gha,mode=max,scope=cloud-computer
