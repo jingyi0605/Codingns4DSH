@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -345,6 +345,72 @@ test('HTTP server: /health/live, /v1/pair, /v1/sessions, and lock endpoints end-
       await rebooted.stop()
     }
   } finally {
+    await daemon.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('CloudComputerDaemon reports runtime CLOUD_COMPUTER_VERSION and CLOUD_COMPUTER_BUILD_SHA', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cc-daemon-ver-'))
+  const storeDir = join(dir, 'store')
+  const wsDir = join(dir, 'workspace')
+  const homeDir = join(dir, 'home')
+  await mkdir(storeDir, { recursive: true })
+  await mkdir(wsDir, { recursive: true })
+  await mkdir(homeDir, { recursive: true })
+
+  const prevVersion = process.env.CLOUD_COMPUTER_VERSION
+  const prevSha = process.env.CLOUD_COMPUTER_BUILD_SHA
+  process.env.CLOUD_COMPUTER_VERSION = '0.2.5'
+  process.env.CLOUD_COMPUTER_BUILD_SHA = 'deadbeef'
+
+  const daemon = new CloudComputerDaemon({
+    host: '127.0.0.1',
+    port: 0,
+    storeRoot: storeDir,
+    workspaceRoot: wsDir,
+    boxHome: homeDir,
+    initialPairingCode: 'VER-PAIR-CODE',
+    dryRunSessions: true,
+  })
+
+  try {
+    const { port } = await daemon.start()
+    const base = `http://127.0.0.1:${port}`
+
+    const health = await fetch(`${base}/health/live`)
+    assert.equal(health.status, 200)
+    const healthJson = (await health.json()) as { ok: boolean; version: string; buildSha?: string }
+    assert.equal(healthJson.version, '0.2.5')
+    assert.equal(healthJson.buildSha, 'deadbeef')
+
+    const pairRes = await fetch(`${base}/v1/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: 'VER-PAIR-CODE',
+        hostId: 'host-ver',
+        clientName: 'Version Test',
+        minProtocolVersion: 1,
+      }),
+    })
+    assert.equal(pairRes.status, 200)
+    const pairJson = (await pairRes.json()) as { token: string; daemonVersion?: string; buildSha?: string }
+    assert.equal(pairJson.daemonVersion, '0.2.5')
+    assert.equal(pairJson.buildSha, 'deadbeef')
+
+    const statusRes = await fetch(`${base}/v1/status`, {
+      headers: { authorization: `Bearer ${pairJson.token}` },
+    })
+    assert.equal(statusRes.status, 200)
+    const statusJson = (await statusRes.json()) as { version: string; buildSha?: string }
+    assert.equal(statusJson.version, '0.2.5')
+    assert.equal(statusJson.buildSha, 'deadbeef')
+  } finally {
+    if (prevVersion === undefined) delete process.env.CLOUD_COMPUTER_VERSION
+    else process.env.CLOUD_COMPUTER_VERSION = prevVersion
+    if (prevSha === undefined) delete process.env.CLOUD_COMPUTER_BUILD_SHA
+    else process.env.CLOUD_COMPUTER_BUILD_SHA = prevSha
     await daemon.stop()
     await rm(dir, { recursive: true, force: true })
   }

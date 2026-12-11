@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   CLOUD_COMPUTER_DEFAULT_IMAGE,
+  CLOUD_COMPUTER_IMAGE_REPOSITORY,
   buildCloudComputerDockerRunCommand,
+  buildCloudComputerDockerUpgradeCommand,
+  buildCloudComputerVersionedImage,
 } from '../data/build/dist/shared/contracts/cloud-computer.js'
 import { CloudComputerLocalDockerManager } from '../data/build/dist/host/modules/cloud-computer/local-docker.js'
 
@@ -116,4 +119,138 @@ test('CloudComputerLocalDockerManager pulls missing image, starts container, con
         c.includes(`${installed.metadata.volumePrefix}_store`),
     ),
   )
+})
+
+test('buildCloudComputerVersionedImage and buildCloudComputerDockerUpgradeCommand preserve volumes without resetting pairing code', () => {
+  assert.equal(
+    buildCloudComputerVersionedImage('0.2.0'),
+    `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`,
+  )
+  assert.equal(
+    buildCloudComputerVersionedImage('0.2.0', 'localhost:5000/team/cc:0.1.0'),
+    'localhost:5000/team/cc:0.2.0',
+  )
+  assert.equal(
+    buildCloudComputerVersionedImage('0.2.0', `${CLOUD_COMPUTER_IMAGE_REPOSITORY}@sha256:abcdef`),
+    `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`,
+  )
+
+  const upgradeCmd = buildCloudComputerDockerUpgradeCommand({
+    image: `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`,
+    containerName: 'cc-prod',
+    port: 8792,
+    memoryLimit: '4g',
+    cpus: '4',
+    screenWidth: 1920,
+    screenHeight: 1080,
+  })
+  assert.match(upgradeCmd, /^docker pull ghcr\.io\/jingyi0605\/codingns4dsh-cloud-computer:0\.2\.0 && docker rm -f cc-prod && docker run -d /)
+  assert.match(upgradeCmd, /-p 8792:8790/)
+  assert.match(upgradeCmd, /-v cc_prod_workspace:\/workspace/)
+  assert.match(upgradeCmd, /-v cc_prod_store:\/computer-store/)
+  assert.doesNotMatch(upgradeCmd, /CLOUD_COMPUTER_PAIRING_CODE/)
+})
+
+test('CloudComputerLocalDockerManager.upgradeContainer pulls target image and recreates container preserving volumes', async () => {
+  const calls: Array<readonly string[]> = []
+  const stages: string[] = []
+  const manager = new CloudComputerLocalDockerManager({
+    runDocker: async (args: readonly string[]) => {
+      calls.push(args)
+      if (args[0] === 'version') return { code: 0, stdout: '27.4.1\n', stderr: '' }
+      if (args[0] === 'inspect' && args[1] === '-f' && args[2] === '{{.Image}}') {
+        return { code: 0, stdout: 'sha256:old-image-id\n', stderr: '' }
+      }
+      return { code: 0, stdout: 'ok\n', stderr: '' }
+    },
+    probePort: async () => true,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ ok: true, version: '0.2.0', protocolVersion: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+    waitReadyTimeoutMs: 2_000,
+    waitPollIntervalMs: 10,
+  })
+
+  const result = await manager.upgradeContainer({
+    metadata: {
+      containerName: 'dsh-cc-123456',
+      image: `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.1.0`,
+      volumePrefix: 'dsh_cc_123456',
+      memoryLimit: '3g',
+      cpus: '2',
+      port: 8790,
+    },
+    targetImage: `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`,
+    screenWidth: 1600,
+    screenHeight: 900,
+    onProgress: (stage: string) => stages.push(stage),
+  })
+
+  assert.deepEqual(stages, ['pulling', 'stopping', 'recreating', 'waiting'])
+  assert.equal(result.metadata.image, `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`)
+  assert.equal(result.previousImage, `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.1.0`)
+  assert.ok(calls.some((c) => c[0] === 'pull' && c[1] === `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`))
+  assert.ok(calls.some((c) => c[0] === 'rm' && c[1] === '-f' && c[2] === 'dsh-cc-123456'))
+  assert.ok(!calls.some((c) => c[0] === 'volume' && c[1] === 'rm'), 'Upgrade must never delete persistent volumes')
+  const runCall = calls.find((c) => c[0] === 'run')!
+  assert.ok(runCall)
+  assert.ok(runCall.includes('dsh_cc_123456_store:/computer-store'))
+  assert.ok(runCall.includes('CLOUD_COMPUTER_SCREEN_WIDTH=1600'))
+  assert.ok(!runCall.some((arg) => arg.startsWith('CLOUD_COMPUTER_PAIRING_CODE=')))
+})
+
+test('CloudComputerLocalDockerManager.upgradeContainer rolls back to previous image if upgraded container fails to start', async () => {
+  const calls: Array<readonly string[]> = []
+  const stages: string[] = []
+  let runCount = 0
+  const manager = new CloudComputerLocalDockerManager({
+    runDocker: async (args: readonly string[]) => {
+      calls.push(args)
+      if (args[0] === 'version') return { code: 0, stdout: '27.4.1\n', stderr: '' }
+      if (args[0] === 'inspect' && args[1] === '-f' && args[2] === '{{.Image}}') {
+        return { code: 0, stdout: 'sha256:old-good-image\n', stderr: '' }
+      }
+      if (args[0] === 'run') {
+        runCount += 1
+        if (runCount === 1) {
+          return { code: 1, stdout: '', stderr: 'broken entrypoint in new image' }
+        }
+        return { code: 0, stdout: 'container-id\n', stderr: '' }
+      }
+      return { code: 0, stdout: 'ok\n', stderr: '' }
+    },
+    probePort: async () => true,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ ok: true, version: '0.1.0', protocolVersion: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+    waitReadyTimeoutMs: 2_000,
+    waitPollIntervalMs: 10,
+  })
+
+  await assert.rejects(
+    () =>
+      manager.upgradeContainer({
+        metadata: {
+          containerName: 'dsh-cc-abcdef',
+          image: `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.1.0`,
+          volumePrefix: 'dsh_cc_abcdef',
+          memoryLimit: '3g',
+          cpus: '2',
+          port: 8790,
+        },
+        targetImage: `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`,
+        onProgress: (stage: string) => stages.push(stage),
+      }),
+    /broken entrypoint in new image/,
+  )
+
+  assert.ok(stages.includes('rolling_back'))
+  const runCalls = calls.filter((c) => c[0] === 'run')
+  assert.equal(runCalls.length, 2)
+  assert.equal(runCalls[0]![runCalls[0]!.length - 1], `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:0.2.0`)
+  assert.equal(runCalls[1]![runCalls[1]!.length - 1], 'sha256:old-good-image')
 })

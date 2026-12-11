@@ -20,6 +20,8 @@ interface MockDaemonState {
   pairingCode: string
   issuedToken: string
   protocolVersion: number
+  daemonVersion: string
+  buildSha: string | null
   lock: {
     mode: 'idle' | 'agent' | 'user'
     holderId: string | null
@@ -37,6 +39,8 @@ async function startMockDaemon(initial: Partial<MockDaemonState> = {}) {
     pairingCode: initial.pairingCode ?? 'pair-1234',
     issuedToken: initial.issuedToken ?? 'cc_tok_test_token',
     protocolVersion: initial.protocolVersion ?? CLOUD_COMPUTER_PROTOCOL_VERSION,
+    daemonVersion: initial.daemonVersion ?? '0.1.0',
+    buildSha: initial.buildSha ?? null,
     lock: initial.lock ?? {
       mode: 'idle',
       holderId: null,
@@ -68,7 +72,12 @@ async function startMockDaemon(initial: Partial<MockDaemonState> = {}) {
     const method = (req.method ?? 'GET').toUpperCase()
 
     if (method === 'GET' && url.pathname === '/health/live') {
-      sendJson(res, 200, { ok: true, version: '0.1.0', protocolVersion: state.protocolVersion })
+      sendJson(res, 200, {
+        ok: true,
+        version: state.daemonVersion,
+        ...(state.buildSha !== null ? { buildSha: state.buildSha } : {}),
+        protocolVersion: state.protocolVersion,
+      })
       return
     }
     if (method === 'POST' && url.pathname === '/v1/pair') {
@@ -106,7 +115,8 @@ async function startMockDaemon(initial: Partial<MockDaemonState> = {}) {
       sendJson(res, 200, {
         ok: true,
         computerId: 'daemon-cc-1',
-        version: '0.1.0',
+        version: state.daemonVersion,
+        ...(state.buildSha !== null ? { buildSha: state.buildSha } : {}),
         protocolVersion: state.protocolVersion,
         activeSnapshotId: 'snap_1',
         screenWidth: 1280,
@@ -593,6 +603,156 @@ test('createCloudComputerFeature supports local Docker install, start/stop, and 
     assert.equal(removeRes.ok, true)
     assert.ok(dockerCalls.some((c) => c[0] === 'rm' && c[1] === '-f' && c[2] === created.localDocker.containerName))
     assert.ok(dockerCalls.some((c) => c[0] === 'volume' && c[1] === 'rm' && c.includes(`${created.localDocker.volumePrefix}_store`)))
+
+    await registry.reconcile([])
+  } finally {
+    await daemon.close()
+  }
+})
+
+test('cloudComputer Host feature checks remote/bundled versions and executes local container upgrade preserving volumes', async () => {
+  const daemon = await startMockDaemon({ daemonVersion: '0.1.0', buildSha: 'abc12345' })
+  const stateDir = await mkdtemp(join(tmpdir(), 'cc-host-upgrade-'))
+  const connection = { browserPeer: { principal: { kind: 'owner' } } }
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const rpcTable = new CodingNsRpcTable()
+  const dockerCalls: Array<readonly string[]> = []
+
+  const localDocker = new CloudComputerLocalDockerManager({
+    runDocker: async (args) => {
+      dockerCalls.push(args)
+      if (args[0] === 'version') return { code: 0, stdout: '27.4.1\n', stderr: '' }
+      if (args[0] === 'image' && args[1] === 'inspect') return { code: 0, stdout: '[]', stderr: '' }
+      if (args[0] === 'inspect' && args[1] === '-f' && args[2] === '{{.Image}}') {
+        return { code: 0, stdout: 'sha256:old-img-010\n', stderr: '' }
+      }
+      if (args[0] === 'run') {
+        const pairArg = args.find((a) => a.startsWith('CLOUD_COMPUTER_PAIRING_CODE='))
+        if (pairArg) {
+          daemon.state.pairingCode = pairArg.slice('CLOUD_COMPUTER_PAIRING_CODE='.length)
+        } else {
+          // Simulating upgraded container booting with the new version.
+          daemon.state.daemonVersion = '0.2.0'
+          daemon.state.buildSha = 'def67890'
+        }
+      }
+      return { code: 0, stdout: 'ok\n', stderr: '' }
+    },
+    probePort: async () => true,
+    waitReadyTimeoutMs: 5_000,
+    waitPollIntervalMs: 10,
+  })
+
+  const customFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.startsWith('https://api.github.com/')) {
+      return new Response(
+        JSON.stringify([
+          { tag_name: 'v0.2.3-beta.10', draft: false, html_url: 'https://github.com/jingyi0605/Codingns4DSH/releases/tag/v0.2.3-beta.10' },
+          { tag_name: 'cloud-computer-v0.2.0', draft: false, html_url: 'https://github.com/jingyi0605/Codingns4DSH/releases/tag/cloud-computer-v0.2.0' },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return globalThis.fetch(input, init)
+  }
+
+  try {
+    const registry = new FeatureRegistry({
+      rpc: rpcTable,
+      dshContext: { connection },
+    } as never)
+    registry.register(
+      createCloudComputerFeature({
+        stateDirectory: stateDir,
+        localDocker,
+        fetchImpl: customFetch,
+      }),
+    )
+    await registry.reconcile(['cloudComputer'])
+
+    const rpcHandler = createCodingNsRpcHandler(rpcTable, { connection })
+    const sig = new AbortController().signal
+
+    const installRes = await rpcHandler(
+      'cloudComputer/local/install',
+      { displayName: 'Upgrade Box', port: daemon.port },
+      sig,
+      ownerPeer,
+    )
+    assert.equal(installRes.ok, true)
+    const installed = (installRes as { ok: true; value: { id: string; daemonVersion?: string; buildSha?: string } }).value
+    assert.equal(installed.daemonVersion, '0.1.0')
+    assert.equal(installed.buildSha, 'abc12345')
+
+    // Version check detects newer remote cloud-computer-v0.2.0 release
+    const verRes = await rpcHandler(
+      'cloudComputer/version/check',
+      { computerId: installed.id, refreshRemote: true },
+      sig,
+      ownerPeer,
+    )
+    assert.equal(verRes.ok, true)
+    if (verRes.ok) {
+      const info = verRes.value as {
+        currentVersion: string
+        latestVersion: string
+        latestSource: string
+        status: string
+        updateAvailable: boolean
+        targetImage: string
+        upgradeCommand: string
+        composeUpgradeCommand: string
+        releaseUrl: string
+      }
+      assert.equal(info.currentVersion, '0.1.0')
+      assert.equal(info.latestVersion, '0.2.0')
+      assert.equal(info.latestSource, 'remote')
+      assert.equal(info.status, 'update-available')
+      assert.equal(info.updateAvailable, true)
+      assert.equal(info.targetImage, 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0')
+      assert.match(info.upgradeCommand, /^docker pull ghcr\.io\/jingyi0605\/codingns4dsh-cloud-computer:0\.2\.0 && docker rm -f /)
+      assert.equal(info.composeUpgradeCommand, 'docker compose pull && docker compose up -d')
+      assert.match(info.releaseUrl, /cloud-computer-v0\.2\.0/)
+    }
+
+    // One-click local upgrade pulls 0.2.0 image, preserves volumes, and verifies upgraded daemonVersion
+    const upgradeRes = await rpcHandler(
+      'cloudComputer/local/upgrade',
+      { computerId: installed.id },
+      sig,
+      ownerPeer,
+    )
+    assert.equal(upgradeRes.ok, true)
+    if (upgradeRes.ok) {
+      const upgraded = upgradeRes.value as { daemonVersion?: string; buildSha?: string; localDocker?: { image: string } }
+      assert.equal(upgraded.daemonVersion, '0.2.0')
+      assert.equal(upgraded.buildSha, 'def67890')
+      assert.equal(upgraded.localDocker?.image, 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0')
+    }
+    assert.ok(dockerCalls.some((c) => c[0] === 'pull' && c[1] === 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0'))
+    assert.ok(!dockerCalls.some((c) => c[0] === 'volume' && c[1] === 'rm'))
+
+    const statusAfterUpgrade = await rpcHandler('cloudComputer/local/upgradeStatus', {}, sig, ownerPeer)
+    assert.equal(statusAfterUpgrade.ok, true)
+    if (statusAfterUpgrade.ok) {
+      assert.equal((statusAfterUpgrade.value as { stage: string }).stage, 'ready')
+    }
+
+    // Re-checking version now reports up-to-date
+    const verAfterRes = await rpcHandler(
+      'cloudComputer/version/check',
+      { computerId: installed.id },
+      sig,
+      ownerPeer,
+    )
+    assert.equal(verAfterRes.ok, true)
+    if (verAfterRes.ok) {
+      const info = verAfterRes.value as { status: string; updateAvailable: boolean; currentVersion: string }
+      assert.equal(info.currentVersion, '0.2.0')
+      assert.equal(info.status, 'up-to-date')
+      assert.equal(info.updateAvailable, false)
+    }
 
     await registry.reconcile([])
   } finally {

@@ -1647,3 +1647,179 @@ test('mobile viewport hides add/pair controls, uses full-bleed drawer layout, su
     panel.dispose()
   }
 })
+
+test('cloud-computer panel displays update badge, upgrades local containers in-place, and renders customizable remote upgrade commands', async () => {
+  const dom = new FakeDocument()
+  const upgradeCalls: Array<Record<string, unknown>> = []
+
+  const computers = [
+    {
+      id: 'cc-local',
+      displayName: 'Local Box',
+      host: '127.0.0.1',
+      port: 8790,
+      scheme: 'http',
+      protocolVersion: 1,
+      daemonVersion: '0.1.0',
+      isDefault: true,
+      status: 'ready',
+      localDocker: {
+        containerName: 'dsh-cc-112233',
+        image: 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.1.0',
+        volumePrefix: 'dsh_cc_112233',
+        memoryLimit: '3g',
+        cpus: '2',
+        port: 8790,
+      },
+      createdAt: '2026-12-11T00:00:00Z',
+    },
+    {
+      id: 'cc-remote',
+      displayName: 'Remote NAS',
+      host: '192.168.1.50',
+      port: 8791,
+      scheme: 'http',
+      protocolVersion: 1,
+      daemonVersion: '0.1.0',
+      isDefault: false,
+      status: 'ready',
+      createdAt: '2026-12-11T00:00:00Z',
+    },
+  ]
+
+  const rpc = {
+    call: async (_channel: string, endpoint: string, payload: Record<string, unknown>) => {
+      switch (endpoint) {
+        case 'cloudComputer/list':
+          return { ok: true, value: computers }
+        case 'cloudComputer/sessions/list':
+          return {
+            ok: true,
+            value: [
+              {
+                id: 'default',
+                name: 'default',
+                slot: 0,
+                state: 'ready',
+                width: 1280,
+                height: 800,
+                browserRunning: false,
+                viewerCount: 1,
+                lock: { mode: 'idle', holderId: null, holderLabel: null, revision: 1, acquiredAt: null, lastActivityAt: null, expiresAt: null },
+              },
+            ],
+          }
+        case 'cloudComputer/snapshots/list':
+          return { ok: true, value: [] }
+        case 'cloudComputer/version/check': {
+          const target = computers.find((c) => c.id === payload.computerId)!
+          const current = target.daemonVersion ?? '0.1.0'
+          const updateAvailable = current !== '0.2.0'
+          return {
+            ok: true,
+            value: {
+              computerId: target.id,
+              currentVersion: current,
+              currentBuildSha: null,
+              recommendedVersion: '0.2.0',
+              latestVersion: '0.2.0',
+              latestSource: 'bundled',
+              status: updateAvailable ? 'update-available' : 'up-to-date',
+              updateAvailable,
+              isLocalManaged: Boolean(target.localDocker),
+              targetImage: 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0',
+              upgradeCommand:
+                'docker pull ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0 && docker rm -f dsh-cloud-computer && docker run -d --name dsh-cloud-computer ghcr.io/jingyi0605/codingns4dsh-cloud-computer:0.2.0',
+              composeUpgradeCommand: 'docker compose pull && docker compose up -d',
+              releaseUrl: null,
+              checkedAt: '2026-12-11T12:00:00Z',
+            },
+          }
+        }
+        case 'cloudComputer/local/upgradeStatus':
+          return { ok: true, value: { stage: 'pulling', message: 'Pulling...' } }
+        case 'cloudComputer/local/upgrade': {
+          upgradeCalls.push(payload)
+          computers[0]!.daemonVersion = '0.2.0'
+          return { ok: true, value: computers[0] }
+        }
+        default:
+          return { ok: true, value: {} }
+      }
+    },
+  }
+
+  const panel = startCloudComputerManagementPanel({
+    document: dom as unknown as Document,
+    rpc: rpc as never,
+    pollIntervalMs: 0,
+    pngPollIntervalMs: 0,
+    heartbeatIntervalMs: 0,
+  })
+
+  try {
+    dom.defaultView.dispatchEvent(new CustomEvent(CLOUD_COMPUTER_OPEN_EVENT))
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    const modal = dom.querySelector('[data-codingns-cc-modal]')!
+    assert.ok(modal)
+
+    // Ready computer card shows only IP:port and version (no Ready / 在线就绪 status text)
+    const localMeta = modal.querySelector('[data-codingns-cc-card-meta="cc-local"]')!
+    assert.equal(localMeta.textContent, '127.0.0.1:8790 · v0.1.0')
+    assert.doesNotMatch(localMeta.textContent, /Ready|在线就绪/)
+
+    // Update badge and upgrade button render only when a newer version is available
+    const localUpdateBadge = modal.querySelector('[data-codingns-cc-update-badge="cc-local"]')!
+    assert.ok(localUpdateBadge, 'Expected update badge on outdated local computer card')
+    assert.match(localUpdateBadge.textContent, /0\.2\.0/)
+    assert.ok(modal.querySelector('[data-codingns-cc-upgrade="cc-local"]'), 'Expected upgrade button when update is available')
+
+    // Clicking update badge opens local upgrade dialog with one-click upgrade button
+    localUpdateBadge.click()
+    await flushMicrotasks()
+    const localDialog = modal.querySelector('[data-codingns-cc-upgrade-dialog="cc-local"]')!
+    assert.ok(localDialog)
+    const upgradeSubmitBtn = localDialog.querySelector('[data-codingns-cc-upgrade-local-submit]')!
+    assert.ok(upgradeSubmitBtn)
+    upgradeSubmitBtn.click()
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    assert.equal(upgradeCalls.length, 1)
+    assert.equal(upgradeCalls[0]!.computerId, 'cc-local')
+    assert.equal(upgradeCalls[0]!.targetVersion, '0.2.0')
+    assert.equal(modal.querySelector('[data-codingns-cc-upgrade-dialog="cc-local"]'), null)
+    assert.equal(modal.querySelector('[data-codingns-cc-update-badge="cc-local"]'), null)
+    assert.equal(
+      modal.querySelector('[data-codingns-cc-upgrade="cc-local"]'),
+      null,
+      'Upgrade button must be hidden once computer is up-to-date',
+    )
+    assert.equal(modal.querySelector('[data-codingns-cc-card-meta="cc-local"]')!.textContent, '127.0.0.1:8790 · v0.2.0')
+
+    // Opening upgrade dialog on remote computer shows editable container name & copyable Docker/Compose commands
+    const remoteUpgradeBtn = modal.querySelector('[data-codingns-cc-upgrade="cc-remote"]')!
+    assert.ok(remoteUpgradeBtn)
+    remoteUpgradeBtn.click()
+    await flushMicrotasks()
+
+    const remoteDialog = modal.querySelector('[data-codingns-cc-upgrade-dialog="cc-remote"]')!
+    assert.ok(remoteDialog)
+    assert.equal(remoteDialog.querySelector('[data-codingns-cc-upgrade-local-submit]'), null)
+    const cmdPre = remoteDialog.querySelector('[data-codingns-cc-upgrade-command]')!
+    const composePre = remoteDialog.querySelector('[data-codingns-cc-upgrade-compose-command]')!
+    assert.match(cmdPre.textContent, /^docker pull ghcr\.io\/jingyi0605\/codingns4dsh-cloud-computer:0\.2\.0 && docker rm -f dsh-cloud-computer-8791/)
+    assert.equal(composePre.textContent, 'docker compose pull && docker compose up -d')
+
+    // Changing container name dynamically updates volume prefix and command
+    const containerInput = remoteDialog.querySelector('[data-codingns-cc-upgrade-container-name]')!
+    containerInput.value = 'my-nas-box'
+    containerInput.dispatchEvent(new Event('input'))
+    assert.match(cmdPre.textContent, /docker rm -f my-nas-box/)
+    assert.match(cmdPre.textContent, /-v my_nas_box_store:\/computer-store/)
+  } finally {
+    panel.dispose()
+  }
+})

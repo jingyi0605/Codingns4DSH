@@ -52,3 +52,60 @@ test('release sync repairs stale marketplace metadata and can run again without 
   assert.equal(invalid.status, 1)
   assert.deepEqual(snapshot(), beforeInvalidSync)
 })
+
+test('independent Cloud Computer version sync updates daemon and contracts without changing pluginVersion', () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), 'codingns-cc-version-sync-'))
+  const files = [
+    'version.json', 'package.json', 'profile/package.json', 'profile/version.json',
+    'src/shared/contracts/version.ts', 'src/dsh-capabilities/matrix.ts',
+    'docker/cloud-computer/daemon/package.json',
+    'docker/cloud-computer/daemon/package-lock.json',
+    'docker/cloud-computer/daemon/src/contracts.ts',
+    'scripts/set-cloud-computer-version.mjs',
+    'scripts/check-version-sync.mjs',
+  ]
+  for (const file of files) {
+    const destination = join(fixture.path, file)
+    mkdirSync(dirname(destination), { recursive: true })
+    copyFileSync(join(root, file), destination)
+  }
+
+  const run = (script: string, ...args: string[]) =>
+    spawnSync(process.execPath, [join(fixture.path, 'scripts', script), ...args], { encoding: 'utf8' })
+
+  const beforePluginVersion = JSON.parse(readFileSync(join(fixture.path, 'version.json'), 'utf8')).pluginVersion
+  const sync = run('set-cloud-computer-version.mjs', '0.2.0')
+  assert.equal(sync.status, 0, sync.stderr)
+
+  const afterVersionJson = JSON.parse(readFileSync(join(fixture.path, 'version.json'), 'utf8'))
+  assert.equal(afterVersionJson.pluginVersion, beforePluginVersion)
+  assert.equal(afterVersionJson.cloudComputerVersion, '0.2.0')
+  assert.equal(
+    JSON.parse(readFileSync(join(fixture.path, 'docker/cloud-computer/daemon/package.json'), 'utf8')).version,
+    '0.2.0',
+  )
+  assert.equal(
+    JSON.parse(readFileSync(join(fixture.path, 'docker/cloud-computer/daemon/package-lock.json'), 'utf8')).version,
+    '0.2.0',
+  )
+  assert.match(
+    readFileSync(join(fixture.path, 'src/shared/contracts/version.ts'), 'utf8'),
+    /CLOUD_COMPUTER_VERSION = '0\.2\.0'/u,
+  )
+  assert.match(
+    readFileSync(join(fixture.path, 'docker/cloud-computer/daemon/src/contracts.ts'), 'utf8'),
+    /CLOUD_COMPUTER_DAEMON_VERSION = '0\.2\.0'/u,
+  )
+
+  const checkOk = run('check-version-sync.mjs')
+  assert.equal(checkOk.status, 0, checkOk.stderr)
+
+  // Drift in daemon package.json must be caught by check-version-sync.mjs.
+  const daemonPkgPath = join(fixture.path, 'docker/cloud-computer/daemon/package.json')
+  const drifted = JSON.parse(readFileSync(daemonPkgPath, 'utf8'))
+  drifted.version = '0.1.0'
+  writeFileSync(daemonPkgPath, `${JSON.stringify(drifted, null, 2)}\n`)
+  const checkDrift = run('check-version-sync.mjs')
+  assert.equal(checkDrift.status, 1)
+  assert.match(checkDrift.stderr, /daemon\/package\.json\.version/u)
+})
