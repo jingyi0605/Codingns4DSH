@@ -25,6 +25,7 @@ import {
   type CloudComputerManagementApi,
 } from './cloud-computer-api.js'
 import {
+  CLOUD_COMPUTER_CLOSE_EVENT,
   CLOUD_COMPUTER_FLOAT_EVENT,
   CLOUD_COMPUTER_OPEN_EVENT,
   createCloudComputerMonitorSvg,
@@ -66,6 +67,7 @@ interface CloudComputerUiState {
   streamSequence: number
   streamSuspended: boolean
   pngSequence: number
+  zoom: number
   controlling: boolean
   controlBusy: boolean
   expectedRevision: number | undefined
@@ -81,6 +83,7 @@ const DEFAULT_PNG_POLL_INTERVAL_MS = 1_000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 const FEEDBACK_AUTO_CLEAR_MS = 2_600
 const ERROR_TOAST_AUTO_CLEAR_MS = 5_000
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
 const CLOUD_COMPUTER_INTERACTION_CSS = `
@@ -149,6 +152,36 @@ const CLOUD_COMPUTER_INTERACTION_CSS = `
 }
 [data-codingns-cc-modal] button[data-codingns-cc-tree-toggle]:active {
   transform: scale(0.88);
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-toolbar] [data-codingns-cc-control-toggle] {
+  min-height: 44px !important;
+  padding: 0 16px !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  border-radius: 10px !important;
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-zoom-controls] button {
+  min-width: 42px !important;
+  min-height: 42px !important;
+  height: 42px !important;
+  border-radius: 10px !important;
+  font-size: 13px !important;
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-toolbar-actions] button[data-codingns-cc-icon-btn] {
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 44px !important;
+  height: 44px !important;
+  border-radius: 10px !important;
+  padding: 0 8px !important;
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-toolbar-actions] button[data-codingns-cc-icon-btn] svg {
+  width: 20px !important;
+  height: 20px !important;
+}
+[data-codingns-cc-modal][data-mobile="true"] [data-codingns-cc-zoom-controls] svg {
+  width: 18px !important;
+  height: 18px !important;
 }
 @media (hover: hover) {
   [data-codingns-cc-modal] button[data-codingns-cc-icon-btn]:hover:not(:disabled):not([data-variant="primary"]) {
@@ -225,6 +258,7 @@ export function startCloudComputerManagementPanel(
   } | undefined
 
   const closeModal = (): void => {
+    const wasOpen = activeController !== undefined || overlay !== null
     if (activeController !== undefined) {
       const controller = activeController
       activeController = undefined
@@ -233,6 +267,9 @@ export function startCloudComputerManagementPanel(
     if (overlay !== null) {
       overlay.remove()
       overlay = null
+    }
+    if (wasOpen && !disposed) {
+      dom.defaultView?.dispatchEvent(new Event(CLOUD_COMPUTER_CLOSE_EVENT))
     }
   }
 
@@ -421,6 +458,7 @@ function mountCloudComputerWindow(params: {
     streamSequence: 0,
     streamSuspended: false,
     pngSequence: 0,
+    zoom: 1,
     controlling: false,
     controlBusy: false,
     expectedRevision: undefined,
@@ -817,10 +855,45 @@ function mountCloudComputerWindow(params: {
   retryMjpegBtn.setAttribute('data-codingns-cc-retry-mjpeg', '')
   retryMjpegBtn.hidden = true
   retryMjpegBtn.style.display = 'none'
-  toolbarLeft.append(controlToggleBtn, lockStatusEl, resolutionBadge, streamModeBadge, retryMjpegBtn)
+
+  const zoomControls = dom.createElement('div')
+  zoomControls.setAttribute('data-codingns-cc-zoom-controls', '')
+  Object.assign(zoomControls.style, {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    flexShrink: '0',
+  })
+  const zoomOutBtn = iconButton(dom, 'zoomOut', t('cloudComputer.zoomOut'), () => stepZoom(-1))
+  zoomOutBtn.setAttribute('data-codingns-cc-zoom-out', '')
+  const zoomResetBtn = styledButton(dom, '100%', () => setZoom(1))
+  zoomResetBtn.setAttribute('data-codingns-cc-zoom-reset', '')
+  zoomResetBtn.title = t('cloudComputer.zoomReset')
+  Object.assign(zoomResetBtn.style, {
+    minWidth: '48px',
+    padding: '0 6px',
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '11px',
+  })
+  const zoomInBtn = iconButton(dom, 'zoomIn', t('cloudComputer.zoomIn'), () => stepZoom(1))
+  zoomInBtn.setAttribute('data-codingns-cc-zoom-in', '')
+  zoomControls.append(zoomOutBtn, zoomResetBtn, zoomInBtn)
+
+  const statusMetaGroup = dom.createElement('div')
+  statusMetaGroup.setAttribute('data-codingns-cc-status-meta', '')
+  Object.assign(statusMetaGroup.style, {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    flexWrap: 'wrap',
+    minWidth: '0',
+  })
+  statusMetaGroup.append(lockStatusEl, resolutionBadge, streamModeBadge, retryMjpegBtn)
+  toolbarLeft.append(controlToggleBtn, zoomControls, statusMetaGroup)
 
   // Toolbar right: quick app icons + popover trigger icons (keyboard, clipboard, sessions, snapshots)
   const toolbarRight = dom.createElement('div')
+  toolbarRight.setAttribute('data-codingns-cc-toolbar-actions', '')
   Object.assign(toolbarRight.style, { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' })
 
   const quickApps = dom.createElement('div')
@@ -1336,11 +1409,46 @@ function mountCloudComputerWindow(params: {
         flex: '0 0 auto',
         maxHeight: '44vh',
       })
-      Object.assign(popoverHost.style, { left: '0', right: '0', width: '100%' })
+      // Mobile bottom action dock: canvas on top, large thumb-friendly action buttons at the bottom
+      canvas.style.order = '1'
+      toolbar.style.order = '2'
+      toolbar.setAttribute('data-placement', 'bottom')
+      Object.assign(toolbar.style, {
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        gap: '10px',
+        padding: '10px 10px max(10px, env(safe-area-inset-bottom))',
+        borderRadius: '12px',
+      })
+      Object.assign(toolbarLeft.style, {
+        width: '100%',
+        justifyContent: 'space-between',
+        gap: '8px',
+      })
+      controlToggleBtn.style.flex = '1 1 120px'
+      Object.assign(statusMetaGroup.style, {
+        width: '100%',
+        justifyContent: 'flex-start',
+        gap: '6px',
+      })
+      Object.assign(toolbarRight.style, {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+        gap: '8px',
+        width: '100%',
+      })
+      quickApps.style.display = 'contents'
+      divider.style.display = 'none'
+      Object.assign(popoverHost.style, {
+        top: 'auto',
+        bottom: 'calc(100% + 8px)',
+        left: '0',
+        right: '0',
+        width: '100%',
+        maxHeight: '55vh',
+      })
       lockStatusEl.style.display = 'none'
       canvas.style.minHeight = '220px'
-      frameImg.style.width = '100%'
-      frameImg.style.maxHeight = '100%'
       if (switchedToMobile) {
         state.sidebarCollapsed = true
       }
@@ -1359,13 +1467,134 @@ function mountCloudComputerWindow(params: {
         flex: '0 0 210px',
         maxHeight: 'none',
       })
-      Object.assign(popoverHost.style, { left: 'auto', right: '0', width: 'min(420px, 100%)' })
+      canvas.style.order = ''
+      toolbar.style.order = ''
+      toolbar.setAttribute('data-placement', 'top')
+      Object.assign(toolbar.style, {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '6px 8px',
+        borderRadius: '8px',
+      })
+      Object.assign(toolbarLeft.style, {
+        width: '',
+        justifyContent: 'flex-start',
+        gap: '8px',
+      })
+      controlToggleBtn.style.flex = ''
+      Object.assign(statusMetaGroup.style, {
+        width: '',
+        justifyContent: 'flex-start',
+        gap: '6px',
+      })
+      Object.assign(toolbarRight.style, {
+        display: 'flex',
+        gridTemplateColumns: '',
+        gap: '4px',
+        width: '',
+      })
+      quickApps.style.display = 'flex'
+      divider.style.display = 'inline-block'
+      Object.assign(popoverHost.style, {
+        top: 'calc(100% + 6px)',
+        bottom: 'auto',
+        left: 'auto',
+        right: '0',
+        width: 'min(420px, 100%)',
+        maxHeight: '360px',
+      })
       lockStatusEl.style.display = ''
       canvas.style.minHeight = '420px'
-      frameImg.style.width = 'auto'
-      frameImg.style.maxHeight = '72vh'
     }
+    applyCanvasZoom(false)
     renderSidebarVisibility()
+  }
+
+  function applyCanvasZoom(preserveCenter = true): void {
+    const zoom = state.zoom
+    const prevScrollW = canvas.scrollWidth || 0
+    const prevScrollH = canvas.scrollHeight || 0
+    const prevClientW = canvas.clientWidth || 0
+    const prevClientH = canvas.clientHeight || 0
+    const prevCenterX = prevScrollW > 0 ? (canvas.scrollLeft + prevClientW / 2) / prevScrollW : 0.5
+    const prevCenterY = prevScrollH > 0 ? (canvas.scrollTop + prevClientH / 2) / prevScrollH : 0.5
+
+    canvas.setAttribute('data-zoom', String(zoom))
+    const pct = `${Math.round(zoom * 100)}%`
+    zoomResetBtn.textContent = pct
+    zoomResetBtn.title = t('cloudComputer.zoomReset')
+    zoomOutBtn.disabled = zoom <= ZOOM_STEPS[0]
+    zoomInBtn.disabled = zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]!
+
+    if (zoom > 1) {
+      Object.assign(canvas.style, {
+        overflow: 'auto',
+        alignItems: 'flex-start',
+        justifyContent: 'flex-start',
+        touchAction: 'pan-x pan-y',
+      })
+      Object.assign(frameImg.style, {
+        width: pct,
+        maxWidth: 'none',
+        height: 'auto',
+        maxHeight: 'none',
+        flexShrink: '0',
+      })
+      if (preserveCenter && canvas.clientWidth > 0 && canvas.scrollWidth > canvas.clientWidth) {
+        canvas.scrollLeft = Math.max(0, Math.round(prevCenterX * canvas.scrollWidth - canvas.clientWidth / 2))
+        canvas.scrollTop = Math.max(0, Math.round(prevCenterY * canvas.scrollHeight - canvas.clientHeight / 2))
+      }
+    } else if (zoom < 1) {
+      Object.assign(canvas.style, {
+        overflow: 'hidden',
+        alignItems: 'center',
+        justifyContent: 'center',
+        touchAction: '',
+      })
+      Object.assign(frameImg.style, {
+        width: pct,
+        maxWidth: pct,
+        height: 'auto',
+        maxHeight: isMobile ? pct : `${Math.round(zoom * 72)}vh`,
+        flexShrink: '',
+      })
+    } else {
+      Object.assign(canvas.style, {
+        overflow: 'hidden',
+        alignItems: 'center',
+        justifyContent: 'center',
+        touchAction: '',
+      })
+      Object.assign(frameImg.style, {
+        width: isMobile ? '100%' : 'auto',
+        maxWidth: '100%',
+        height: 'auto',
+        maxHeight: isMobile ? '100%' : '72vh',
+        flexShrink: '',
+      })
+    }
+  }
+
+  function setZoom(nextZoom: number): void {
+    const clamped = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1]!, nextZoom))
+    if (clamped === state.zoom) return
+    state.zoom = clamped
+    applyCanvasZoom(true)
+  }
+
+  function stepZoom(direction: -1 | 1): void {
+    if (direction > 0) {
+      const next = ZOOM_STEPS.find((step) => step > state.zoom + 0.001)
+      if (next !== undefined) setZoom(next)
+      return
+    }
+    for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+      if (ZOOM_STEPS[i]! < state.zoom - 0.001) {
+        setZoom(ZOOM_STEPS[i]!)
+        return
+      }
+    }
   }
 
   // Live desktop stream fallback + interaction events
@@ -1515,6 +1744,8 @@ function mountCloudComputerWindow(params: {
       return
     }
     canvas.setAttribute('data-restarting', 'true')
+    canvas.scrollLeft = 0
+    canvas.scrollTop = 0
     restartOverlayTitle.textContent = content.title
     restartOverlayDetail.textContent = content.detail
     restartOverlay.hidden = false
@@ -4258,6 +4489,8 @@ type CloudComputerIconName =
   | 'download'
   | 'link'
   | 'pip'
+  | 'zoomIn'
+  | 'zoomOut'
 
 interface SessionUsageView {
   readonly kind: 'idle' | 'self' | 'other_user' | 'agent'
@@ -4466,6 +4699,17 @@ function createToolbarIconSvg(dom: Document, name: CloudComputerIconName, size: 
     case 'pip':
       add('rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' })
       add('rect', { x: '11', y: '11', width: '9', height: '7', rx: '1' })
+      break
+    case 'zoomIn':
+      add('circle', { cx: '11', cy: '11', r: '7' })
+      add('line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' })
+      add('line', { x1: '11', y1: '8', x2: '11', y2: '14' })
+      add('line', { x1: '8', y1: '11', x2: '14', y2: '11' })
+      break
+    case 'zoomOut':
+      add('circle', { cx: '11', cy: '11', r: '7' })
+      add('line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' })
+      add('line', { x1: '8', y1: '11', x2: '14', y2: '11' })
       break
   }
   return svg
