@@ -5,10 +5,15 @@
  * or CloudComputerClientRecord. They remain in encrypted Host storage or daemon auth.json.
  */
 
+import { CLOUD_COMPUTER_VERSION } from './version.js'
+
 export const CLOUD_COMPUTER_PROTOCOL_VERSION = 1 as const
 export const CLOUD_COMPUTER_MIN_PROTOCOL_VERSION = 1 as const
+export const CLOUD_COMPUTER_RECOMMENDED_VERSION = CLOUD_COMPUTER_VERSION
 export const CLOUD_COMPUTER_DEFAULT_PORT = 8790 as const
-export const CLOUD_COMPUTER_DEFAULT_IMAGE = 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer:latest' as const
+export const CLOUD_COMPUTER_IMAGE_REPOSITORY = 'ghcr.io/jingyi0605/codingns4dsh-cloud-computer' as const
+export const CLOUD_COMPUTER_DEFAULT_IMAGE = `${CLOUD_COMPUTER_IMAGE_REPOSITORY}:latest` as const
+export const CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND = 'docker compose pull && docker compose up -d' as const
 export const CLOUD_COMPUTER_DEFAULT_MEMORY_LIMIT = '3g' as const
 export const CLOUD_COMPUTER_DEFAULT_CPUS = '2' as const
 export const CLOUD_COMPUTER_DEFAULT_SCREEN_WIDTH = 1280 as const
@@ -94,6 +99,44 @@ export interface CloudComputerLocalInstallStatus {
   readonly error?: string
 }
 
+export type CloudComputerLocalUpgradeStage =
+  | 'idle'
+  | 'pulling'
+  | 'stopping'
+  | 'recreating'
+  | 'waiting'
+  | 'verifying'
+  | 'rolling_back'
+  | 'ready'
+  | 'error'
+
+export interface CloudComputerLocalUpgradeStatus {
+  readonly stage: CloudComputerLocalUpgradeStage
+  readonly message: string
+  readonly computerId?: string
+  readonly targetVersion?: string
+  readonly error?: string
+}
+
+export type CloudComputerVersionStatus = 'up-to-date' | 'update-available' | 'ahead' | 'unknown'
+
+export interface CloudComputerVersionCheckResult {
+  readonly computerId: string
+  readonly currentVersion: string | null
+  readonly currentBuildSha: string | null
+  readonly recommendedVersion: string
+  readonly latestVersion: string
+  readonly latestSource: 'remote' | 'bundled'
+  readonly status: CloudComputerVersionStatus
+  readonly updateAvailable: boolean
+  readonly isLocalManaged: boolean
+  readonly targetImage: string
+  readonly upgradeCommand: string
+  readonly composeUpgradeCommand: string
+  readonly releaseUrl?: string | null
+  readonly checkedAt: string
+}
+
 export interface CloudComputerLocalInstallInput {
   readonly displayName?: string
   readonly port?: number
@@ -121,12 +164,27 @@ export function deriveCloudComputerVolumePrefix(containerName: string): string {
   return normalized || 'dsh_cc'
 }
 
+/** Strips tag or digest from an image reference (preserving registry port) and applies a version tag. */
+export function buildCloudComputerVersionedImage(
+  version: string,
+  baseImageOrRepository: string = CLOUD_COMPUTER_IMAGE_REPOSITORY,
+): string {
+  const trimmedVersion = version.trim()
+  const rawBase = baseImageOrRepository.trim() || CLOUD_COMPUTER_IMAGE_REPOSITORY
+  const withoutDigest = rawBase.split('@')[0] ?? rawBase
+  const lastSlash = withoutDigest.lastIndexOf('/')
+  const lastColon = withoutDigest.lastIndexOf(':')
+  const repository = lastColon > lastSlash ? withoutDigest.slice(0, lastColon) : withoutDigest
+  const tag = trimmedVersion || 'latest'
+  return `${repository}:${tag}`
+}
+
 /** Builds a copy-pasteable single-line docker run command for remote or manual deployment. */
 export function buildCloudComputerDockerRunCommand(options: {
   readonly image?: string
   readonly containerName?: string
   readonly port?: number
-  readonly pairingCode: string
+  readonly pairingCode?: string
   readonly memoryLimit?: string
   readonly cpus?: string
   readonly shmSize?: string
@@ -160,8 +218,11 @@ export function buildCloudComputerDockerRunCommand(options: {
     `--pids-limit=${pidsLimit}`,
     `--shm-size=${shmSize}`,
     `-p ${portMapping}`,
-    `-e CLOUD_COMPUTER_PAIRING_CODE=${options.pairingCode}`,
   ]
+  const pairingCode = options.pairingCode?.trim()
+  if (pairingCode) {
+    parts.push(`-e CLOUD_COMPUTER_PAIRING_CODE=${pairingCode}`)
+  }
   if (
     typeof options.screenWidth === 'number' &&
     Number.isInteger(options.screenWidth) &&
@@ -183,6 +244,33 @@ export function buildCloudComputerDockerRunCommand(options: {
   return parts.join(' ')
 }
 
+/**
+ * Builds a copy-pasteable in-place upgrade command for remote or manual Docker deployments.
+ * Reuses the four persistent volumes so workspace files, snapshots, and paired auth.json survive intact.
+ */
+export function buildCloudComputerDockerUpgradeCommand(options: {
+  readonly image?: string
+  readonly containerName?: string
+  readonly port?: number
+  readonly memoryLimit?: string
+  readonly cpus?: string
+  readonly shmSize?: string
+  readonly pidsLimit?: number
+  readonly screenWidth?: number
+  readonly screenHeight?: number
+  readonly volumePrefix?: string
+  readonly bindHost?: string
+} = {}): string {
+  const image = options.image?.trim() || CLOUD_COMPUTER_DEFAULT_IMAGE
+  const containerName = options.containerName?.trim() || 'dsh-cloud-computer'
+  const runCommand = buildCloudComputerDockerRunCommand({
+    ...options,
+    image,
+    containerName,
+  })
+  return `docker pull ${image} && docker rm -f ${containerName} && ${runCommand}`
+}
+
 /** Host-persisted Cloud Computer metadata (never stores accessToken or pairingCode). */
 export interface CloudComputerRecord {
   readonly id: string
@@ -191,6 +279,8 @@ export interface CloudComputerRecord {
   readonly port: number
   readonly scheme: CloudComputerScheme
   readonly protocolVersion: number
+  readonly daemonVersion?: string | null
+  readonly buildSha?: string | null
   readonly isDefault: boolean
   readonly status: CloudComputerStatus
   readonly lastSeenAt?: string | null
@@ -214,6 +304,8 @@ export interface CloudComputerClientRecord {
   readonly port: number
   readonly scheme: CloudComputerScheme
   readonly protocolVersion: number
+  readonly daemonVersion?: string | null
+  readonly buildSha?: string | null
   readonly isDefault: boolean
   readonly status: CloudComputerStatus
   readonly lastSeenAt?: string | null
@@ -235,6 +327,8 @@ export function toCloudComputerClientRecord(record: CloudComputerRecord): CloudC
     port: record.port,
     scheme: record.scheme,
     protocolVersion: record.protocolVersion,
+    ...(record.daemonVersion !== undefined ? { daemonVersion: record.daemonVersion } : {}),
+    ...(record.buildSha !== undefined ? { buildSha: record.buildSha } : {}),
     isDefault: record.isDefault,
     status: record.status,
     ...(record.lastSeenAt !== undefined ? { lastSeenAt: record.lastSeenAt } : {}),
@@ -299,6 +393,8 @@ export interface CloudComputerPairResponse {
   readonly ok: true
   readonly token: string
   readonly computerId: string
+  readonly daemonVersion?: string
+  readonly buildSha?: string
   readonly protocolVersion: number
   readonly capabilities: readonly string[]
 }
@@ -307,6 +403,7 @@ export interface CloudComputerDaemonStatus {
   readonly ok: true
   readonly computerId: string
   readonly version: string
+  readonly buildSha?: string | null
   readonly protocolVersion: number
   readonly activeSnapshotId: string | null
   readonly screenWidth?: number
@@ -419,6 +516,9 @@ export const CLOUD_COMPUTER_RPC_ACTIONS = {
   LOCAL_INSTALL: 'local/install',
   LOCAL_INSTALL_STATUS: 'local/installStatus',
   LOCAL_ACTION: 'local/action',
+  VERSION_CHECK: 'version/check',
+  LOCAL_UPGRADE: 'local/upgrade',
+  LOCAL_UPGRADE_STATUS: 'local/upgradeStatus',
 } as const
 
 export type CloudComputerRpcAction =
@@ -451,6 +551,9 @@ export const CLOUD_COMPUTER_RPC_ENDPOINTS = [
   'cloudComputer/local/install',
   'cloudComputer/local/installStatus',
   'cloudComputer/local/action',
+  'cloudComputer/version/check',
+  'cloudComputer/local/upgrade',
+  'cloudComputer/local/upgradeStatus',
 ] as const
 
 export type CloudComputerRpcEndpoint = typeof CLOUD_COMPUTER_RPC_ENDPOINTS[number]

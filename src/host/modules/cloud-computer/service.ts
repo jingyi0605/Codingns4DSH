@@ -1,7 +1,12 @@
 import {
+  buildCloudComputerDockerUpgradeCommand,
+  buildCloudComputerVersionedImage,
+  CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND,
   CLOUD_COMPUTER_DEFAULT_SESSION_ID,
   CLOUD_COMPUTER_ERROR_CODES,
+  CLOUD_COMPUTER_IMAGE_REPOSITORY,
   CLOUD_COMPUTER_MIN_PROTOCOL_VERSION,
+  CLOUD_COMPUTER_RECOMMENDED_VERSION,
   toCloudComputerClientRecord,
   type CloudComputerClientRecord,
   type CloudComputerLocalContainerAction,
@@ -9,10 +14,13 @@ import {
   type CloudComputerLocalDockerMetadata,
   type CloudComputerLocalInstallInput,
   type CloudComputerLocalInstallStatus,
+  type CloudComputerLocalUpgradeStatus,
   type CloudComputerPairResponse,
   type CloudComputerRecord,
   type CloudComputerScheme,
   type CloudComputerSessionBindingSnapshot,
+  type CloudComputerVersionCheckResult,
+  type CloudComputerVersionStatus,
   type ComputerBrowserAction,
   type DesktopActionStep,
   type DesktopSessionInfo,
@@ -20,6 +28,7 @@ import {
   type SessionLockState,
   type SnapshotRecord,
 } from '../../../shared/contracts/cloud-computer.js'
+import { compareSemverVersions, isVersionNewer } from '../../../shared/contracts/version.js'
 import {
   CloudComputerClientError,
   CloudComputerHttpClient,
@@ -87,9 +96,22 @@ export interface CloudComputerServiceOptions {
   readonly client: CloudComputerHttpClient
   readonly sessionBindingStore?: CloudComputerSessionBindingStore
   readonly localDocker?: CloudComputerLocalDockerManager
+  readonly fetchImpl?: typeof fetch
+  readonly recommendedVersion?: string
+  readonly releasesApiUrl?: string
   readonly hostId?: string
   readonly clientName?: string
   readonly now?: () => string
+}
+
+const DEFAULT_CLOUD_COMPUTER_RELEASES_API_URL =
+  'https://api.github.com/repos/jingyi0605/Codingns4DSH/releases?per_page=20'
+const REMOTE_RELEASE_CACHE_TTL_MS = 5 * 60_000
+
+interface CachedRemoteRelease {
+  readonly fetchedAt: number
+  readonly version: string | null
+  readonly releaseUrl: string | null
 }
 
 /**
@@ -102,6 +124,9 @@ export class CloudComputerService {
   private readonly client: CloudComputerHttpClient
   private readonly sessionBindingStore: CloudComputerSessionBindingStore | undefined
   private readonly localDocker: CloudComputerLocalDockerManager
+  private readonly fetchImpl: typeof fetch
+  private readonly recommendedVersion: string
+  private readonly releasesApiUrl: string
   private readonly hostId: string
   private readonly clientName: string
   private readonly now: () => string
@@ -111,6 +136,9 @@ export class CloudComputerService {
   private persistBindingsQueue: Promise<void> = Promise.resolve()
   private installInFlight = false
   private installStatus: CloudComputerLocalInstallStatus = { stage: 'idle', message: '' }
+  private upgradeInFlight = false
+  private upgradeStatus: CloudComputerLocalUpgradeStatus = { stage: 'idle', message: '' }
+  private remoteReleaseCache: CachedRemoteRelease | null = null
   private disposed = false
 
   constructor(options: CloudComputerServiceOptions) {
@@ -119,6 +147,9 @@ export class CloudComputerService {
     this.client = options.client
     this.sessionBindingStore = options.sessionBindingStore
     this.localDocker = options.localDocker ?? new CloudComputerLocalDockerManager()
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch
+    this.recommendedVersion = options.recommendedVersion?.trim() || CLOUD_COMPUTER_RECOMMENDED_VERSION
+    this.releasesApiUrl = options.releasesApiUrl?.trim() || DEFAULT_CLOUD_COMPUTER_RELEASES_API_URL
     this.hostId = options.hostId?.trim() || 'dsh-host'
     this.clientName = options.clientName?.trim() || 'CodingNS4DSH'
     this.now = options.now ?? (() => new Date().toISOString())
@@ -203,6 +234,8 @@ export class CloudComputerService {
         port,
         scheme,
         protocolVersion: pairRes.protocolVersion,
+        ...(typeof pairRes.daemonVersion === 'string' ? { daemonVersion: pairRes.daemonVersion } : {}),
+        ...(typeof pairRes.buildSha === 'string' ? { buildSha: pairRes.buildSha } : {}),
         ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
         ...(input.localDocker !== undefined ? { localDocker: input.localDocker } : {}),
         status: 'ready',
@@ -216,6 +249,8 @@ export class CloudComputerService {
         port,
         scheme,
         protocolVersion: pairRes.protocolVersion,
+        ...(typeof pairRes.daemonVersion === 'string' ? { daemonVersion: pairRes.daemonVersion } : {}),
+        ...(typeof pairRes.buildSha === 'string' ? { buildSha: pairRes.buildSha } : {}),
         ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
         ...(input.localDocker !== undefined ? { localDocker: input.localDocker } : {}),
         status: 'ready',
@@ -250,6 +285,8 @@ export class CloudComputerService {
         ...(typeof status.screenWidth === 'number' ? { screenWidth: status.screenWidth } : {}),
         ...(typeof status.screenHeight === 'number' ? { screenHeight: status.screenHeight } : {}),
         protocolVersion: status.protocolVersion,
+        ...(typeof status.version === 'string' && status.version.trim() !== '' ? { daemonVersion: status.version } : {}),
+        ...(status.buildSha !== undefined ? { buildSha: status.buildSha } : {}),
       })
     }
 
@@ -360,14 +397,253 @@ export class CloudComputerService {
     return { ...this.installStatus }
   }
 
+  getLocalUpgradeStatus(): CloudComputerLocalUpgradeStatus {
+    return { ...this.upgradeStatus }
+  }
+
+  async checkComputerVersion(
+    computerId: string,
+    options: { readonly refreshRemote?: boolean; readonly probeLive?: boolean } = {},
+  ): Promise<CloudComputerVersionCheckResult> {
+    let record = await this.store.get(computerId)
+    if (record === null) {
+      throw new CloudComputerStoreError(
+        CLOUD_COMPUTER_ERROR_CODES.NOT_FOUND,
+        `Cloud Computer not found: ${computerId}`,
+      )
+    }
+
+    const shouldProbe = options.probeLive === true || (options.probeLive !== false && !record.daemonVersion)
+    if (shouldProbe) {
+      await this.checkComputer(computerId).catch(() => undefined)
+      record = (await this.store.get(computerId)) ?? record
+    }
+
+    const latest = await this.resolveLatestVersion(options.refreshRemote === true)
+    const currentVersion = record.daemonVersion?.trim() || null
+    const currentBuildSha = record.buildSha?.trim() || null
+
+    let status: CloudComputerVersionStatus = 'unknown'
+    if (currentVersion !== null) {
+      const cmp = compareSemverVersions(currentVersion, latest.version)
+      if (cmp !== undefined) {
+        status = cmp < 0 ? 'update-available' : cmp === 0 ? 'up-to-date' : 'ahead'
+      }
+    }
+
+    const targetImage = buildCloudComputerVersionedImage(
+      latest.version,
+      record.localDocker?.image ?? CLOUD_COMPUTER_IMAGE_REPOSITORY,
+    )
+    const upgradeCommand = buildCloudComputerDockerUpgradeCommand({
+      image: targetImage,
+      port: record.localDocker?.port ?? record.port,
+      ...(record.localDocker !== undefined && record.localDocker !== null
+        ? {
+            containerName: record.localDocker.containerName,
+            volumePrefix: record.localDocker.volumePrefix,
+            memoryLimit: record.localDocker.memoryLimit,
+            cpus: record.localDocker.cpus,
+            bindHost: '127.0.0.1',
+          }
+        : {}),
+      ...(record.screenWidth !== undefined ? { screenWidth: record.screenWidth } : {}),
+      ...(record.screenHeight !== undefined ? { screenHeight: record.screenHeight } : {}),
+    })
+
+    return {
+      computerId: record.id,
+      currentVersion,
+      currentBuildSha,
+      recommendedVersion: this.recommendedVersion,
+      latestVersion: latest.version,
+      latestSource: latest.source,
+      status,
+      updateAvailable: status === 'update-available',
+      isLocalManaged: Boolean(record.localDocker),
+      targetImage,
+      upgradeCommand,
+      composeUpgradeCommand: CLOUD_COMPUTER_COMPOSE_UPGRADE_COMMAND,
+      releaseUrl: latest.releaseUrl,
+      checkedAt: this.now(),
+    }
+  }
+
+  async upgradeLocalComputer(
+    computerId: string,
+    options: { readonly image?: string; readonly targetVersion?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<CloudComputerClientRecord> {
+    if (this.installInFlight || this.upgradeInFlight) {
+      throw new CloudComputerClientError(
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        'A local Cloud Computer installation or upgrade is already in progress',
+      )
+    }
+
+    const record = await this.store.get(computerId)
+    if (record === null) {
+      throw new CloudComputerStoreError(
+        CLOUD_COMPUTER_ERROR_CODES.NOT_FOUND,
+        `Cloud Computer not found: ${computerId}`,
+      )
+    }
+    if (!record.localDocker) {
+      throw new CloudComputerClientError(
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Cloud Computer "${record.displayName}" is not a Host-managed local Docker container`,
+      )
+    }
+
+    this.upgradeInFlight = true
+    const latest =
+      options.image === undefined && options.targetVersion === undefined
+        ? await this.resolveLatestVersion(true)
+        : null
+    const targetVersion = options.targetVersion?.trim() || latest?.version || this.recommendedVersion
+    const targetImage =
+      options.image?.trim() ||
+      buildCloudComputerVersionedImage(targetVersion, record.localDocker.image || CLOUD_COMPUTER_IMAGE_REPOSITORY)
+
+    this.upgradeStatus = {
+      stage: 'pulling',
+      message: `Preparing upgrade to ${targetImage}...`,
+      computerId: record.id,
+      targetVersion,
+    }
+
+    try {
+      const upgraded = await this.localDocker.upgradeContainer({
+        metadata: record.localDocker,
+        targetImage,
+        ...(record.screenWidth !== undefined ? { screenWidth: record.screenWidth } : {}),
+        ...(record.screenHeight !== undefined ? { screenHeight: record.screenHeight } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+        onProgress: (stage, message) => {
+          this.upgradeStatus = {
+            stage,
+            message,
+            computerId: record.id,
+            targetVersion,
+          }
+        },
+      })
+
+      await this.store.update(record.id, {
+        localDocker: upgraded.metadata,
+      })
+
+      this.upgradeStatus = {
+        stage: 'verifying',
+        message: 'Verifying upgraded container health and version...',
+        computerId: record.id,
+        targetVersion,
+      }
+
+      let checked: CloudComputerClientRecord | null = null
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        checked = await this.checkComputer(record.id)
+        if (checked.status === 'ready') break
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      }
+      const finalRecord = checked ?? (await this.checkComputer(record.id))
+      this.upgradeStatus = {
+        stage: 'ready',
+        message: `Upgraded ${finalRecord.displayName} to ${finalRecord.daemonVersion ?? targetVersion}`,
+        computerId: record.id,
+        targetVersion: finalRecord.daemonVersion ?? targetVersion,
+      }
+      return finalRecord
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.upgradeStatus = {
+        stage: 'error',
+        message,
+        computerId: record.id,
+        targetVersion,
+        error: message,
+      }
+      throw error
+    } finally {
+      this.upgradeInFlight = false
+    }
+  }
+
+  private async resolveLatestVersion(forceRefresh = false): Promise<{
+    readonly version: string
+    readonly source: 'remote' | 'bundled'
+    readonly releaseUrl: string | null
+  }> {
+    const nowMs = Date.now()
+    const cached = this.remoteReleaseCache
+    if (!forceRefresh && cached !== null && nowMs - cached.fetchedAt < REMOTE_RELEASE_CACHE_TTL_MS) {
+      if (cached.version !== null && isVersionNewer(cached.version, this.recommendedVersion)) {
+        return { version: cached.version, source: 'remote', releaseUrl: cached.releaseUrl }
+      }
+      return { version: this.recommendedVersion, source: 'bundled', releaseUrl: null }
+    }
+
+    const remote = await this.fetchLatestRemoteCloudComputerRelease()
+    this.remoteReleaseCache = {
+      fetchedAt: nowMs,
+      version: remote?.version ?? null,
+      releaseUrl: remote?.releaseUrl ?? null,
+    }
+    if (remote !== null && isVersionNewer(remote.version, this.recommendedVersion)) {
+      return { version: remote.version, source: 'remote', releaseUrl: remote.releaseUrl }
+    }
+    return { version: this.recommendedVersion, source: 'bundled', releaseUrl: null }
+  }
+
+  private async fetchLatestRemoteCloudComputerRelease(): Promise<{
+    readonly version: string
+    readonly releaseUrl: string | null
+  } | null> {
+    try {
+      const res = await this.fetchImpl(this.releasesApiUrl, {
+        method: 'GET',
+        headers: {
+          accept: 'application/vnd.github+json',
+          'user-agent': 'codingns4dsh',
+        },
+        signal: AbortSignal.timeout(5_000),
+      })
+      if (!res.ok) return null
+      const payload = (await res.json()) as unknown
+      if (!Array.isArray(payload)) return null
+
+      let bestVersion: string | null = null
+      let bestUrl: string | null = null
+      for (const item of payload) {
+        if (typeof item !== 'object' || item === null) continue
+        const release = item as {
+          readonly tag_name?: unknown
+          readonly draft?: unknown
+          readonly html_url?: unknown
+        }
+        if (release.draft === true || typeof release.tag_name !== 'string') continue
+        const match = /^cloud-computer-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u.exec(release.tag_name.trim())
+        if (!match) continue
+        const candidate = match[1]!
+        if (bestVersion === null || isVersionNewer(candidate, bestVersion)) {
+          bestVersion = candidate
+          bestUrl = typeof release.html_url === 'string' ? release.html_url : null
+        }
+      }
+      return bestVersion === null ? null : { version: bestVersion, releaseUrl: bestUrl }
+    } catch {
+      return null
+    }
+  }
+
   async installLocalComputer(
     input: CloudComputerLocalInstallInput = {},
     signal?: AbortSignal,
   ): Promise<CloudComputerClientRecord> {
-    if (this.installInFlight) {
+    if (this.installInFlight || this.upgradeInFlight) {
       throw new CloudComputerClientError(
         CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
-        'A local Cloud Computer installation is already in progress',
+        'A local Cloud Computer installation or upgrade is already in progress',
       )
     }
     this.installInFlight = true
@@ -547,6 +823,8 @@ export class CloudComputerService {
           ? { screenHeight: status.screenHeight }
           : {}),
         protocolVersion: status.protocolVersion,
+        ...(typeof status.version === 'string' && status.version.trim() !== '' ? { daemonVersion: status.version } : {}),
+        ...(status.buildSha !== undefined ? { buildSha: status.buildSha } : {}),
       })
       return toCloudComputerClientRecord(updated)
     } catch (error) {

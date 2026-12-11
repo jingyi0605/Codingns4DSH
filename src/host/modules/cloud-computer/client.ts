@@ -28,6 +28,7 @@ export interface CloudComputerRequestOptions {
 export interface DaemonHealthLiveResponse {
   readonly ok: true
   readonly version: string
+  readonly buildSha?: string
   readonly protocolVersion: number
 }
 

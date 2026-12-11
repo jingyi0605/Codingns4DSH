@@ -88,6 +88,7 @@ export function createCloudComputerFeature(
         client,
         sessionBindingStore,
         localDocker,
+        ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
         ...(options.hostId !== undefined ? { hostId: options.hostId } : {}),
         ...(options.clientName !== undefined ? { clientName: options.clientName } : {}),
       })
@@ -572,6 +573,32 @@ export function createCloudComputerFeature(
               return await service.controlLocalComputer(
                 computerId,
                 localAction as CloudComputerLocalContainerAction,
+              )
+            }
+
+            case 'version/check': {
+              const computerId = requiredString(input.computerId, 'computerId')
+              return await service.checkComputerVersion(computerId, {
+                ...(typeof input.refreshRemote === 'boolean' ? { refreshRemote: input.refreshRemote } : {}),
+                ...(typeof input.probeLive === 'boolean' ? { probeLive: input.probeLive } : {}),
+              })
+            }
+
+            case 'local/upgradeStatus':
+              return service.getLocalUpgradeStatus()
+
+            case 'local/upgrade': {
+              requireOwner(rpcContext)
+              const computerId = requiredString(input.computerId, 'computerId')
+              const image = optionalString(input.image)
+              const targetVersion = optionalString(input.targetVersion)
+              return await service.upgradeLocalComputer(
+                computerId,
+                {
+                  ...(image !== undefined ? { image } : {}),
+                  ...(targetVersion !== undefined ? { targetVersion } : {}),
+                },
+                isRecord(rpcContext) && rpcContext.signal instanceof AbortSignal ? rpcContext.signal : undefined,
               )
             }
 

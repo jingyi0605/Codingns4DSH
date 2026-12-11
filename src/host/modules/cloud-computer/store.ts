@@ -51,6 +51,8 @@ export interface CloudComputerCreateInput {
   readonly port?: number
   readonly scheme?: CloudComputerScheme
   readonly protocolVersion?: number
+  readonly daemonVersion?: string | null
+  readonly buildSha?: string | null
   readonly isDefault?: boolean
   readonly status?: CloudComputerStatus
   readonly lastSeenAt?: string | null
@@ -67,6 +69,8 @@ export interface CloudComputerUpdateInput {
   readonly port?: number
   readonly scheme?: CloudComputerScheme
   readonly protocolVersion?: number
+  readonly daemonVersion?: string | null
+  readonly buildSha?: string | null
   readonly isDefault?: boolean
   readonly status?: CloudComputerStatus
   readonly lastSeenAt?: string | null
@@ -156,6 +160,8 @@ export class CloudComputerStore {
         port,
         scheme,
         protocolVersion: normalizeProtocolVersion(input.protocolVersion ?? CLOUD_COMPUTER_PROTOCOL_VERSION),
+        ...(input.daemonVersion !== undefined ? { daemonVersion: normalizeOptionalVersion(input.daemonVersion) } : {}),
+        ...(input.buildSha !== undefined ? { buildSha: normalizeOptionalVersion(input.buildSha) } : {}),
         isDefault: makeDefault,
         status: input.status ?? 'configured',
         ...(input.lastSeenAt !== undefined ? { lastSeenAt: input.lastSeenAt } : { lastSeenAt: null }),
@@ -202,6 +208,8 @@ export class CloudComputerStore {
           input.protocolVersion === undefined
             ? previous.protocolVersion
             : normalizeProtocolVersion(input.protocolVersion),
+        ...(input.daemonVersion !== undefined ? { daemonVersion: normalizeOptionalVersion(input.daemonVersion) } : {}),
+        ...(input.buildSha !== undefined ? { buildSha: normalizeOptionalVersion(input.buildSha) } : {}),
         isDefault: input.isDefault === undefined ? previous.isDefault : input.isDefault,
         status: input.status ?? previous.status,
         ...(input.lastSeenAt !== undefined ? { lastSeenAt: input.lastSeenAt } : {}),
@@ -246,6 +254,8 @@ export class CloudComputerStore {
       readonly screenWidth?: number
       readonly screenHeight?: number
       readonly protocolVersion?: number
+      readonly daemonVersion?: string | null
+      readonly buildSha?: string | null
     },
   ): Promise<CloudComputerRecord> {
     return this.enqueue(async () => {
@@ -261,6 +271,8 @@ export class CloudComputerStore {
         ...(patch.screenWidth !== undefined ? { screenWidth: normalizeResolution(patch.screenWidth, 640, 3840, 'screenWidth') } : {}),
         ...(patch.screenHeight !== undefined ? { screenHeight: normalizeResolution(patch.screenHeight, 480, 2160, 'screenHeight') } : {}),
         ...(patch.protocolVersion !== undefined ? { protocolVersion: normalizeProtocolVersion(patch.protocolVersion) } : {}),
+        ...(patch.daemonVersion !== undefined ? { daemonVersion: normalizeOptionalVersion(patch.daemonVersion) } : {}),
+        ...(patch.buildSha !== undefined ? { buildSha: normalizeOptionalVersion(patch.buildSha) } : {}),
         updatedAt: this.now(),
       }
       this.records![index] = next
@@ -613,6 +625,12 @@ function normalizeProtocolVersion(value: unknown): number {
     return CLOUD_COMPUTER_PROTOCOL_VERSION
   }
   return value
+}
+
+function normalizeOptionalVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, 128) : null
 }
 
 function normalizeResolution(value: unknown, min: number, max: number, field: string): number {

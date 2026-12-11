@@ -11,6 +11,7 @@ import {
   type CloudComputerLocalDockerEnv,
   type CloudComputerLocalDockerMetadata,
   type CloudComputerLocalInstallStage,
+  type CloudComputerLocalUpgradeStage,
 } from '../../../shared/contracts/cloud-computer.js'
 import { CloudComputerClientError } from './client.js'
 
@@ -53,6 +54,20 @@ export interface LocalDockerInstallRequest {
 export interface LocalDockerInstallResult {
   readonly metadata: CloudComputerLocalDockerMetadata
   readonly pairingCode: string
+}
+
+export interface LocalDockerUpgradeRequest {
+  readonly metadata: CloudComputerLocalDockerMetadata
+  readonly targetImage: string
+  readonly screenWidth?: number
+  readonly screenHeight?: number
+  readonly signal?: AbortSignal
+  readonly onProgress?: (stage: CloudComputerLocalUpgradeStage, message: string) => void
+}
+
+export interface LocalDockerUpgradeResult {
+  readonly metadata: CloudComputerLocalDockerMetadata
+  readonly previousImage: string
 }
 
 const VOLUME_SUFFIXES = ['workspace', 'home', 'usr_local', 'store'] as const
@@ -163,35 +178,17 @@ export class CloudComputerLocalDockerManager {
     }
 
     request.onProgress?.('creating', `Starting container ${containerName} on 127.0.0.1:${port}...`)
-    const memoryMb = parseMemoryLimitMb(memoryLimit)
-    const shmSize = memoryMb >= 6 * 1024 ? '1g' : memoryMb <= 2 * 1024 ? '256m' : '512m'
-    const pidsLimit = memoryMb >= 6 * 1024 ? '2048' : '1024'
-    const runArgs = [
-      'run', '-d',
-      '--name', containerName,
-      '--restart', 'unless-stopped',
-      '--memory', memoryLimit,
-      '--memory-swap', memoryLimit,
-      '--cpus', cpus,
-      '--pids-limit', pidsLimit,
-      '--shm-size', shmSize,
-      '-p', `127.0.0.1:${port}:8790`,
-      '-e', 'CLOUD_COMPUTER_PORT=8790',
-      '-e', `CLOUD_COMPUTER_PAIRING_CODE=${pairingCode}`,
-      ...(request.screenWidth !== undefined && request.screenHeight !== undefined
-        ? [
-            '-e', `CLOUD_COMPUTER_SCREEN_WIDTH=${request.screenWidth}`,
-            '-e', `CLOUD_COMPUTER_SCREEN_HEIGHT=${request.screenHeight}`,
-          ]
-        : []),
-      '--label', 'codingns.cloud-computer=true',
-      '--label', 'codingns.cloud-computer.managed=true',
-      '-v', `${volumePrefix}_workspace:/workspace`,
-      '-v', `${volumePrefix}_home:/home/box`,
-      '-v', `${volumePrefix}_usr_local:/usr/local`,
-      '-v', `${volumePrefix}_store:/computer-store`,
+    const runArgs = buildLocalDockerRunArgs({
+      containerName,
       image,
-    ]
+      volumePrefix,
+      memoryLimit,
+      cpus,
+      port,
+      pairingCode,
+      ...(request.screenWidth !== undefined ? { screenWidth: request.screenWidth } : {}),
+      ...(request.screenHeight !== undefined ? { screenHeight: request.screenHeight } : {}),
+    })
     const runRes = await this.runDocker(runArgs, {
       timeoutMs: 30_000,
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
@@ -221,6 +218,140 @@ export class CloudComputerLocalDockerManager {
         port,
       },
       pairingCode,
+    }
+  }
+
+  /**
+   * Upgrades a Host-managed local Cloud Computer container in place:
+   * pulls targetImage, recreates the container reusing all four persistent volumes
+   * (preserving /workspace, /home/box, /usr/local, snapshots, and paired auth.json),
+   * and rolls back to the previous image automatically if the new container fails health checks.
+   */
+  async upgradeContainer(request: LocalDockerUpgradeRequest): Promise<LocalDockerUpgradeResult> {
+    const env = await this.probeEnvironment()
+    if (!env.available || !env.daemonRunning) {
+      throw new CloudComputerClientError(
+        CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+        env.error || 'Docker daemon is unavailable',
+      )
+    }
+
+    const containerName = normalizeContainerName(request.metadata.containerName)
+    const volumePrefix = normalizeVolumePrefix(request.metadata.volumePrefix)
+    const memoryLimit = normalizeMemoryLimit(request.metadata.memoryLimit)
+    const cpus = normalizeCpus(request.metadata.cpus)
+    const port = normalizeLocalPort(request.metadata.port)
+    const targetImage = normalizeImageRef(request.targetImage)
+
+    const inspectPrev = await this.runDocker(['inspect', '-f', '{{.Image}}', containerName], {
+      timeoutMs: 10_000,
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+    })
+    const rollbackImage =
+      inspectPrev.code === 0 && inspectPrev.stdout.trim() !== ''
+        ? inspectPrev.stdout.trim()
+        : request.metadata.image
+
+    request.onProgress?.('pulling', `Pulling image ${targetImage}...`)
+    const pullRes = await this.runDocker(['pull', targetImage], {
+      timeoutMs: 10 * 60_000,
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+    })
+    if (pullRes.code !== 0) {
+      throw new CloudComputerClientError(
+        CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+        `Failed to pull image ${targetImage}: ${summarizeDockerError(pullRes.stderr || pullRes.stdout)}`,
+      )
+    }
+
+    request.onProgress?.('stopping', `Stopping previous container ${containerName}...`)
+    const rmRes = await this.runDocker(['rm', '-f', containerName], {
+      timeoutMs: 30_000,
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
+    })
+    if (rmRes.code !== 0 && !/no such container/iu.test(rmRes.stderr)) {
+      throw new CloudComputerClientError(
+        CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+        `Failed to stop/remove container ${containerName}: ${summarizeDockerError(rmRes.stderr || rmRes.stdout)}`,
+      )
+    }
+
+    const runWithImage = async (imageRef: string, signal?: AbortSignal): Promise<void> => {
+      const runArgs = buildLocalDockerRunArgs({
+        containerName,
+        image: imageRef,
+        volumePrefix,
+        memoryLimit,
+        cpus,
+        port,
+        ...(request.screenWidth !== undefined ? { screenWidth: request.screenWidth } : {}),
+        ...(request.screenHeight !== undefined ? { screenHeight: request.screenHeight } : {}),
+      })
+      const runRes = await this.runDocker(runArgs, {
+        timeoutMs: 30_000,
+        ...(signal !== undefined ? { signal } : {}),
+      })
+      if (runRes.code !== 0) {
+        throw new CloudComputerClientError(
+          CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+          `Failed to start container ${containerName}: ${summarizeDockerError(runRes.stderr || runRes.stdout)}`,
+        )
+      }
+      await this.waitForDaemonReady(containerName, port, signal)
+    }
+
+    try {
+      request.onProgress?.('recreating', `Starting upgraded container ${containerName} with ${targetImage}...`)
+      const runArgs = buildLocalDockerRunArgs({
+        containerName,
+        image: targetImage,
+        volumePrefix,
+        memoryLimit,
+        cpus,
+        port,
+        ...(request.screenWidth !== undefined ? { screenWidth: request.screenWidth } : {}),
+        ...(request.screenHeight !== undefined ? { screenHeight: request.screenHeight } : {}),
+      })
+      const runRes = await this.runDocker(runArgs, {
+        timeoutMs: 30_000,
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      })
+      if (runRes.code !== 0) {
+        throw new CloudComputerClientError(
+          CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+          `Failed to start upgraded container ${containerName}: ${summarizeDockerError(runRes.stderr || runRes.stdout)}`,
+        )
+      }
+      request.onProgress?.('waiting', `Waiting for upgraded Cloud Computer daemon on 127.0.0.1:${port}...`)
+      await this.waitForDaemonReady(containerName, port, request.signal)
+    } catch (upgradeError) {
+      if (rollbackImage) {
+        request.onProgress?.('rolling_back', `Upgrade failed; rolling back ${containerName} to previous image...`)
+        await this.runDocker(['rm', '-f', containerName], { timeoutMs: 30_000 }).catch(() => undefined)
+        try {
+          await runWithImage(rollbackImage)
+        } catch (rollbackError) {
+          const origMsg = upgradeError instanceof Error ? upgradeError.message : String(upgradeError)
+          const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          throw new CloudComputerClientError(
+            CLOUD_COMPUTER_ERROR_CODES.UNREACHABLE,
+            `Upgrade failed (${origMsg}) and rollback also failed (${rbMsg})`,
+          )
+        }
+      }
+      throw upgradeError
+    }
+
+    return {
+      metadata: {
+        containerName,
+        image: targetImage,
+        volumePrefix,
+        memoryLimit,
+        cpus,
+        port,
+      },
+      previousImage: request.metadata.image,
     }
   }
 
@@ -329,6 +460,48 @@ export function generatePairingCode(): string {
     raw += alphabet[byte % alphabet.length]!
   }
   return `CC-${raw.slice(0, 4)}-${raw.slice(4, 8)}`
+}
+
+function buildLocalDockerRunArgs(options: {
+  readonly containerName: string
+  readonly image: string
+  readonly volumePrefix: string
+  readonly memoryLimit: string
+  readonly cpus: string
+  readonly port: number
+  readonly pairingCode?: string
+  readonly screenWidth?: number
+  readonly screenHeight?: number
+}): string[] {
+  const memoryMb = parseMemoryLimitMb(options.memoryLimit)
+  const shmSize = memoryMb >= 6 * 1024 ? '1g' : memoryMb <= 2 * 1024 ? '256m' : '512m'
+  const pidsLimit = memoryMb >= 6 * 1024 ? '2048' : '1024'
+  return [
+    'run', '-d',
+    '--name', options.containerName,
+    '--restart', 'unless-stopped',
+    '--memory', options.memoryLimit,
+    '--memory-swap', options.memoryLimit,
+    '--cpus', options.cpus,
+    '--pids-limit', pidsLimit,
+    '--shm-size', shmSize,
+    '-p', `127.0.0.1:${options.port}:8790`,
+    '-e', 'CLOUD_COMPUTER_PORT=8790',
+    ...(options.pairingCode ? ['-e', `CLOUD_COMPUTER_PAIRING_CODE=${options.pairingCode}`] : []),
+    ...(options.screenWidth !== undefined && options.screenHeight !== undefined
+      ? [
+          '-e', `CLOUD_COMPUTER_SCREEN_WIDTH=${options.screenWidth}`,
+          '-e', `CLOUD_COMPUTER_SCREEN_HEIGHT=${options.screenHeight}`,
+        ]
+      : []),
+    '--label', 'codingns.cloud-computer=true',
+    '--label', 'codingns.cloud-computer.managed=true',
+    '-v', `${options.volumePrefix}_workspace:/workspace`,
+    '-v', `${options.volumePrefix}_home:/home/box`,
+    '-v', `${options.volumePrefix}_usr_local:/usr/local`,
+    '-v', `${options.volumePrefix}_store:/computer-store`,
+    options.image,
+  ]
 }
 
 function defaultDockerRunner(
