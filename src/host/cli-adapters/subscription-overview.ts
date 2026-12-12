@@ -35,7 +35,7 @@ export type SubscriptionOverviewCandidate = CliSubscriptionOverviewCandidate
 
 export interface SubscriptionOverviewServiceOptions {
   readonly readCatalog: () => Promise<readonly CodingNsCliAdapterDescriptor[]>
-  readonly readSubscription: (adapterId: string) => Promise<CliSubscriptionUsage | null>
+  readonly readSubscription: (adapterId: string, options?: { readonly refresh?: boolean }) => Promise<CliSubscriptionUsage | null>
   readonly cacheTtlMs?: number
   readonly now?: () => number
 }
@@ -59,7 +59,7 @@ interface AdapterInFlightRecord {
  */
 export class SubscriptionOverviewService {
   private readonly readCatalog: () => Promise<readonly CodingNsCliAdapterDescriptor[]>
-  private readonly readSubscription: (adapterId: string) => Promise<CliSubscriptionUsage | null>
+  private readonly readSubscription: (adapterId: string, options?: { readonly refresh?: boolean }) => Promise<CliSubscriptionUsage | null>
   private readonly cacheTtlMs: number
   private readonly now: () => number
   private readonly adapterCache = new Map<string, AdapterCacheRecord>()
@@ -100,7 +100,7 @@ export class SubscriptionOverviewService {
       return existing.promise
     }
 
-    const request = this.fetchSingleAdapter(adapterId, options.adapterName)
+    const request = this.fetchSingleAdapter(adapterId, options.adapterName, refresh)
     this.adapterInFlight.set(adapterId, { force: refresh, promise: request })
     try {
       return await request
@@ -132,9 +132,10 @@ export class SubscriptionOverviewService {
   private async fetchSingleAdapter(
     adapterId: string,
     adapterName?: string,
+    refresh: boolean = false,
   ): Promise<CliSubscriptionOverviewAdapterResult> {
     try {
-      const usage = await this.readSubscription(adapterId)
+      const usage = await this.readSubscription(adapterId, refresh ? { refresh: true } : undefined)
       const nowMs = this.now()
       const capturedAt = new Date(nowMs).toISOString()
       const result: CliSubscriptionOverviewAdapterResult = hasDisplayableSubscriptionUsage(usage)

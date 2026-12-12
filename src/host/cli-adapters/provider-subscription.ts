@@ -64,21 +64,21 @@ export class ProviderSubscriptionService {
     this.antigravity = options.antigravityService ?? new AntigravitySubscriptionService({ ...shared, ...options.antigravity })
   }
 
-  read(adapterId: string, providerId?: string, modelId?: string): Promise<CliSubscriptionUsage | null> {
+  read(adapterId: string, providerId?: string, modelId?: string, options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
     if (adapterId === 'codebuddy-cn') adapterId = 'codebuddy'
     if (adapterId === 'dsh') return this.readDsh(providerId)
     if (adapterId === 'qoder') return this.qoder.read()
     if (adapterId === 'qoder-cn') return this.qoderCn.read()
     // Antigravity 没有自定义上游入口，始终读官方账户余量；模型决定 Gemini 与
     // Claude/GPT 两个独立配额组里读哪一组。
-    if (adapterId === 'antigravity') return this.antigravity.read({ modelId })
+    if (adapterId === 'antigravity') return this.antigravity.read({ modelId, ...(options?.refresh ? { refresh: true } : {}) })
     if (adapterId === 'zcode') return this.readZcode(providerId, modelId)
     // Grok Build 的 OAuth 登录代表官方 SuperGrok 订阅，即使本机同时保留了
     // GROK_BASE_URL/XAI_BASE_URL 之类的自定义上游配置，也必须先展示官方订阅窗口。
     // 否则自定义上游只要能返回余额，就会在官方读取器执行前截获结果。
     if (adapterId === 'grok') return this.readGrokFirst(providerId)
     if (adapterId === 'codex' || adapterId === 'claude-code' || adapterId === 'opencode' || adapterId === 'command-code' || adapterId === 'codebuddy' || adapterId === 'workbuddy') {
-      return this.readSub2ApiFirst(adapterId, providerId, modelId)
+      return this.readSub2ApiFirst(adapterId, providerId, modelId, options)
     }
     switch (adapterId) {
       case 'kimi': return this.kimi.read().then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'kimi-coding' }), ''))
@@ -117,12 +117,12 @@ export class ProviderSubscriptionService {
     return official === null || matchedProvider === undefined ? official : withProvider(official, matchedProvider, configuredSource?.baseUrl)
   }
 
-  private async readSub2ApiFirst(adapterId: string, providerId?: string, modelId?: string): Promise<CliSubscriptionUsage | null> {
+  private async readSub2ApiFirst(adapterId: string, providerId?: string, modelId?: string, options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
     // 统一分类后只调用一个读取器；已分类来源临时失败时不切换协议。
     const customUpstream = await this.readCustomUpstream(adapterId, providerId)
     if (customUpstream !== null) return customUpstream.usage
     if (adapterId === 'codex') return this.codex.read(modelId).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'openai-codex' }), ''))
-    if (adapterId === 'claude-code') return this.claudeCode.read().then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'anthropic' }), ''))
+    if (adapterId === 'claude-code') return this.claudeCode.read(options).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'anthropic' }), ''))
     if (adapterId === 'grok') return this.grok.read().then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'xai' }), ''))
     if (adapterId === 'command-code') return this.commandCode?.read() ?? null
     if (adapterId === 'codebuddy' || adapterId === 'workbuddy') return this.codebuddy.read(adapterId)
@@ -224,6 +224,10 @@ export interface ProviderSubscriptionOptions {
   readonly antigravityService?: AntigravitySubscriptionService
   /** 所有读取器共用的网络超时（毫秒）；单项服务显式给出时优先。 */
   readonly timeoutMs?: number
+}
+
+export interface SubscriptionReadOptions {
+  readonly refresh?: boolean
 }
 
 export interface SubscriptionReader { read(): Promise<CliSubscriptionUsage | null> }
@@ -548,8 +552,9 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
   private readonly timeoutMs: number
   private readonly cacheTtlMs: number
   private readonly now: () => number
-  private cached: { readonly usage: CliSubscriptionUsage; readonly freshUntil: number } | null = null
+  private cached: { readonly usage: CliSubscriptionUsage; readonly freshUntil: number; readonly authFingerprint: string } | null = null
   private backoffUntil = 0
+  private backoffFingerprint: string | null = null
 
   constructor(options: ClaudeCodeSubscriptionOptions = {}) {
     const customDirectory = options.homeDirectory ?? textValue(process.env.CLAUDE_CONFIG_DIR)
@@ -583,25 +588,37 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
     return null
   }
 
-  async read(): Promise<CliSubscriptionUsage | null> {
+  async read(options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
     if (hasThirdPartyClaudeConfig(this.homeDirectory)) {
       this.cached = null
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
       return null
     }
     const oauth = await this.readOauth()
     const token = textValue(oauth?.accessToken)
     if (token === null) {
       this.cached = null
-      return null
-    }
-    const nowMs = this.now()
-    if (this.cached !== null && (nowMs < this.cached.freshUntil || nowMs < this.backoffUntil)) {
-      return this.cached.usage
-    }
-    if (nowMs < this.backoffUntil) {
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
       return null
     }
     const accountName = this.readAccountName()
+    const authFingerprint = createHash('sha256').update(token).update('\0').update(accountName ?? '').digest('hex')
+    if (this.cached !== null && this.cached.authFingerprint !== authFingerprint) {
+      this.cached = null
+    }
+    if (this.backoffFingerprint !== null && this.backoffFingerprint !== authFingerprint) {
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
+    }
+    const nowMs = this.now()
+    if (options?.refresh !== true && this.cached !== null && (nowMs < this.cached.freshUntil || nowMs < this.backoffUntil)) {
+      return this.cached.usage
+    }
+    if (options?.refresh !== true && nowMs < this.backoffUntil) {
+      return null
+    }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -616,10 +633,13 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
           this.cached = null
+          this.backoffUntil = 0
+          this.backoffFingerprint = null
           return null
         }
         if (response.status === 429 || response.status >= 500) {
           this.backoffUntil = this.now() + parseRetryAfterMs(response.headers?.get?.('retry-after'))
+          this.backoffFingerprint = authFingerprint
           return this.cached?.usage ?? null
         }
         return this.cached?.usage ?? null
@@ -627,9 +647,11 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
       const snapshot = normalizeClaudeSnapshot(await response.json(), claudePlanType(oauth), accountName)
       if (!hasSubscriptionWindow(snapshot)) return null
       this.backoffUntil = 0
+      this.backoffFingerprint = null
       this.cached = {
         usage: snapshot,
         freshUntil: this.now() + Math.max(0, this.cacheTtlMs),
+        authFingerprint,
       }
       return snapshot
     } catch {

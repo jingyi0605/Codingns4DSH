@@ -14,6 +14,7 @@ import { antigravityCommandEnvironment, spawnAntigravity } from './antigravity-u
 import { resolveAntigravityModelId } from './model-catalog.js'
 
 const USAGE_CACHE_MS = 15 * 60_000
+const EXHAUSTED_USAGE_CACHE_MS = 60_000
 const FAILURE_BACKOFF_MS = 10 * 60_000
 const TIMEOUT_BACKOFF_MS = 60_000
 const MAX_BACKOFF_MS = 6 * 60 * 60_000
@@ -28,6 +29,7 @@ const WINDOW_KIND_ORDER: Readonly<Record<CliSubscriptionQuotaWindowKind, number>
 
 export interface AntigravitySubscriptionReadOptions {
   readonly modelId?: string | undefined
+  readonly refresh?: boolean | undefined
 }
 
 export interface AntigravitySubscriptionOptions {
@@ -101,8 +103,29 @@ export class AntigravitySubscriptionService {
     if (this.lifetime.signal.aborted) return
     const normalized = textValue(planType)
     if (normalized === null) return
+    const previousPlan = this.cached?.planType ?? this.observedPlanType
+    if (this.cached !== null && previousPlan !== null && previousPlan !== normalized) {
+      this.nextReadAt = 0
+      this.failures = 0
+    }
     this.observedPlanType = normalized
     this.observedPlanAt = this.now()
+  }
+
+  /**
+   * Expire cached quota freshness so the next read re-queries `agy /usage`.
+   * Keeps the previous snapshot intact until the new query finishes so account switches
+   * can still compare `accountName` and clear stale passively observed tiers.
+   */
+  invalidate(options: { readonly onlyIfExhausted?: boolean } = {}): boolean {
+    if (this.lifetime.signal.aborted) return false
+    if (options.onlyIfExhausted === true && this.cached !== null && !hasExhaustedQuota(this.cached)) {
+      return false
+    }
+    const invalidated = this.nextReadAt > 0 || this.failures > 0
+    this.nextReadAt = 0
+    this.failures = 0
+    return invalidated
   }
 
   async read(options: AntigravitySubscriptionReadOptions = {}): Promise<CliSubscriptionUsage | null> {
@@ -111,7 +134,8 @@ export class AntigravitySubscriptionService {
       const snapshot = await this.pending
       return snapshot === null || this.lifetime.signal.aborted ? null : this.buildUsage(snapshot, options.modelId)
     }
-    if (this.now() < this.nextReadAt) {
+    const nowMs = this.now()
+    if (options.refresh !== true && nowMs < this.nextReadAt && !hasExpiredExhaustedWindow(this.cached, nowMs)) {
       return this.cached === null ? null : this.buildUsage(this.cached, options.modelId)
     }
     this.pending = this.readQuotaFromCli()
@@ -181,9 +205,10 @@ export class AntigravitySubscriptionService {
         this.observedPlanType = null
         this.observedPlanAt = 0
       }
+      const nextSnapshot: QuotaSnapshot = { groups, accountName, planType, capturedAt }
       this.failures = 0
-      this.nextReadAt = capturedAt + USAGE_CACHE_MS
-      this.cached = { groups, accountName, planType, capturedAt }
+      this.nextReadAt = capturedAt + (hasExhaustedQuota(nextSnapshot) ? EXHAUSTED_USAGE_CACHE_MS : USAGE_CACHE_MS)
+      this.cached = nextSnapshot
       return this.cached
     } catch {
       return this.lifetime.signal.aborted ? null : this.fail()
@@ -278,6 +303,15 @@ export class AntigravitySubscriptionService {
     if (explicit !== undefined && explicit !== '' && explicit !== 'provider-default') return explicit.toLowerCase()
     return this.resolveModelId(modelId)
   }
+}
+
+function hasExhaustedQuota(snapshot: QuotaSnapshot | null): boolean {
+  return snapshot !== null && snapshot.groups.some((group) => group.windows.some((window) => window.remainingFraction <= 0))
+}
+
+function hasExpiredExhaustedWindow(snapshot: QuotaSnapshot | null, nowMs: number): boolean {
+  return snapshot !== null && snapshot.groups.some((group) => group.windows.some((window) =>
+    window.remainingFraction <= 0 && window.resetsAt !== null && window.resetsAt * 1000 <= nowMs))
 }
 
 function isAntigravityUsageRefusal(stdout: string, stderr: string): boolean {

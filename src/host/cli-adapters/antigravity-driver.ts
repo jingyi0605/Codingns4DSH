@@ -165,6 +165,8 @@ export interface AntigravityDriverOptions {
   readonly resolveEffort?: () => string | null
   /** Optional hook notified when a native ACP session reports `_meta.antigravity.tier`. */
   readonly onPlanTypeObserved?: (planType: string) => void
+  /** Optional hook notified when native Antigravity auth recovers or a native turn completes. */
+  readonly onNativeActivity?: (kind: 'turn-completed' | 'auth-recovered') => void
 }
 
 export class AntigravityDriver extends StandardStreamDriver implements CodingNsCliDriver {
@@ -186,6 +188,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
   private readonly autoUpdater: Pick<AntigravityAutoUpdater, 'check' | 'dispose'>
   private readonly resolveEffort: () => string | null
   private readonly onPlanTypeObserved: ((planType: string) => void) | undefined
+  private readonly onNativeActivity: ((kind: 'turn-completed' | 'auth-recovered') => void) | undefined
   private readonly acp: AcpCliDriver
   private readonly readToolDetail: (request: AntigravityToolDetailRequest) => AntigravityToolDetail | null
   private readonly readRequestSamples: (providerSessionId: string, afterStepIndex: number | 'latest') => AntigravityRequestSamples | null
@@ -218,6 +221,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     this.autoUpdater = options.autoUpdater ?? new AntigravityAutoUpdater(this.runSpawn)
     this.resolveEffort = options.resolveEffort ?? (() => resolveAntigravityEffort())
     this.onPlanTypeObserved = options.onPlanTypeObserved
+    this.onNativeActivity = options.onNativeActivity
     this.acp = new AcpCliDriver({
       id: 'antigravity',
       name: 'Antigravity',
@@ -356,6 +360,9 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
           if (event.type === 'finish') {
             for (const pending of scope.pendingInputs.values()) yield pending
             scope.pendingInputs.clear()
+            if (prepared.magpieRoute !== true && event.reason === 'stop') {
+              this.onNativeActivity?.('turn-completed')
+            }
           }
           yield event
         }
@@ -433,7 +440,12 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
           }
         }
         // finish 之后 DSH 不再接收样本，必须在它之前把本回合剩余的调用结算出去。
-        if (event.type === 'finish') yield* flushPerformance()
+        if (event.type === 'finish') {
+          yield* flushPerformance()
+          if (acpInput.magpieRoute !== true && event.reason === 'stop') {
+            this.onNativeActivity?.('turn-completed')
+          }
+        }
         if (event.type === 'tool-event' && providerSessionId && event.callId && (event.status === 'completed' || event.status === 'failed')) {
           const detail = this.readToolDetail({ providerSessionId, callId: event.callId, toolName: event.toolName })
           if (detail !== null) {
@@ -473,6 +485,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
       const reason = error instanceof Error ? error.message : String(error)
       throw new Error(`Antigravity 登录已失效，请在终端运行 agy 重新登录 Google 账号后再试。（${reason}）`, { cause: error })
     }
+    this.onNativeActivity?.('auth-recovered')
     return true
   }
 

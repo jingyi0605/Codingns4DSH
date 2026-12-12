@@ -166,7 +166,7 @@ export function createCliAdaptersFeature(options: {
       let subscriptions: Pick<ProviderSubscriptionService, 'read' | 'reset'> = options.subscriptions ?? buildSubscriptions(context.services.settings?.get())
       const subscriptionOverview = new SubscriptionOverviewService({
         readCatalog: () => registry.catalog(),
-        readSubscription: (adapterId) => subscriptions.read(adapterId),
+        readSubscription: (adapterId, readOptions) => subscriptions.read(adapterId, undefined, undefined, readOptions),
       })
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
       let savedMagpieCommand: string | null = null
@@ -261,6 +261,11 @@ export function createCliAdaptersFeature(options: {
         new AntigravityDriver({
           magpieCommand: () => magpieCommand,
           onPlanTypeObserved: (planType) => antigravitySubscription.observePlanType(planType),
+          onNativeActivity: (kind) => {
+            if (antigravitySubscription.invalidate({ onlyIfExhausted: kind === 'turn-completed' })) {
+              subscriptionOverview.invalidate()
+            }
+          },
         }),
         new DoubaoAppDriver(),
       ], context.services.settings?.get().agentAdapters, {
@@ -690,7 +695,13 @@ export function createCliAdaptersFeature(options: {
               }
             }
             requestSignal.throwIfAborted()
-            const providerUsage = await subscriptions.read(subscription.adapterId, subscription.providerId, subscription.modelId)
+            const providerUsage = await subscriptions.read(
+              subscription.adapterId,
+              subscription.providerId,
+              subscription.modelId,
+              subscription.refresh ? { refresh: true } : undefined,
+            )
+            if (subscription.refresh) subscriptionOverview.invalidate()
             return { providerUsage, magpie: null }
           }
           case 'subscription/overview': {
@@ -1792,14 +1803,15 @@ function readAdapterId(value: unknown): string {
   return record.adapterId.trim()
 }
 
-function readSubscriptionRequest(value: unknown): { adapterId: string; sessionId?: string; providerId?: string; modelId?: string; includeRoute: boolean } {
+function readSubscriptionRequest(value: unknown): { adapterId: string; sessionId?: string; providerId?: string; modelId?: string; includeRoute: boolean; refresh: boolean } {
   const record = asRecord(value)
-  if (record === null || record.adapterId === undefined) return { adapterId: 'command-code', includeRoute: false }
+  if (record === null || record.adapterId === undefined) return { adapterId: 'command-code', includeRoute: false, refresh: false }
   const adapterId = readAdapterId(value)
   return {
     adapterId,
     ...(typeof record.sessionId === 'string' && record.sessionId.trim() !== '' ? { sessionId: record.sessionId.trim() } : {}),
     includeRoute: record.includeRoute === true,
+    refresh: record.refresh === true,
     ...(typeof record.providerId === 'string' && record.providerId.trim() !== '' ? { providerId: record.providerId.trim() } : {}),
     // Antigravity 用会话模型区分 Gemini 与 Claude/GPT 两个独立配额组。
     ...(typeof record.modelId === 'string' && record.modelId.trim() !== '' ? { modelId: record.modelId.trim() } : {}),
