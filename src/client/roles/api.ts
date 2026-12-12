@@ -5,6 +5,10 @@ import type {
   RoleInstructionsGenerateResult,
   RoleAvatarUploadRequest,
   RoleAvatarUploadResult,
+  RoleUpdateApprovalPendingResult,
+  RoleUpdateApprovalResolveRequest,
+  RoleUpdateApprovalResolveResult,
+  RoleUpdateApprovalWatchRequest,
   RolesDeleteResult,
   RolesGetResult,
   RolesListResult,
@@ -86,4 +90,27 @@ export async function generateRoleInstructionsRpc(
   signal?: AbortSignal,
 ): Promise<RoleInstructionsGenerateResult> {
   return callRolesRpc<RoleInstructionsGenerateResult>(rpc, 'roles/instructions/generate', request, signal)
+}
+
+export async function listPendingRoleApprovalsRpc(
+  rpc: CodingNsRpcClient,
+  signal?: AbortSignal,
+): Promise<RoleUpdateApprovalPendingResult> {
+  return callRolesRpc<RoleUpdateApprovalPendingResult>(rpc, 'roles/approval/pending', {}, signal)
+}
+
+export async function watchPendingRoleApprovalsRpc(
+  rpc: CodingNsRpcClient,
+  request: RoleUpdateApprovalWatchRequest = {},
+  signal?: AbortSignal,
+): Promise<RoleUpdateApprovalPendingResult> {
+  return callRolesRpc<RoleUpdateApprovalPendingResult>(rpc, 'roles/approval/watch', request, signal)
+}
+
+export async function resolveRoleApprovalRpc(
+  rpc: CodingNsRpcClient,
+  request: RoleUpdateApprovalResolveRequest,
+  signal?: AbortSignal,
+): Promise<RoleUpdateApprovalResolveResult> {
+  return callRolesRpc<RoleUpdateApprovalResolveResult>(rpc, 'roles/approval/resolve', request, signal)
 }

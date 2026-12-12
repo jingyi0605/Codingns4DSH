@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import type { CodingNsClientFeatureModule, FeaturePanelProps } from './types.js'
 import { resolveCodingNsTranslator, useCodingNsTranslator } from '../locale.js'
 import { clearAgentRolesCache, refreshAgentRoles } from '../roles/store.js'
+import { mountRoleApprovalModalHost } from '../roles/role-approval-modal.js'
 import { dshSettingsNoteStyle } from '../theme.js'
 
 const fallbackT = resolveCodingNsTranslator()
@@ -42,6 +43,9 @@ export const agentRolesFeature: CodingNsClientFeatureModule = {
       })
       if (typeof disposeEvent === 'function') context.resources.add(disposeEvent as () => void)
     }
+
+    const approvalHost = mountRoleApprovalModalHost({ rpc, locale, uiContext })
+    context.resources.add(() => approvalHost.dispose())
 
     context.resources.add(() => clearAgentRolesCache())
   },
