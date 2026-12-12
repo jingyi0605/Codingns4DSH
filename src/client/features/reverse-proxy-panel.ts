@@ -26,6 +26,17 @@ import {
 import { useCodingNsTranslator } from '../locale.js'
 import { backdropPointerDownHandler } from '../popup-dismiss.js'
 import { uiFontSize } from '../font-scale.js'
+import {
+  RELAY_HOST_ACCESS_LABEL_KEYS,
+  relayErrorMessageKey,
+  resolveRelayHostAccess,
+  type RelayErrorContext,
+  type RelayHostAccessState,
+  type RelayHostDeviceStatus,
+} from './relay-access-status.js'
+
+/** 设置页打开期间刷新本机接入状态的间隔；只读本机 Host，不访问中转服务。 */
+const HOST_ACCESS_REFRESH_MS = 10_000
 
 /**
  * 「中转访问服务」卡片的设置面板：Control API 地址、登录和 DSH 独立设备。
@@ -50,6 +61,7 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
   const [busy, setBusy] = useState(false)
   const [h5UrlCopied, setH5UrlCopied] = useState(false)
+  const [hostAccess, setHostAccess] = useState<RelayHostAccessState | null>(null)
 
   // 设置快照更新与写入互相触发时必须能收敛：同一个目标地址只写入一次，
   // 否则一旦 Host 规范化或拒绝写入，就会形成 effect → publish → effect 的
@@ -80,16 +92,48 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
   useEffect(() => {
     if (!enabled || auth.status !== 'authenticated') return
     void loadDevicesInternal().catch((error: unknown) => {
-      notify({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+      notify({ kind: 'error', message: errorMessage(error) })
     })
   }, [auth.status, enabled, rpc])
 
-  const run = async (operation: () => Promise<void>): Promise<void> => {
+  const errorMessage = (error: unknown, context: RelayErrorContext = 'session'): string => {
+    const key = relayErrorMessageKey(error, context)
+    if (key !== null) return t(key)
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  // 本机是否真的连着中转服务，以 Host 运行时为准；设备列表里的 online 来自
+  // 中转服务的心跳记录，会滞后几十秒，不能用来判断“现在能不能访问”。
+  const readHostAccess = async (): Promise<RelayHostAccessState> => {
+    const status = await callCodingNsRpc<RelayHostDeviceStatus>(rpc, 'auth/dsh/device/status', {})
+    const next = resolveRelayHostAccess(status)
+    setHostAccess(next)
+    return next
+  }
+
+  useEffect(() => {
+    if (!enabled || auth.status !== 'authenticated') {
+      setHostAccess(null)
+      return
+    }
+    let active = true
+    const refresh = (): void => {
+      void readHostAccess().catch(() => { if (active) setHostAccess(null) })
+    }
+    refresh()
+    const timer = setInterval(refresh, HOST_ACCESS_REFRESH_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [auth.status, enabled, rpc])
+
+  const run = async (operation: () => Promise<void>, context: RelayErrorContext = 'session'): Promise<void> => {
     setBusy(true)
     try {
       await operation()
     } catch (error) {
-      notify({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+      notify({ kind: 'error', message: errorMessage(error, context) })
     } finally {
       setBusy(false)
     }
@@ -109,7 +153,7 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
     setAuth(next)
     setH5UrlCopied(false)
     notify({ kind: 'success', message: t('relay.loginSuccess') })
-  })
+  }, 'login')
 
   const logout = (): Promise<void> => run(async () => {
     await callCodingNsRpc(rpc, 'auth/logout', {})
@@ -117,7 +161,18 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
     setDevices(null)
     setSelectedDeviceId('')
     setH5UrlCopied(false)
+    setHostAccess(null)
     notify({ kind: 'success', message: t('relay.loggedOut') })
+  })
+
+  const reconnectHost = (): Promise<void> => run(async () => {
+    await callCodingNsRpc(rpc, 'auth/dsh/device/start', {})
+    if (await readHostAccess() !== 'online') {
+      notify({ kind: 'error', message: t('relay.reconnectFailed') })
+      return
+    }
+    notify({ kind: 'success', message: t('relay.reconnectSuccess') })
+    await loadDevicesInternal()
   })
 
   const copyH5LoginUrl = async (): Promise<void> => {
@@ -177,7 +232,7 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
   const chooseControlBaseUrl = (value: string): void => {
     setControlBaseUrl(value)
     void settings.set(CODINGNS_CONTROL_BASE_URL_FIELD, value).catch((error: unknown) => {
-      notify({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+      notify({ kind: 'error', message: errorMessage(error) })
     })
   }
 
@@ -190,6 +245,12 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
     : selectedDevice.online && selectedDevice.status === 'active'
       ? { label: t('relay.online'), color: dshThemeColor.success }
       : { label: t('relay.offline'), color: dshThemeColor.error }
+  const hostAccessColor = hostAccess === 'online'
+    ? dshThemeColor.success
+    : hostAccess === 'recovering'
+      ? dshThemeColor.warning
+      : hostAccess === 'offline' ? dshThemeColor.error : dshThemeColor.labelTertiary
+  const hostAccessLabel = hostAccess === null ? t('relay.hostAccessChecking') : t(RELAY_HOST_ACCESS_LABEL_KEYS[hostAccess])
 
   return createElement(
     'div',
@@ -238,6 +299,13 @@ export function ReverseProxyPanel({ services, enabled, snapshot, notify }: Featu
         createElement('div', { style: { marginTop: 4, opacity: 0.7 } }, t('relay.dshVersion', { value: selectedDevice?.dshVersion ?? t('relay.unknown') })),
         createElement('div', { style: { marginTop: 4, opacity: 0.7 } }, t('relay.computerName', { value: selectedDevice?.computerName ?? t('relay.unknown') })),
         createElement('div', { style: { marginTop: 4, opacity: 0.7 } }, t('relay.host', { value: selectedDeviceId || t('relay.unbound') })),
+        createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 10, minWidth: 0, flexWrap: 'wrap' } },
+          createElement('span', { role: 'status', 'aria-live': 'polite', style: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+            createElement('span', { 'aria-hidden': true, style: { width: 7, height: 7, flex: '0 0 auto', borderRadius: '50%', background: hostAccessColor } }),
+            t('relay.hostAccess', { value: hostAccessLabel }),
+          ),
+          hostAccess !== null && hostAccess !== 'online' && createElement('button', { type: 'button', disabled: controlsDisabled || busy, onClick: () => void reconnectHost(), style: { ...buttonStyle, flex: '0 0 auto' } }, busy ? t('relay.reconnecting') : t('relay.reconnect')),
+        ),
       ),
       createElement('div', { style: dshSettingsNoteStyle },
         createElement('strong', undefined, t('relay.h5LoginAddress')),
@@ -315,7 +383,8 @@ async function callCodingNsRpc<T>(rpc: CodingNsRpcClient, endpoint: string, payl
     if (!/HTTP (?:404|405)\b/u.test(message)) throw error
     response = await rpc.call('/api', `codingns/${endpoint}`, payload)
   }
-  if (!response.ok) throw new Error(response.error.message)
+  // 保留 Host 的稳定错误码，面板据此换成用户能看懂的文案。
+  if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code })
   return response.value as T
 }
 
