@@ -10,7 +10,7 @@ import type { FeaturePanelProps, CodingNsClientFeatureModule, CodingNsRpcClient 
 import type { CliManagementOperation, ZcodeInstallDirectoryResult } from '../../shared/contracts/cli-management.js'
 import type { PeerHostClientRecord } from '../../shared/contracts/peer-host.js'
 import { createVirtualSessionId } from '../../shared/contracts/peer-host.js'
-import { normalizeSubagentBridgeSettings, SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS } from '../../shared/contracts/config.js'
+import { normalizeSubagentBridgeSettings, normalizeSubscriptionUsageSettings, SUBAGENT_BRIDGE_MAX_CONCURRENT_LIMITS } from '../../shared/contracts/config.js'
 import { adapterDetectionLabel, callCliRpc, catalogRefreshErrorMessage, errorMessage } from '../cli-catalog.js'
 import { dshFormRootStyle, dshSettingsButtonStyle, dshSettingsFieldStyle, dshSettingsHelpStyle, dshSettingsListRowStyle, dshThemeColor } from '../theme.js'
 import { useCodingNsTranslator } from '../locale.js'
@@ -18,6 +18,7 @@ import { CliSettingsDialog } from '../cli-settings-dialog.js'
 import { registerExternalToolStreamUi } from '../external-tool-stream.js'
 import { readNativeTranslationDefault } from '../native-translation-default.js'
 import { startContextBreakdownDom } from '../context-breakdown-dom.js'
+import { startEnvironmentSubscriptionStrip } from '../environment-subscription-strip.js'
 import { fetchSessionAdapters, replaceSessionAdapters, sessionAdapterId, subscribeSessionAdapters } from '../session-adapter-cache.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { SessionPerformancePresentation } from '../../dsh-capabilities/client/session-performance-adapter.js'
@@ -129,6 +130,14 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
       },
     })
     context.resources.add(() => contextBreakdownDom.dispose())
+    const envSubscriptionStrip = startEnvironmentSubscriptionStrip({
+      rpc: context.services.rpc,
+      ...(context.services.locale === undefined ? {} : { locale: context.services.locale }),
+      getRefreshIntervalMins: () => normalizeSubscriptionUsageSettings(
+        context.services.settings.getSnapshot().value?.subscriptionUsage,
+      ).refreshIntervalMins,
+    })
+    context.resources.add(() => envSubscriptionStrip.dispose())
     // `/委派` 只依赖 DSH 的 commandUi 契约；服务缺失时该模块内部降级为不注册，
     // 因此这里不把它挂在 slots 可用性之后。
     const uiContext = context.services.uiContext

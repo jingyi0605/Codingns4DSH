@@ -220,6 +220,15 @@ export const en: Record<string, string> = {
   'usage.magpieViewRequests': 'View requests',
   'usage.magpieRequestsTitle': 'Magpie requests',
   'usage.magpieRequestsClose': 'Close',
+  'usage.overviewTitle': 'Account quotas',
+  'usage.overviewRemainingTag': 'Remaining',
+  'usage.overviewRefresh': 'Refresh quotas',
+  'usage.overviewTriggerLabel': 'View all adapter subscription quotas',
+  'usage.overviewResetsSoon': 'Resets soon',
+  'usage.overviewWindowFiveHourShort': '5h',
+  'usage.overviewWindowWeeklyShort': 'Weekly',
+  'usage.overviewWindowMonthlyShort': 'Monthly',
+  'usage.overviewEmpty': 'No active subscription quotas',
 }
 
 export const zh: Record<string, string> = {
@@ -438,4 +447,13 @@ export const zh: Record<string, string> = {
   'usage.magpieViewRequests': '查看请求',
   'usage.magpieRequestsTitle': 'Magpie 请求',
   'usage.magpieRequestsClose': '关闭',
+  'usage.overviewTitle': '账号额度',
+  'usage.overviewRemainingTag': '剩余',
+  'usage.overviewRefresh': '刷新额度',
+  'usage.overviewTriggerLabel': '查看全部适配器订阅余量',
+  'usage.overviewResetsSoon': '即将重置',
+  'usage.overviewWindowFiveHourShort': '5 小时',
+  'usage.overviewWindowWeeklyShort': '周额度',
+  'usage.overviewWindowMonthlyShort': '月额度',
+  'usage.overviewEmpty': '暂无可用订阅额度',
 }
