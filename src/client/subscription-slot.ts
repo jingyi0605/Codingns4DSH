@@ -78,10 +78,25 @@ function usageCache(rpc: CodingNsRpcClient): UsageCache {
   return cache
 }
 
-/** 重置影响同一账号的所有模型额度，不能只删除不含模型的旧缓存键。 */
+/** 重置或切换账号影响同一账号的所有模型额度，同时兼容旧管道键与当前 JSON 数组键。 */
 export function invalidateSubscriptionUsageCache(cache: Pick<UsageCache, 'keys' | 'delete'>, adapterId: string, providerId: string | null): void {
-  const prefix = `${adapterId}|${providerId ?? ''}|`
-  for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key)
+  const normalizedProvider = providerId ?? ''
+  const legacyPrefix = `${adapterId}|${normalizedProvider}|`
+  for (const key of cache.keys()) {
+    if (key.startsWith(legacyPrefix)) {
+      cache.delete(key)
+      continue
+    }
+    if (!key.startsWith('[')) continue
+    try {
+      const parsed = JSON.parse(key)
+      if (Array.isArray(parsed) && parsed[0] === adapterId && parsed[1] === normalizedProvider) {
+        cache.delete(key)
+      }
+    } catch {
+      // Ignore non-JSON cache keys.
+    }
+  }
 }
 
 function loadUsage(rpc: CodingNsRpcClient, key: string, payload: unknown): Promise<CliSubscriptionSnapshot | null> {
@@ -96,8 +111,8 @@ function loadUsage(rpc: CodingNsRpcClient, key: string, payload: unknown): Promi
   return request
 }
 
-/** 图标重置按钮的悬停/按下/聚焦/禁用只能由注入样式表表达，内联样式无法命中伪类。 */
-const RESET_BUTTON_CSS = '.codingns4dsh-subscription-reset{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;padding:0;border:1px solid var(--dsw-alias-border-l2,#d9d9d9);border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,GrayText);cursor:pointer;transition:background .15s ease,color .15s ease}.codingns4dsh-subscription-reset:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,CanvasText)}.codingns4dsh-subscription-reset:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,rgba(127,127,127,.14))}.codingns4dsh-subscription-reset:focus-visible{outline:none;box-shadow:0 0 0 var(--dsw-focus-ring-width,2px) var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#1677ff))}.codingns4dsh-subscription-reset:disabled{opacity:.4;cursor:not-allowed}@media (prefers-reduced-motion: reduce){.codingns4dsh-subscription-reset{transition:none}}'
+/** 图标重置与刷新按钮的悬停/按下/聚焦/禁用只能由注入样式表表达，内联样式无法命中伪类。 */
+const RESET_BUTTON_CSS = '.codingns4dsh-subscription-reset{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;padding:0;border:1px solid var(--dsw-alias-border-l2,#d9d9d9);border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,GrayText);cursor:pointer;transition:background .15s ease,color .15s ease}.codingns4dsh-subscription-reset:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,CanvasText)}.codingns4dsh-subscription-reset:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,rgba(127,127,127,.14))}.codingns4dsh-subscription-reset:focus-visible{outline:none;box-shadow:0 0 0 var(--dsw-focus-ring-width,2px) var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#1677ff))}.codingns4dsh-subscription-reset:disabled{opacity:.4;cursor:not-allowed}.codingns4dsh-subscription-refresh{display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,GrayText);cursor:pointer;transition:background .15s ease,color .15s ease}.codingns4dsh-subscription-refresh:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,CanvasText)}.codingns4dsh-subscription-refresh:focus-visible{outline:none;box-shadow:0 0 0 var(--dsw-focus-ring-width,2px) var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#1677ff))}.codingns4dsh-subscription-refresh:disabled{opacity:.5;cursor:default}@keyframes codingns4dsh-subscription-spin{to{transform:rotate(360deg)}}.codingns4dsh-subscription-refresh[data-busy="true"] svg{animation:codingns4dsh-subscription-spin .9s linear infinite}@media (prefers-reduced-motion: reduce){.codingns4dsh-subscription-reset,.codingns4dsh-subscription-refresh{transition:none}.codingns4dsh-subscription-refresh[data-busy="true"] svg{animation:none}}'
 const MAGPIE_ROUTE_CSS = '@keyframes codingns4dsh-magpie-route-pulse{0%{transform:translateY(-120%);opacity:0}20%{opacity:1}80%{opacity:1}100%{transform:translateY(320%);opacity:0}}@keyframes codingns4dsh-magpie-route-breathe{0%,100%{box-shadow:0 0 0 0 rgba(22,119,255,0)}50%{box-shadow:0 0 0 4px rgba(22,119,255,.16)}}@keyframes codingns4dsh-magpie-route-step{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}.codingns4dsh-magpie-route-pulse{animation:codingns4dsh-magpie-route-pulse 1.8s ease-in-out infinite}.codingns4dsh-magpie-route-node-active{animation:codingns4dsh-magpie-route-breathe 2s ease-in-out infinite}.codingns4dsh-magpie-route-step{animation:codingns4dsh-magpie-route-step .38s cubic-bezier(.2,.75,.25,1) both;transition:background .16s ease}.codingns4dsh-magpie-route-step:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.07))}.codingns4dsh-magpie-route-step:hover .codingns4dsh-magpie-route-node{box-shadow:0 0 0 1px var(--dsw-alias-state-business-primary,#1677ff),0 0 0 4px rgba(22,119,255,.1)}.codingns4dsh-magpie-route-node{transition:box-shadow .16s ease}.codingns4dsh-magpie-tab:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#1677ff)) inset}@media (prefers-reduced-motion:reduce){.codingns4dsh-magpie-route-pulse,.codingns4dsh-magpie-route-node-active,.codingns4dsh-magpie-route-step,.codingns4dsh-magpie-route-node{animation:none;transition:none}}'
 
 const MAGPIE_REQUESTS_CSS = '.codingns4dsh-magpie-route-requests:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,CanvasText)}.codingns4dsh-magpie-route-requests:focus-visible,.codingns4dsh-magpie-requests-close:focus-visible,.codingns4dsh-magpie-requests-retry:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#1677ff))}.codingns4dsh-magpie-requests-close:hover,.codingns4dsh-magpie-requests-retry:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,CanvasText)}.codingns4dsh-magpie-requests-dialog:focus,.codingns4dsh-magpie-requests-dialog:focus-visible{outline:none}.codingns4dsh-magpie-requests-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}.codingns4dsh-magpie-requests-view{display:block!important;width:100%;height:auto!important;min-height:0;padding-left:0!important;background:transparent}.codingns4dsh-magpie-requests-view .codingns-magpie-view{max-width:none;padding:0}@media (max-width:768px){.codingns4dsh-magpie-requests-overlay{align-items:flex-end!important;padding:12px!important}.codingns4dsh-magpie-requests-dialog{width:100%!important;max-height:78vh!important;max-height:78dvh!important}}@media (prefers-reduced-motion:reduce){.codingns4dsh-magpie-route-requests{transition:none}}'
@@ -182,6 +197,7 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
   // Agent-native session bindings are written by Host during a turn. Refresh
   // at turn state changes so a snapshot loaded before the binding is not kept.
   const modelSelectionRevision = props.useSession?.((value) => JSON.stringify([value.modelSelection, value.running]))
+  const sessionRunning = readSessionRunningState(modelSelectionRevision)
   // Agent、模型或 Provider 切换可能只改变 Host 侧会话配置，DSH 会话快照不一定会更新；
   // 订阅适配器缓存的通知才能真正触发重新查询，否则底部会一直显示旧上游的数据。
   const [adapterRevision, bumpAdapterRevision] = useState(0)
@@ -189,6 +205,16 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
   openRef.current = open
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
+  const previousRunningRef = useRef(sessionRunning)
+  const turnCompletedBypassRef = useRef(false)
+  const forceHostRefreshRef = useRef(false)
+  if (previousRunningRef.current && !sessionRunning) {
+    turnCompletedBypassRef.current = true
+    if (isProviderUsageExhausted(snapshotRef.current?.providerUsage)) {
+      forceHostRefreshRef.current = true
+    }
+  }
+  previousRunningRef.current = sessionRunning
   const hasMagpieSnapshot = snapshot?.magpie != null
   useEffect(() => subscribeSessionAdapters(() => { bumpAdapterRevision((value) => value + 1) }), [])
 
@@ -317,6 +343,10 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
     const refresh = async (signal: AbortSignal): Promise<boolean | void> => {
       let routeSignal: AbortSignal | undefined
       let routeChanged = false
+      const bypassClientCache = turnCompletedBypassRef.current
+      const forceRefresh = forceHostRefreshRef.current
+      turnCompletedBypassRef.current = false
+      forceHostRefreshRef.current = false
       setLoading(true)
       try {
         // 订阅入口必须读取当前会话的真实 Provider；模型选择器切换后不能复用
@@ -360,10 +390,16 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
         // 容易把历史日志投影到当前站点；每次刷新都重新读取，Sub2API 仍复用原缓存。
         // Antigravity 的订阅等级由原生 ACP 会话被动回填到 Host 内存缓存；尚未拿到等级时
         // 允许回读 Host 缓存（不触发新的 `agy /usage`），拿到后恢复 Client 缓存。
-        const canReuseCachedUsage = cached !== undefined
+        // 当额度已耗尽（0%）时缩短客户端缓存窗口，且回合结束或显式刷新时绕过旧缓存，
+        // 避免切换账号后工具栏长期停留在旧账号。
+        const cachedExhausted = isProviderUsageExhausted(cached?.usage.providerUsage)
+        const effectiveIntervalMins = cachedExhausted && intervalMins > 0 ? Math.min(intervalMins, 1) : intervalMins
+        const canReuseCachedUsage = !bypassClientCache
+          && !forceRefresh
+          && cached !== undefined
           && cached.usage.providerUsage?.provider?.capability !== 'new-api'
           && !(adapterId === 'antigravity' && cached.usage.providerUsage?.planType === null)
-        if (!includeRoute && canReuseCachedUsage && isSubscriptionUsageFresh(cached.capturedAt, Date.now(), intervalMins)) {
+        if (!includeRoute && canReuseCachedUsage && isSubscriptionUsageFresh(cached.capturedAt, Date.now(), effectiveIntervalMins)) {
           if (active) setSnapshot(cached.usage)
           return
         }
@@ -373,17 +409,22 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
           ...(selection.providerId ? { providerId: selection.providerId } : {}),
           ...(selection.modelId ? { modelId: selection.modelId } : {}),
           ...(includeRoute ? { includeRoute: true } : {}),
+          ...(forceRefresh ? { refresh: true } : {}),
         }
         routeSignal = includeRoute ? routeRefreshControllerRef.current?.signal : undefined
         const requestSignal = routeSignal === undefined ? signal : AbortSignal.any([signal, routeSignal])
-        const next = includeRoute
+        const next = includeRoute || forceRefresh
           ? normalizeSubscriptionSnapshot(await callCliRpc<unknown>(props.rpc, 'subscription', payload, requestSignal))
           : await loadUsage(props.rpc, cacheKey, payload)
         // A route-only refresh is supplementary. A transient Host/Web failure
         // may return an empty or official-only subscription payload even though
         // the previous Magpie snapshot is still valid. Do not let that second
         // read erase the visible Magpie subscription entry.
-        const retained = includeRoute ? retainMagpieAfterRouteRefresh(snapshotRef.current, next) : next
+        const retained = includeRoute
+          ? retainMagpieAfterRouteRefresh(snapshotRef.current, next)
+          : forceRefresh && next === null && !routeChanged && snapshotRef.current !== null
+            ? snapshotRef.current
+            : next
         if (retained !== null) subscriptionUsageCache.set(cacheKey, { usage: retained, capturedAt: Date.now() })
         upstreamUnresolved = shouldResolveMagpieQuota(retained?.magpie)
         if (active) setSnapshot(retained)
@@ -438,11 +479,33 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
     }
   }, [shouldLoadMagpieRoute, hasMagpieSnapshot])
 
+  // When an official subscription quota is exhausted (0%), opening the popover
+  // immediately re-queries Host once so an account switch is reflected without waiting.
+  const providerUsageExhausted = !hasMagpieSnapshot && isProviderUsageExhausted(snapshot?.providerUsage)
+  const exhaustedOpenRefreshedRef = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      exhaustedOpenRefreshedRef.current = false
+      return
+    }
+    if (!providerUsageExhausted || exhaustedOpenRefreshedRef.current) return
+    exhaustedOpenRefreshedRef.current = true
+    forceHostRefreshRef.current = true
+    void refreshRef.current?.({ afterPending: true })
+  }, [open, providerUsageExhausted])
+
   useEffect(() => {
     if (!eligible || snapshot === null) return
     const timer = globalThis.setInterval(() => setClock(Date.now()), 60_000)
     return () => globalThis.clearInterval(timer)
   }, [eligible, snapshot])
+
+  const requestManualRefresh = (): void => {
+    if (loading) return
+    forceHostRefreshRef.current = true
+    if (adapterId !== null) invalidateSubscriptionUsageCache(subscriptionUsageCache, adapterId, providerId)
+    void refreshRef.current?.({ afterPending: true })
+  }
 
   const closeResetDialog = (): void => {
     if (resetPending) return
@@ -657,7 +720,15 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
           : sub2api !== undefined ? t('usage.todayCostShort', { amount: formatSub2ApiMoney(sub2api.today.cost, sub2api.unit) }) : deepseek !== undefined || providerBalance?.r4 !== undefined ? t('usage.accountBalance') : isNewApiProvider ? providerName : providerBalancePlan ?? t('usage.officialRemaining'),
       ),
     ),
-    open && createElement(SubscriptionPopover, { usage, providerName, t, nowMs: clock, reset: resetRequest }),
+    open && createElement(SubscriptionPopover, {
+      usage,
+      providerName,
+      t,
+      nowMs: clock,
+      reset: resetRequest,
+      refreshing: loading,
+      onRefresh: requestManualRefresh,
+    }),
     resetOpen && createElement(ResetConfirmDialog, {
       count: resetCredits?.availableCount ?? 0,
       pending: resetPending,
@@ -1394,12 +1465,14 @@ interface SubscriptionResetRequest {
   readonly onRequest: () => void
 }
 
-function SubscriptionPopover({ usage, providerName, t, nowMs, reset }: {
+function SubscriptionPopover({ usage, providerName, t, nowMs, reset, refreshing = false, onRefresh }: {
   readonly usage: CliSubscriptionUsage
   readonly providerName: string
   readonly t: CodingNsTranslator
   readonly nowMs: number
   readonly reset: SubscriptionResetRequest | null
+  readonly refreshing?: boolean
+  readonly onRefresh?: () => void
 }): ReactElement {
   if (usage.sub2api !== undefined) return createElement(Sub2ApiPopover, { usage: usage.sub2api, providerName, t })
   if (usage.deepseek !== undefined) return createElement(DeepseekPopover, { usage: usage.deepseek, providerName, t })
@@ -1467,7 +1540,18 @@ function SubscriptionPopover({ usage, providerName, t, nowMs, reset }: {
         // 账号名来自上游可确认的登录标识；拿不到时整行不渲染。
         accountName !== null && createElement('span', { style: accountMetaStyle }, accountName),
       ),
-      planText !== null && createElement('span', { style: { color: dshThemeColor.labelTertiary } }, planText),
+      (planText !== null || onRefresh !== undefined) && createElement('div', { style: popoverHeadingActionsStyle },
+        planText !== null && createElement('span', { style: { color: dshThemeColor.labelTertiary } }, planText),
+        onRefresh !== undefined && createElement('button', {
+          type: 'button',
+          className: 'codingns4dsh-subscription-refresh',
+          disabled: refreshing,
+          'data-busy': refreshing ? 'true' : 'false',
+          onClick: onRefresh,
+          title: t('usage.overviewRefresh'),
+          'aria-label': t('usage.overviewRefresh'),
+        }, createElement(ResetIcon, undefined)),
+      ),
     ),
     ...windowSections,
     (creditText !== null || usage.resetCredits !== null) && createElement('section', { style: resetCreditsSectionStyle },
@@ -1989,6 +2073,30 @@ function resolveDisplayWindow(usage: CliSubscriptionUsage): CliSubscriptionWindo
   }
   return usage.primary ?? usage.secondary ?? usage.monthly
 }
+
+function readSessionRunningState(revision: string | undefined): boolean {
+  if (revision === undefined) return false
+  try {
+    const parsed = JSON.parse(revision)
+    return Array.isArray(parsed) && parsed[1] === true
+  } catch {
+    return false
+  }
+}
+
+function isProviderUsageExhausted(usage: CliSubscriptionUsage | null | undefined): boolean {
+  if (usage === null || usage === undefined) return false
+  if (usage.rateLimitReachedType !== null) return true
+  const displayWindow = resolveDisplayWindow(usage)
+  if (displayWindow !== null && displayWindow.remainingPercent <= 0) return true
+  const windows: readonly (CliSubscriptionWindow | null)[] = [
+    usage.primary,
+    usage.secondary,
+    usage.monthly,
+    ...(usage.groups?.flatMap((group) => group.windows.map((entry) => entry.window)) ?? []),
+  ]
+  return windows.some((window) => window !== null && window.remainingPercent <= 0)
+}
 /** 配额解析完成前的补读间隔；与弹层打开时的路由读取共用串行轮询。 */
 const MAGPIE_QUOTA_RETRY_MS = 3_000
 
@@ -2356,6 +2464,7 @@ const progressRingValueStyle = { boxSizing: 'border-box' as const, width: '100%'
 const progressRingSuffixStyle = { fontSize: uiFontSize(5.5), lineHeight: 1, color: dshThemeColor.labelTertiary, transform: 'translateY(1px)' }
 const popoverHeadingStyle = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 18, paddingBottom: 10, borderBottom: `1px solid ${dshThemeColor.border}`, fontSize: uiFontSize(14) }
 const popoverHeadingTextStyle = { display: 'grid', gap: 2, minWidth: 0 }
+const popoverHeadingActionsStyle = { display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none' }
 const accountMetaStyle = { overflow: 'hidden', color: dshThemeColor.labelTertiary, fontSize: uiFontSize(11), lineHeight: '16px', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }
 const upstreamMetaStyle = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, paddingTop: 8, color: dshThemeColor.labelTertiary, fontSize: uiFontSize(11), lineHeight: '16px' }
 const upstreamTypeStyle = { flex: '0 0 auto', color: dshThemeColor.labelSecondary, fontWeight: 600 }
