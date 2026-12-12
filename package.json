@@ -139,6 +139,7 @@
     "data/build/dist/**/*.d.ts.map",
     "data/build/dist/**/*.css",
     "assets/provider-icons/**",
+    "assets/role-avatars/**",
     "bin/codingns-credential.mjs",
     "dsh.bundle.patch",
     "profile/**",
