@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, normalize, relative, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import { readService } from '../dsh-capabilities/host/session-deletion-adapter.js'
@@ -51,37 +51,50 @@ export async function readSessionWrittenPaths(services: CodingNsHostServices, se
   return [...await collectSessionPaths(services, sessionId, null)]
 }
 
-async function collectSessionPaths(
-  services: CodingNsHostServices,
-  sessionId: string,
-  workspaceRoot: string | null,
-): Promise<Set<string>> {
-  const root = workspaceRoot === null ? null : resolve(workspaceRoot)
-  let session = services.nativeSessions?.get(sessionId)
-  const livePaths = extractToolPaths(snapshotEvents(session), root)
-  if (livePaths.size > 0) return livePaths
+const MAX_PERSISTED_LOG_CACHE_ENTRIES = 64
 
-  // DSH 重启后尚未激活的会话不在内存 SessionStore 中；优先通过原生只读查询读取完整日志。
-  const queriedEvents = await readPassiveSessionEvents(services.dshContext, sessionId)
-  if (queriedEvents !== undefined) {
-    const queriedPaths = extractToolPaths(queriedEvents, root)
-    if (queriedPaths.size > 0) return queriedPaths
+interface LivePathCacheEntry {
+  readonly eventCount: number
+  readonly lastEvent: unknown
+  readonly paths: readonly string[]
+}
+
+interface PersistedLogCacheEntry {
+  readonly mtimeMs: number
+  readonly size: number
+  readonly paths: readonly string[]
+}
+
+const liveSessionPathCache = new WeakMap<object, Map<string, LivePathCacheEntry>>()
+const persistedLogPathCache = new Map<string, PersistedLogCacheEntry>()
+
+function extractLiveToolPaths(session: unknown, root: string | null): Set<string> {
+  const events = snapshotEvents(session)
+  if (!isRecord(session)) return extractToolPaths(events, root)
+  const rootKey = root ?? ''
+  let perRoot = liveSessionPathCache.get(session)
+  const cached = perRoot?.get(rootKey)
+  const lastEvent = events.length > 0 ? events[events.length - 1] : undefined
+  if (cached !== undefined && cached.eventCount === events.length && cached.lastEvent === lastEvent) {
+    return new Set(cached.paths)
   }
-
-  if (session === undefined && services.nativeSessions?.listRemote !== undefined) {
-    try {
-      const candidates = await services.nativeSessions.listRemote()
-      session = candidates.find((candidate) => sessionIdentity(candidate) === sessionId)
-    } catch {
-      // 原生列表接口不可用时继续走持久化文件降级。
-    }
-    const remotePaths = extractToolPaths(snapshotEvents(session), root)
-    if (remotePaths.size > 0) return remotePaths
+  const paths = extractToolPaths(events, root)
+  if (perRoot === undefined) {
+    perRoot = new Map()
+    liveSessionPathCache.set(session, perRoot)
   }
+  perRoot.set(rootKey, { eventCount: events.length, lastEvent, paths: [...paths] })
+  return paths
+}
 
-  const jsonlPath = findJsonlReference(session) ?? await findPersistedLogPath(services.dshContext, sessionId)
-  if (jsonlPath === undefined) return new Set()
+async function readPersistedLogToolPaths(jsonlPath: string, root: string | null): Promise<Set<string>> {
+  const cacheKey = `${jsonlPath}\0${root ?? ''}`
   try {
+    const info = await stat(jsonlPath)
+    const cached = persistedLogPathCache.get(cacheKey)
+    if (cached !== undefined && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return new Set(cached.paths)
+    }
     const bytes = await readFile(jsonlPath)
     const content = /\.zstd$/iu.test(jsonlPath) ? decodeZstdLog(bytes) : bytes.toString('utf8')
     const events = content.split(/\r?\n/u).flatMap((line) => {
@@ -93,11 +106,54 @@ async function collectSessionPaths(
         return []
       }
     })
-    return extractToolPaths(events, root)
+    const paths = extractToolPaths(events, root)
+    persistedLogPathCache.delete(cacheKey)
+    persistedLogPathCache.set(cacheKey, { mtimeMs: info.mtimeMs, size: info.size, paths: [...paths] })
+    if (persistedLogPathCache.size > MAX_PERSISTED_LOG_CACHE_ENTRIES) {
+      persistedLogPathCache.delete(persistedLogPathCache.keys().next().value!)
+    }
+    return paths
   } catch {
+    persistedLogPathCache.delete(cacheKey)
     // JSONL/Zstd 是降级数据源；文件不存在、损坏或不可读时保持可解释的空结果。
     return new Set()
   }
+}
+
+async function collectSessionPaths(
+  services: CodingNsHostServices,
+  sessionId: string,
+  workspaceRoot: string | null,
+): Promise<Set<string>> {
+  const root = workspaceRoot === null ? null : resolve(workspaceRoot)
+  let session = services.nativeSessions?.get(sessionId)
+  const livePaths = extractLiveToolPaths(session, root)
+  if (livePaths.size > 0) return livePaths
+
+  // DSH 重启后尚未激活的会话不在内存 SessionStore 中；优先通过原生只读查询读取完整日志。
+  // 已在内存中的活跃会话跳过 sessionQuery.observeSession，避免触发上游对全量事件的 structuredClone。
+  if (session === undefined) {
+    const queriedEvents = await readPassiveSessionEvents(services.dshContext, sessionId)
+    if (queriedEvents !== undefined) {
+      const queriedPaths = extractToolPaths(queriedEvents, root)
+      if (queriedPaths.size > 0) return queriedPaths
+    }
+  }
+
+  if (session === undefined && services.nativeSessions?.listRemote !== undefined) {
+    try {
+      const candidates = await services.nativeSessions.listRemote()
+      session = candidates.find((candidate) => sessionIdentity(candidate) === sessionId)
+    } catch {
+      // 原生列表接口不可用时继续走持久化文件降级。
+    }
+    const remotePaths = extractLiveToolPaths(session, root)
+    if (remotePaths.size > 0) return remotePaths
+  }
+
+  const jsonlPath = findJsonlReference(session) ?? await findPersistedLogPath(services.dshContext, sessionId)
+  if (jsonlPath === undefined) return new Set()
+  return readPersistedLogToolPaths(jsonlPath, root)
 }
 
 /** 经 DSH 原生 sessionQuery 被动读取未激活会话事件，不触发会话激活或写租约。 */

@@ -145,3 +145,42 @@ test('session history sources with no changed paths fall back to the persisted l
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('live sessions with zero changed paths skip sessionQuery.observeSession and persisted log reads refresh on file change', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codingns-session-cache-'))
+  const logPath = join(root, 'session.jsonl')
+  let observeCalls = 0
+  try {
+    await writeFile(logPath, `${JSON.stringify({ type: 'turn/start', data: { turn: 1 } })}\n`)
+    const liveSession = {
+      id: 'live-empty-session',
+      rawStoreRef: logPath,
+      snapshotEvents: () => [{ type: 'turn/start', data: { turn: 1 } }],
+    }
+    const services = {
+      nativeSessions: { get: () => liveSession },
+      dshContext: {
+        get: (name: string) => name !== 'sessionQuery' ? undefined : {
+          observeSession: async () => {
+            observeCalls += 1
+            return { events: [] }
+          },
+        },
+      },
+    }
+    assert.deepEqual((await readSessionChangedFiles(services as never, liveSession.id, root)).paths, [])
+    assert.deepEqual((await readSessionChangedFiles(services as never, liveSession.id, root)).paths, [])
+    assert.equal(observeCalls, 0)
+
+    // Updating the persisted log invalidates the stat-keyed cache immediately.
+    await writeFile(logPath, [
+      JSON.stringify({ type: 'turn/start', data: { turn: 1 } }),
+      JSON.stringify({ type: 'tool/call', data: { callId: 'w-2', name: 'write', arguments: JSON.stringify({ file_path: 'src/updated.ts' }) } }),
+      JSON.stringify({ type: 'tool/result', data: { message: { toolCallId: 'w-2', content: [] } } }),
+    ].join('\n'))
+    assert.deepEqual((await readSessionChangedFiles(services as never, liveSession.id, root)).paths, ['src/updated.ts'])
+    assert.equal(observeCalls, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
