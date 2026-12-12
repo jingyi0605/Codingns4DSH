@@ -7,6 +7,8 @@ export interface PwaSessionNotificationInput {
   readonly event: unknown
   /** Host 侧语言；缺省回退 `zh`，与改造前行为一致。 */
   readonly locale?: HostLocale
+  /** 仅在确认事件可通知后再惰性解析语言，避免对高频流式事件重复读取设置。 */
+  readonly resolveLocale?: () => HostLocale
 }
 
 /**
@@ -16,7 +18,6 @@ export interface PwaSessionNotificationInput {
  * 因此这里只读取稳定字符串字段并按语义分类；无法识别的事件安静忽略。
  */
 export function createPwaSessionNotification(input: PwaSessionNotificationInput): PwaPushPayload | null {
-  const locale = input.locale ?? 'zh'
   const sessionId = readSessionId(input.session)
   if (sessionId === null) return null
   const eventType = readEventType(input.event)
@@ -24,6 +25,7 @@ export function createPwaSessionNotification(input: PwaSessionNotificationInput)
   const normalized = normalizeEventType(eventType)
   const url = `/?sessionId=${encodeURIComponent(sessionId)}`
   if (normalized === 'turn_end' || normalized.endsWith('_turn_end')) {
+    const locale = input.locale ?? input.resolveLocale?.() ?? 'zh'
     return {
       title: hostBrowserText(locale, 'push.turnEndTitle'),
       body: hostBrowserText(locale, 'push.turnEndBody', { sessionId }),
@@ -32,6 +34,7 @@ export function createPwaSessionNotification(input: PwaSessionNotificationInput)
     }
   }
   if (isWaitingEvent(normalized)) {
+    const locale = input.locale ?? input.resolveLocale?.() ?? 'zh'
     return {
       title: hostBrowserText(locale, 'push.waitingTitle'),
       body: hostBrowserText(locale, 'push.waitingBody', { sessionId }),

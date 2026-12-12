@@ -36,7 +36,11 @@ export function createLanAccessDshFeature(options: { runtime?: LanAccessDshRunti
       const sendPwaNotification = (session: unknown, event: unknown): void => {
         const pwa = settings?.get().lanAccessDsh.pwa
         if (pwa?.enabled !== true || pwa.notifications !== 'push') return
-        const payload = createPwaSessionNotification({ session, event, locale: resolveHostPushLocale(context.services.settingsProvider) })
+        const payload = createPwaSessionNotification({
+          session,
+          event,
+          resolveLocale: () => resolveHostPushLocale(context.services.settingsProvider),
+        })
         if (payload === null) return
         void push.sendToAll(payload).catch((error: unknown) => {
           // 单个推送服务故障不能影响 DSH 会话事件处理。

@@ -31,3 +31,18 @@ test('等待输入和无关事件分别投影与忽略', () => {
   assert.equal(waiting?.url, '/?sessionId=abc')
   assert.equal(createPwaSessionNotification({ session: { id: 'abc' }, event: { type: 'turn/start' } }), null)
 })
+
+test('resolveLocale 仅在事件可通知时才会被调用', () => {
+  let localeReads = 0
+  const resolveLocale = () => {
+    localeReads += 1
+    return 'en' as const
+  }
+  assert.equal(createPwaSessionNotification({ session: { id: 'abc' }, event: { type: 'assistant/attempt' }, resolveLocale }), null)
+  assert.equal(createPwaSessionNotification({ session: { id: 'abc' }, event: { type: 'turn/start' }, resolveLocale }), null)
+  assert.equal(localeReads, 0)
+
+  const payload = createPwaSessionNotification({ session: { id: 'abc' }, event: { type: 'turn/end' }, resolveLocale })
+  assert.equal(payload?.title, 'DSH session finished')
+  assert.equal(localeReads, 1)
+})
