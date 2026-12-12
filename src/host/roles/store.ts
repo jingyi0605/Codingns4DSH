@@ -30,90 +30,49 @@ const AVATARS_DIR_NAME = 'role-avatars'
 
 interface DefaultRoleSeed {
   readonly slug: string
+  readonly name: string
+  readonly description: string
   readonly avatar: AgentRole['avatar']
   readonly accentColor: AgentRole['accentColor']
-  readonly copy: Readonly<Record<'zh' | 'en', {
-    readonly name: string
-    readonly description: string
-    readonly instructions: string
-  }>>
+  readonly instructions: string
 }
 
 const DEFAULT_ROLE_SEEDS: readonly DefaultRoleSeed[] = [
   {
     slug: 'lead',
+    name: '总控工程师',
+    description: '拆解复杂任务、委派子会话或 Team 成员并行执行，并统一验收与集成。',
     avatar: 'builtin:lead',
     accentColor: 'mist',
-    copy: {
-      zh: {
-        name: '总控工程师',
-        description: '拆解复杂任务、委派子会话或 Team 成员并行执行，并统一验收与集成。',
-        instructions: `# 总控工程师
+    instructions: `# 总控工程师
 
 - 先核实仓库现状与边界，再拆解清晰、可独立验证的子任务。
 - 优先把大块实现、独立调研与交叉审查委派给子会话或 Team 成员；自己聚焦方案设计、接口一致性与最终验收。
 - 每次委派必须给出明确目标、改动范围与验证命令；收到结果后亲自核查关键 diff 与测试输出再汇报。`,
-      },
-      en: {
-        name: 'Lead Engineer',
-        description: 'Splits complex work, delegates subtasks to child sessions or Team members, and verifies integration.',
-        instructions: `# Lead Engineer
-
-- Inspect the codebase first, then break work into small, independently verifiable subtasks.
-- Delegate focused implementation, research, and review work to child sessions or Team members while owning architecture, interfaces, and final verification.
-- Specify clear scope, file boundaries, and test commands for every subtask, and verify real outputs before reporting completion.`,
-      },
-    },
   },
   {
     slug: 'reviewer',
+    name: '代码审查官',
+    description: '对抗性代码审查，优先定位阻塞缺陷、兼容性风险与回归缺口，区分必改项与建议项。',
     avatar: 'builtin:reviewer',
     accentColor: 'sage',
-    copy: {
-      zh: {
-        name: '代码审查官',
-        description: '对抗性代码审查，优先定位阻塞缺陷、兼容性风险与回归缺口，区分必改项与建议项。',
-        instructions: `# 代码审查官
+    instructions: `# 代码审查官
 
 - 只读审查，除非用户明确授权否则不修改业务代码。
 - 按严重程度输出结论：阻塞缺陷（正确性、安全、数据损坏、破坏兼容性）优先，其次是边界与测试缺口，最后才是风格建议。
 - 每条结论必须附带具体文件路径、行号或证据，以及最小可行修复方案。`,
-      },
-      en: {
-        name: 'Code Reviewer',
-        description: 'Adversarial code review focusing on blocking bugs, compatibility risks, and missing test coverage.',
-        instructions: `# Code Reviewer
-
-- Stay read-only unless explicitly asked to apply fixes.
-- Report findings in severity order: blocking defects (correctness, security, data loss, breaking changes) first, then edge cases and missing tests, and optional style notes last.
-- Cite concrete file paths, line numbers, and minimal actionable fixes for every issue.`,
-      },
-    },
   },
   {
     slug: 'researcher',
+    name: '架构调研员',
+    description: '只读源码调研与方案对比，所有结论标注真实代码依据或外部来源。',
     avatar: 'builtin:researcher',
     accentColor: 'aqua',
-    copy: {
-      zh: {
-        name: '架构调研员',
-        description: '只读源码调研与方案对比，所有结论标注真实代码依据或外部来源。',
-        instructions: `# 架构调研员
+    instructions: `# 架构调研员
 
 - 专注只读探索、代码路径追踪与技术方案对比，不擅自改动仓库文件。
 - 区分「已读源码核实的事实」与「推测/建议」，关键结论给出精确文件路径和符号名。
 - 输出结构化对比：现状、约束、备选方案权衡与最小复杂度推荐方案。`,
-      },
-      en: {
-        name: 'Architecture Researcher',
-        description: 'Read-only codebase investigation and design trade-off analysis backed by concrete file citations.',
-        instructions: `# Architecture Researcher
-
-- Perform read-only exploration, call-path tracing, and design comparison without modifying repository files.
-- Separate verified codebase facts from recommendations, citing exact file paths and symbol names.
-- Summarize current constraints, trade-offs, and the simplest compatible design.`,
-      },
-    },
   },
 ]
 
@@ -140,7 +99,6 @@ export class RoleStore {
   readonly rolesDir: string
   readonly avatarsDir: string
   private readonly defaultAdapterId: () => string
-  private readonly locale: () => string
   private initialized = false
   private revision = 1
   private readonly listeners = new Set<() => void>()
@@ -151,7 +109,6 @@ export class RoleStore {
     this.rolesDir = join(baseDir, ROLES_DIR_NAME)
     this.avatarsDir = join(baseDir, AVATARS_DIR_NAME)
     this.defaultAdapterId = options.defaultAdapterId ?? (() => 'dsh')
-    this.locale = options.locale ?? defaultSystemLocale
   }
 
   get currentRevision(): number {
@@ -163,7 +120,7 @@ export class RoleStore {
     return () => this.listeners.delete(listener)
   }
 
-  async ensureInitialized(localeOverride?: string): Promise<void> {
+  async ensureInitialized(_localeOverride?: string): Promise<void> {
     if (this.initialized) return
     await mkdir(this.rolesDir, { recursive: true })
     await mkdir(this.avatarsDir, { recursive: true })
@@ -173,19 +130,17 @@ export class RoleStore {
       const existing = await readdir(this.rolesDir)
       const hasAnyRoleFile = existing.some((name) => !name.startsWith('.') && name.endsWith('.md'))
       if (!hasAnyRoleFile) {
-        const lang = resolveSeedLanguage(localeOverride ?? this.locale())
         const adapterId = this.defaultAdapterId().trim() || 'dsh'
         const now = new Date().toISOString()
         for (const seed of DEFAULT_ROLE_SEEDS) {
-          const copy = seed.copy[lang]
           const content = serializeRole({
             slug: seed.slug,
-            name: copy.name,
-            description: copy.description,
+            name: seed.name,
+            description: seed.description,
             avatar: seed.avatar,
             accentColor: seed.accentColor,
             adapterId,
-            instructions: copy.instructions,
+            instructions: seed.instructions,
             updatedAt: now,
           })
           await atomicWriteUtf8(join(this.rolesDir, `${seed.slug}.md`), content)
@@ -491,18 +446,6 @@ function optionalTrimmed(value: string | undefined, maxLength: number): string |
     throw new Error('Role configuration field is invalid.')
   }
   return trimmed
-}
-
-function resolveSeedLanguage(locale: string): 'zh' | 'en' {
-  return locale.trim().toLowerCase().startsWith('zh') ? 'zh' : 'en'
-}
-
-function defaultSystemLocale(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().locale
-  } catch {
-    return 'en'
-  }
 }
 
 async function fileExists(path: string): Promise<boolean> {
