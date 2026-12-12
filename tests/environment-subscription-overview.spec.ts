@@ -681,3 +681,103 @@ test('ClaudeCodeSubscriptionService reads accountName from local .claude.json an
     rmSync(tempHome, { recursive: true, force: true })
   }
 })
+
+test('ClaudeCodeSubscriptionService invalidates cache and 429 backoff immediately on account switch and honors refresh', async () => {
+  const prevBaseUrl = process.env.ANTHROPIC_BASE_URL
+  const prevApiKey = process.env.ANTHROPIC_API_KEY
+  const prevAuthToken = process.env.ANTHROPIC_AUTH_TOKEN
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.ANTHROPIC_API_KEY
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  const tempHome = mkdtempSync(join(tmpdir(), 'codingns-claude-switch-'))
+  try {
+    writeFileSync(join(tempHome, '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: 'token-account-a', subscriptionType: 'pro' },
+    }))
+    writeFileSync(join(tempHome, '.claude.json'), JSON.stringify({
+      oauthAccount: { emailAddress: 'account-a@example.com' },
+    }))
+    let nowMs = 1_700_000_000_000
+    let fetchCount = 0
+    let return429 = false
+    const seenTokens: string[] = []
+    const service = new ClaudeCodeSubscriptionService({
+      homeDirectory: tempHome,
+      cacheTtlMs: 60_000,
+      now: () => nowMs,
+      readKeychain: async () => null,
+      fetch: async (_url, init) => {
+        fetchCount += 1
+        const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization ?? ''
+        seenTokens.push(authHeader)
+        if (return429) return new Response('', { status: 429, headers: { 'retry-after': '120' } })
+        const isAccountB = authHeader.includes('token-account-b')
+        return Response.json({
+          five_hour: { utilization: isAccountB ? 5 : 100, resets_at: '2026-12-13T05:00:00Z' },
+        })
+      },
+    })
+
+    const first = await service.read()
+    assert.equal(first?.accountName, 'account-a@example.com')
+    assert.equal(first?.primary?.remainingPercent, 0)
+    assert.equal(fetchCount, 1)
+
+    // Force a 429 backoff on account A after cache expires.
+    nowMs += 61_000
+    return429 = true
+    assert.equal((await service.read())?.accountName, 'account-a@example.com')
+    assert.equal(fetchCount, 2)
+
+    // Switching to account B must bypass both account A's cache and 429 backoff immediately.
+    nowMs += 5_000
+    return429 = false
+    writeFileSync(join(tempHome, '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: 'token-account-b', subscriptionType: 'max_5x' },
+    }))
+    writeFileSync(join(tempHome, '.claude.json'), JSON.stringify({
+      oauthAccount: { emailAddress: 'account-b@example.com' },
+    }))
+    const switched = await service.read()
+    assert.equal(fetchCount, 3)
+    assert.equal(switched?.accountName, 'account-b@example.com')
+    assert.equal(switched?.primary?.remainingPercent, 95)
+
+    // Explicit refresh bypasses the 60s cache even for the same account.
+    nowMs += 1_000
+    await service.read({ refresh: true })
+    assert.equal(fetchCount, 4)
+    assert.deepEqual(seenTokens, ['Bearer token-account-a', 'Bearer token-account-a', 'Bearer token-account-b', 'Bearer token-account-b'])
+  } finally {
+    if (prevBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL
+    else process.env.ANTHROPIC_BASE_URL = prevBaseUrl
+    if (prevApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = prevApiKey
+    if (prevAuthToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN
+    else process.env.ANTHROPIC_AUTH_TOKEN = prevAuthToken
+    rmSync(tempHome, { recursive: true, force: true })
+  }
+})
+
+test('SubscriptionOverviewService forwards refresh flag to readSubscription', async () => {
+  const calls: Array<{ adapterId: string; refresh: boolean }> = []
+  const service = new SubscriptionOverviewService({
+    readCatalog: async () => [adapterDescriptor('antigravity', 'Antigravity')],
+    readSubscription: async (adapterId, options) => {
+      calls.push({ adapterId, refresh: options?.refresh === true })
+      return emptyUsage({
+        accountName: options?.refresh ? 'new@example.com' : 'old@example.com',
+        primary: { usedPercent: 10, remainingPercent: 90, windowDurationMins: 300, resetsAt: null },
+      })
+    },
+  })
+
+  const initial = await service.readAdapter('antigravity')
+  assert.equal(initial.entry?.usage.accountName, 'old@example.com')
+  const refreshed = await service.readAdapter('antigravity', { refresh: true })
+  assert.equal(refreshed.entry?.usage.accountName, 'new@example.com')
+  assert.deepEqual(calls, [
+    { adapterId: 'antigravity', refresh: false },
+    { adapterId: 'antigravity', refresh: true },
+  ])
+})

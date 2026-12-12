@@ -875,4 +875,104 @@ test('Magpie 工具栏用量圆圈在同池同时存在 7 天与 5 小时窗口�
   assert.match(textOf(trigger.props?.children), /98\s*%/u, 'toolbar ring should pick the 5-hour window ahead of the 7-day window')
 })
 
+test('官方订阅账号额度耗尽（0%）后，切换账号并在回合结束、打开弹层或点击刷新按钮时立即刷新显示最新账号', async (t) => {
+  let component: ((props: unknown) => unknown) | undefined
+  const slots = {
+    inject: (_name: string, register: () => unknown) => register(),
+    register: (_options: unknown, render: (props: unknown) => unknown) => { component = render; return () => undefined },
+  }
+  const nowSec = Math.floor(Date.now() / 1000)
+  const makeUsage = (accountName: string, fiveHourRemaining: number) => ({
+    authenticated: true,
+    planType: 'Google AI Pro',
+    accountName,
+    primary: { usedPercent: 100 - fiveHourRemaining, remainingPercent: fiveHourRemaining, windowDurationMins: null, resetsAt: nowSec + 3 * 3600 },
+    secondary: { usedPercent: 26, remainingPercent: 74, windowDurationMins: null, resetsAt: nowSec + 6 * 86400 },
+    monthly: null,
+    activeGroupId: 'gemini',
+    groups: [
+      {
+        id: 'gemini',
+        displayName: 'Gemini Models',
+        windows: [
+          { kind: 'five-hour', label: 'Five Hour Limit Remaining', window: { usedPercent: 100 - fiveHourRemaining, remainingPercent: fiveHourRemaining, windowDurationMins: null, resetsAt: nowSec + 3 * 3600 } },
+          { kind: 'weekly', label: 'Weekly Limit Remaining', window: { usedPercent: 26, remainingPercent: 74, windowDurationMins: null, resetsAt: nowSec + 6 * 86400 } },
+        ],
+      },
+    ],
+    rateLimitReachedType: fiveHourRemaining <= 0 ? 'quota' : null,
+    resetCredits: null,
+    capturedAt: new Date().toISOString(),
+    provider: { id: 'antigravity', displayName: 'Antigravity', baseUrl: '', capability: 'subscription-window' },
+  })
+
+  let currentAccount = 'old-exhausted@gmail.com'
+  let currentRemaining = 0
+  let running = true
+  const refreshFlags: boolean[] = []
+  const rpc = {
+    call: async (_channel: string, method: string, payload: unknown) => {
+      if (method.endsWith('/session/get')) {
+        return { ok: true, value: { adapterId: 'antigravity', modelId: 'gemini-4-neon' } }
+      }
+      assert.ok(method.endsWith('/subscription'))
+      refreshFlags.push((payload as { refresh?: boolean }).refresh === true)
+      return { ok: true, value: { magpie: null, providerUsage: makeUsage(currentAccount, currentRemaining) } }
+    },
+  }
+  registerSubscriptionSlot(slots as never, rpc as never)
+  assert.ok(component)
+  const useSession = <Selected,>(selector: (value: { readonly modelSelection: string; readonly running: boolean }) => Selected): Selected =>
+    selector({ modelSelection: 'gemini-4-neon', running })
+  const view = createHookRenderer(component!, { rpc, sessionId: 'dsh-agy-switch', useSession, getRefreshIntervalMins: () => 5 })
+  t.after(() => view.dispose())
+
+  const initialTrigger = await waitForTrigger(view)
+  assert.match(textOf(initialTrigger.props?.children), /0\s*%/u)
+
+  // 1. Account exhausted -> switch account -> open popover: automatically sends refresh: true.
+  currentAccount = 'switched-on-open@gmail.com'
+  currentRemaining = 0
+  ;(initialTrigger.props!.onClick as () => void)()
+  let openPopoverText = ''
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await setImmediate()
+    openPopoverText = textOf(renderPopoverContent(view.render({ rpc, sessionId: 'dsh-agy-switch', useSession, getRefreshIntervalMins: () => 5 })))
+    if (openPopoverText.includes('switched-on-open@gmail.com')) break
+  }
+  assert.match(openPopoverText, /switched-on-open@gmail\.com/u, 'opening an exhausted popover must refresh to the latest account')
+  assert.equal(refreshFlags.at(-1), true)
+
+  // 2. Turn finishes while exhausted -> automatically bypasses cache with refresh: true and updates to new healthy account.
+  currentAccount = 'switched-after-turn@gmail.com'
+  currentRemaining = 96
+  running = false
+  let afterTurnText = ''
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await setImmediate()
+    afterTurnText = textOf(renderPopoverContent(view.render({ rpc, sessionId: 'dsh-agy-switch', useSession, getRefreshIntervalMins: () => 5 })))
+    if (afterTurnText.includes('switched-after-turn@gmail.com')) break
+  }
+  assert.match(afterTurnText, /switched-after-turn@gmail\.com/u, 'turn completion after exhausted quota must refresh to the new account')
+  assert.match(afterTurnText, /96%/u)
+  assert.equal(refreshFlags.at(-1), true)
+
+  // 3. Even when healthy (96%), clicking the popover manual refresh button forces a fresh read for a newly switched account.
+  currentAccount = 'manual-refreshed@gmail.com'
+  currentRemaining = 88
+  const popoverTree = renderPopoverContent(view.render({ rpc, sessionId: 'dsh-agy-switch', useSession, getRefreshIntervalMins: () => 5 }))
+  const refreshButton = findElement(popoverTree, (props) => props.className === 'codingns4dsh-subscription-refresh')
+  assert.ok(refreshButton !== null, 'SubscriptionPopover must render a manual refresh button')
+  ;(refreshButton.props!.onClick as () => void)()
+  let manualText = ''
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await setImmediate()
+    manualText = textOf(renderPopoverContent(view.render({ rpc, sessionId: 'dsh-agy-switch', useSession, getRefreshIntervalMins: () => 5 })))
+    if (manualText.includes('manual-refreshed@gmail.com')) break
+  }
+  assert.match(manualText, /manual-refreshed@gmail\.com/u)
+  assert.match(manualText, /88%/u)
+  assert.equal(refreshFlags.at(-1), true)
+})
+
 

@@ -529,3 +529,76 @@ test('Antigravity reads accountName from isolated usage.log and merges passively
   assert.equal(switched?.planType, null)
   await service.dispose()
 })
+
+test('Antigravity exhausted quota shortens cache TTL, invalidates on native turn/tier change, and honors explicit refresh', async () => {
+  const exhaustedSummary = {
+    groups: [
+      {
+        buckets: [
+          { bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', resetTime: '2026-10-05T19:09:53Z', remainingFraction: 0 },
+          { bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', resetTime: '2026-10-07T05:47:33Z', remainingFraction: 0.74 },
+        ],
+        displayName: 'Gemini Models',
+      },
+    ],
+  }
+  const exhaustedJson = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: exhaustedSummary } })
+
+  let now = Date.parse('2026-10-05T18:00:00Z')
+  let calls = 0
+  let activeEmail = 'exhausted@example.com'
+  let currentPayload = exhaustedJson
+  const service = reader({
+    now: () => now,
+    spawn: ((command: string, args: string[], options: SpawnOptions) => {
+      calls += 1
+      const logIndex = args.indexOf('--log-file')
+      if (logIndex >= 0) {
+        writeFileSync(args[logIndex + 1]!, `I1209 17:50:40 server_oauth.go:251] applyAuthResult: email=${activeEmail}, authMethod=consumer\n`)
+      }
+      return stubUsageSpawn(currentPayload)(command, args, options)
+    }) as typeof spawn,
+  })
+
+  const first = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 1)
+  assert.equal(first?.accountName, 'exhausted@example.com')
+  assert.equal(first?.primary?.remainingPercent, 0)
+  service.observePlanType('Google AI Pro')
+
+  // Exhausted quota stays cached for 1 minute to deduplicate rapid polls, then re-queries without waiting 15 minutes.
+  now += MINUTE - 1
+  assert.equal((await service.read({ modelId: 'gemini-4-neon' }))?.accountName, 'exhausted@example.com')
+  assert.equal(calls, 1)
+
+  // A native turn invalidates an exhausted cache immediately so switching accounts refreshes on the next read.
+  activeEmail = 'fresh@example.com'
+  currentPayload = USAGE_JSON
+  assert.equal(service.invalidate({ onlyIfExhausted: true }), true)
+  const afterTurn = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 2)
+  assert.equal(afterTurn?.accountName, 'fresh@example.com')
+  assert.equal(afterTurn?.primary?.remainingPercent, 97.9996)
+  assert.equal(afterTurn?.planType, null, 'stale tier from previous account must be cleared')
+
+  // Healthy quota is NOT invalidated by turn-completed onlyIfExhausted checks.
+  assert.equal(service.invalidate({ onlyIfExhausted: true }), false)
+  now += 5 * MINUTE
+  assert.equal((await service.read({ modelId: 'gemini-4-neon' }))?.accountName, 'fresh@example.com')
+  assert.equal(calls, 2)
+
+  // Explicit refresh bypasses the 15-minute healthy cache immediately.
+  activeEmail = 'third@example.com'
+  const forced = await service.read({ modelId: 'gemini-4-neon', refresh: true })
+  assert.equal(calls, 3)
+  assert.equal(forced?.accountName, 'third@example.com')
+
+  // Observing a different ACP tier also invalidates cached freshness.
+  service.observePlanType('Google AI Pro')
+  service.observePlanType('Google AI Ultra')
+  activeEmail = 'ultra@example.com'
+  const afterTierChange = await service.read({ modelId: 'gemini-4-neon' })
+  assert.equal(calls, 4)
+  assert.equal(afterTierChange?.accountName, 'ultra@example.com')
+  await service.dispose()
+})

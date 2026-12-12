@@ -298,13 +298,26 @@ test('订阅重置清理当前账号的所有模型缓存，并保留其他账�
     ['codex|official-other|gpt-a', '另一账号额度'],
     ['codex||gpt-a', '未指定提供商的额度'],
     ['claude-code|official|claude', '其他 Agent 额度'],
+    [JSON.stringify(['codex', 'official', 'gpt-c', 'session-1', '']), 'JSON 键同账号额度'],
+    [JSON.stringify(['codex', '', 'gpt-d', 'session-2', '']), 'JSON 键默认提供商额度'],
+    [JSON.stringify(['antigravity', '', 'gemini-4-neon', 'session-3', '']), '其他 Agent JSON 键'],
   ])
   invalidateSubscriptionUsageCache(cache, 'codex', 'official')
-  assert.deepEqual([...cache.keys()], ['codex|official-other|gpt-a', 'codex||gpt-a', 'claude-code|official|claude'])
+  assert.deepEqual([...cache.keys()], [
+    'codex|official-other|gpt-a',
+    'codex||gpt-a',
+    'claude-code|official|claude',
+    JSON.stringify(['codex', '', 'gpt-d', 'session-2', '']),
+    JSON.stringify(['antigravity', '', 'gemini-4-neon', 'session-3', '']),
+  ])
   invalidateSubscriptionUsageCache(cache, 'codex', null)
-  assert.deepEqual([...cache.keys()], ['codex|official-other|gpt-a', 'claude-code|official|claude'])
+  assert.deepEqual([...cache.keys()], [
+    'codex|official-other|gpt-a',
+    'claude-code|official|claude',
+    JSON.stringify(['antigravity', '', 'gemini-4-neon', 'session-3', '']),
+  ])
   invalidateSubscriptionUsageCache(cache, 'missing', null)
-  assert.equal(cache.size, 2)
+  assert.equal(cache.size, 3)
 })
 
 test('Agent settings reuse provider logos and keep compact rows responsive', async () => {
