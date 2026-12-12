@@ -1,6 +1,6 @@
-import { createElement, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { ChangeEvent, ReactElement } from 'react'
+import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import {
   BUILTIN_ROLE_AVATAR_IDS,
   BUILTIN_ROLE_EMBLEM_AVATAR_IDS,
@@ -22,11 +22,12 @@ import { useCodingNsTranslator, type CodingNsLocale } from '../locale.js'
 import { loadModelCatalog } from '../model-catalog-cache.js'
 import { useDismissOnOutsidePointer } from '../popup-dismiss.js'
 import { providerIconUrl } from '../provider-icons.js'
-import { dshPopupSurfaceStyle, dshSettingsButtonStyle, dshSettingsFieldStyle, dshSettingsHelpStyle, dshThemeColor } from '../theme.js'
+import { dshThemeColor } from '../theme.js'
 import { uiFontSize } from '../font-scale.js'
 import { generateRoleAvatarRpc, generateRoleInstructionsRpc, saveRoleRpc, uploadRoleAvatarRpc } from './api.js'
-import { CloseIcon, SparklesIcon, UploadIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, CloseIcon, SparklesIcon, UploadIcon } from './icons.js'
 import { RoleBadgeCard } from './role-badge-card.js'
+import { ensureRolesStyles } from './roles-styles.js'
 
 interface ImageEngineOption {
   readonly id: string
@@ -77,7 +78,29 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
   useDismissOnOutsidePointer(adapterMenuRef, adapterMenuOpen, () => setAdapterMenuOpen(false))
   useDismissOnOutsidePointer(aiEngineMenuRef, aiEngineMenuOpen, () => setAiEngineMenuOpen(false))
 
-  const palette = ROLE_ACCENT_PALETTE[accentColor] ?? ROLE_ACCENT_PALETTE.mist
+  useEffect(() => {
+    ensureRolesStyles()
+  }, [])
+
+  // Esc 先收起打开的菜单，没有菜单时再关闭弹窗。
+  const onCloseRef = useRef(props.onClose)
+  onCloseRef.current = props.onClose
+  const menuOpenRef = useRef(false)
+  menuOpenRef.current = adapterMenuOpen || aiEngineMenuOpen
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (menuOpenRef.current) {
+        setAdapterMenuOpen(false)
+        setAiEngineMenuOpen(false)
+        return
+      }
+      onCloseRef.current()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const imageEngineOptions = useMemo<readonly ImageEngineOption[]>(() => {
     const adapterById = new Map(props.adapters.map((item) => [item.id, item]))
@@ -127,6 +150,7 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
   const adapterLabel = props.adapters.find((item) => item.id === adapterId)?.name ?? adapterId
   const adapterLogo = providerIconUrl(adapterId)
   const instructionsCount = instructions.trim().length
+  const instructionsId = useId()
 
   const handleUploadChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files?.[0]
@@ -237,57 +261,32 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
       ? BUILTIN_ROLE_EMBLEM_AVATAR_IDS
       : BUILTIN_ROLE_AVATAR_IDS
 
-  const dialog = createElement('div', {
-    role: 'dialog',
-    'aria-modal': true,
-    'aria-label': isEditing ? t('roles.editorEditTitle') : t('roles.editorCreateTitle'),
-    style: overlayStyle,
-    onClick: (event) => {
-      if (event.target === event.currentTarget) props.onClose()
+  const title = isEditing ? t('roles.editorEditTitle') : t('roles.editorCreateTitle')
+  const selectChevron = createElement(ChevronDownIcon, { size: 14 })
+
+  const dialog = createElement('div', { className: 'codingns-role-modal-root' },
+    createElement('div', { className: 'codingns-role-modal-mask', 'aria-hidden': true, onClick: props.onClose }),
+    createElement('section', {
+      className: 'codingns-role-modal',
+      role: 'dialog',
+      'aria-modal': true,
+      'aria-label': title,
     },
-  },
-    createElement('div', { style: drawerStyle },
-      // Clean solid studio header
-      createElement('header', { style: drawerHeaderStyle },
-        createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 } },
-          createElement('div', {
-            style: {
-              width: 30,
-              height: 30,
-              borderRadius: 9,
-              overflow: 'hidden',
-              border: `1.5px solid color-mix(in srgb, ${palette.accent} 34%, ${dshThemeColor.border})`,
-              boxShadow: `0 2px 8px color-mix(in srgb, ${palette.accent} 18%, transparent)`,
-              flex: 'none',
-            },
-          }, createElement('img', {
-            src: roleAvatarUrl(avatar),
-            alt: '',
-            'aria-hidden': true,
-            style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
-          })),
-          createElement('strong', { style: { fontSize: uiFontSize(16), fontWeight: 650, letterSpacing: '-0.015em' } },
-            isEditing ? t('roles.editorEditTitle') : t('roles.editorCreateTitle')),
-        ),
+      createElement('header', { className: 'codingns-role-modal-header' },
+        createElement('h2', { className: 'codingns-role-modal-title' }, title),
         createElement('button', {
           type: 'button',
           className: 'codingns-role-icon-btn',
+          'data-size': 'sm',
           title: t('roles.close'),
           'aria-label': t('roles.close'),
           onClick: props.onClose,
-          style: headerCloseBtnStyle,
         }, createElement(CloseIcon, { size: 16 })),
       ),
 
-      // Two-pane studio layout
-      createElement('div', { style: twoPaneStyle },
-        // Left pane: Live Badge Preview + Solid Swatches + Avatar Gallery + AI Avatar Studio
-        createElement('div', {
-          style: {
-            ...leftPaneStyle,
-            background: dshThemeColor.surfaceSubtle,
-          },
-        },
+      createElement('div', { className: 'codingns-role-modal-body' },
+        // 左栏：实时预览 + 主题色 + 头像
+        createElement('div', { className: 'codingns-role-column', 'data-column': 'appearance' },
           createElement(RoleBadgeCard, {
             preview: true,
             labels: {
@@ -310,142 +309,86 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
             },
           }),
 
-          // Accent colors
-          createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
-            createElement('span', { style: sectionLabelStyle },
-              `${t('roles.fieldAccentColor')} · ${t(`roles.accent.${accentColor}`)}`),
-            createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-              ...ROLE_ACCENT_COLORS.map((color) => {
-                const swatch = ROLE_ACCENT_PALETTE[color]
-                const active = accentColor === color
-                return createElement('button', {
+          createElement('div', { className: 'codingns-role-section' },
+            createElement('div', { className: 'codingns-role-section-head' },
+              createElement('span', { className: 'codingns-role-label' },
+                t('roles.fieldAccentColor'),
+                createElement('small', null, t(`roles.accent.${accentColor}`))),
+              createElement('div', { role: 'group', 'aria-label': t('roles.fieldAccentColor'), style: { display: 'flex', gap: 10, alignItems: 'center', paddingRight: 4 } },
+                ...ROLE_ACCENT_COLORS.map((color) => createElement('button', {
                   key: color,
                   type: 'button',
                   className: 'codingns-role-swatch',
                   title: t(`roles.accent.${color}`),
                   'aria-label': t(`roles.accent.${color}`),
-                  'aria-pressed': active,
+                  'aria-pressed': accentColor === color,
                   onClick: () => setAccentColor(color),
-                  style: {
-                    width: 22,
-                    height: 22,
-                    borderRadius: '50%',
-                    border: 'none',
-                    background: swatch.accent,
-                    boxShadow: active
-                      ? `0 0 0 2px ${dshThemeColor.menuBackground}, 0 0 0 4px ${swatch.accent}`
-                      : '0 1px 4px rgba(15,23,42,0.16)',
-                    cursor: 'pointer',
-                    padding: 0,
-                  },
-                })
-              }),
+                  style: { '--codingns-role-swatch': ROLE_ACCENT_PALETTE[color].accent } as CSSProperties,
+                })),
+              ),
             ),
           ),
 
-          // Avatar header: Built-in label + Upload + Direct AI Engine Picker
-          createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 9 } },
-            createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldAvatar')),
+          createElement('div', { className: 'codingns-role-section' },
+            createElement('div', { className: 'codingns-role-section-head' },
+              createElement('span', { className: 'codingns-role-label' }, t('roles.fieldAvatar')),
               createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
                 createElement('button', {
                   type: 'button',
+                  className: 'codingns-role-btn',
+                  'data-variant': 'outline',
+                  'data-size': 'sm',
                   disabled: uploading,
                   onClick: () => fileInputRef.current?.click(),
-                  style: compactIconLabelBtnStyle,
                 },
-                  createElement(UploadIcon, { size: 12.5 }),
+                  createElement(UploadIcon, { size: 13 }),
                   createElement('span', null, uploading ? t('roles.avatarUploading') : t('roles.avatarUpload')),
                 ),
                 createElement('div', { ref: aiEngineMenuRef, style: { position: 'relative' } },
                   createElement('button', {
                     type: 'button',
+                    className: 'codingns-role-btn',
+                    'data-variant': 'outline',
+                    'data-size': 'sm',
                     disabled: generating,
                     'aria-haspopup': 'menu',
                     'aria-expanded': aiEngineMenuOpen,
                     onClick: () => setAiEngineMenuOpen((open) => !open),
-                    style: {
-                      ...compactIconLabelBtnStyle,
-                      borderColor: aiEngineMenuOpen || generating
-                        ? palette.accent
-                        : `color-mix(in srgb, ${palette.accent} 36%, ${dshThemeColor.border})`,
-                      background: aiEngineMenuOpen || generating
-                        ? palette.accent
-                        : dshThemeColor.menuBackground,
-                      color: aiEngineMenuOpen || generating
-                        ? '#ffffff'
-                        : `color-mix(in srgb, ${palette.accent} 86%, ${dshThemeColor.labelPrimary})`,
-                      fontWeight: 600,
-                    },
                   },
-                    createElement(SparklesIcon, { size: 12.5 }),
+                    createElement(SparklesIcon, { size: 13 }),
                     createElement('span', null, generating ? t('roles.avatarAiGenerating') : t('roles.avatarAiTrigger')),
                   ),
                   aiEngineMenuOpen
                     ? createElement('div', {
                         role: 'menu',
                         'aria-label': t('roles.avatarAiEngineLabel'),
-                        style: {
-                          ...adapterDropdownMenuStyle,
-                          left: 'auto',
-                          right: 0,
-                          minWidth: 224,
-                        },
+                        className: 'codingns-role-menu',
+                        'data-align': 'end',
                       },
-                        createElement('div', {
-                          style: {
-                            padding: '4px 8px 5px',
-                            fontSize: uiFontSize(10.8),
-                            fontWeight: 600,
-                            color: dshThemeColor.labelSecondary,
-                          },
-                        }, t('roles.avatarAiEngineLabel')),
+                        createElement('div', { className: 'codingns-role-menu-title' }, t('roles.avatarAiEngineLabel')),
                         ...imageEngineOptions.map((option) => createElement('button', {
                           key: option.id,
                           type: 'button',
                           role: 'menuitem',
+                          className: 'codingns-role-menu-item',
                           disabled: !option.available || generating,
-                          className: 'codingns-role-icon-btn',
                           onClick: () => {
                             if (!option.available || generating) return
                             void handleGenerateAvatar(option)
                           },
-                          style: {
-                            ...adapterOptionBtnStyle,
-                            opacity: option.available ? 1 : 0.48,
-                            cursor: option.available ? 'pointer' : 'not-allowed',
-                          },
                         },
                           option.logo
-                            ? createElement('img', {
-                                src: option.logo,
-                                alt: '',
-                                'aria-hidden': true,
-                                style: adapterLogoStyle(option.id),
-                              })
-                            : createElement(SparklesIcon, { size: 14 }),
+                            ? createElement('img', { src: option.logo, alt: '', 'aria-hidden': true, style: adapterLogoStyle(option.id) })
+                            : createElement(SparklesIcon, { size: 16 }),
                           createElement('span', {
                             style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
                           }, option.label),
-                          createElement('span', {
-                            style: {
-                              padding: '1px 6px',
-                              borderRadius: 999,
-                              fontSize: uiFontSize(10),
-                              fontWeight: 600,
-                              background: option.available
-                                ? `color-mix(in srgb, ${palette.accent} 12%, transparent)`
-                                : 'transparent',
-                              color: option.available
-                                ? `color-mix(in srgb, ${palette.accent} 86%, ${dshThemeColor.labelPrimary})`
-                                : dshThemeColor.labelTertiary,
-                              flex: 'none',
-                            },
-                          }, !option.available
-                            ? t('roles.avatarAiEngineUnavailable')
-                            : option.kind === 'adapter'
-                              ? t('roles.avatarAiEngineRasterTag')
-                              : t('roles.avatarAiEngineVectorTag')),
+                          createElement('span', { className: 'codingns-role-hint', style: { flex: 'none' } },
+                            !option.available
+                              ? t('roles.avatarAiEngineUnavailable')
+                              : option.kind === 'adapter'
+                                ? t('roles.avatarAiEngineRasterTag')
+                                : t('roles.avatarAiEngineVectorTag')),
                         )),
                       )
                     : null,
@@ -460,62 +403,27 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
               }),
             ),
 
-            // Built-in avatar category tabs (All 36 / Portraits 12 / Icons 24)
-            createElement('div', {
-              role: 'tablist',
-              'aria-label': t('roles.fieldAvatar'),
-              style: {
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: 3,
-                borderRadius: 9,
-                background: dshThemeColor.menuBackground,
-                border: `1px solid ${dshThemeColor.border}`,
-                alignSelf: 'flex-start',
-              },
-            },
+            createElement('div', { role: 'tablist', 'aria-label': t('roles.fieldAvatar'), className: 'codingns-role-segmented' },
               ...([
                 ['all', t('roles.avatarTabAll'), BUILTIN_ROLE_AVATAR_IDS.length],
                 ['portraits', t('roles.avatarTabPortraits'), BUILTIN_ROLE_PORTRAIT_AVATAR_IDS.length],
                 ['emblems', t('roles.avatarTabEmblems'), BUILTIN_ROLE_EMBLEM_AVATAR_IDS.length],
-              ] as const).map(([key, label, count]) => {
-                const active = avatarTab === key
-                return createElement('button', {
-                  key,
-                  type: 'button',
-                  role: 'tab',
-                  'aria-selected': active,
-                  onClick: () => setAvatarTab(key),
-                  style: {
-                    border: 'none',
-                    borderRadius: 6,
-                    padding: '3px 9px',
-                    fontSize: uiFontSize(11.2),
-                    fontWeight: active ? 600 : 500,
-                    background: active ? palette.accent : 'transparent',
-                    color: active ? '#ffffff' : dshThemeColor.labelSecondary,
-                    cursor: 'pointer',
-                    transition: 'background 140ms ease, color 140ms ease',
-                  },
-                }, `${label} ${count}`)
-              }),
+              ] as const).map(([key, label, count]) => createElement('button', {
+                key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': avatarTab === key,
+                onClick: () => setAvatarTab(key),
+              }, label, createElement('span', null, String(count)))),
             ),
 
-            // Built-in avatar grid (12 studio portraits + 24 vector emblems, all inlined)
             createElement('div', {
-              style: {
-                display: 'grid',
-                gridTemplateColumns: avatarTab === 'portraits' ? 'repeat(4, 1fr)' : 'repeat(6, 1fr)',
-                gap: avatarTab === 'portraits' ? 8 : 6,
-                maxHeight: 236,
-                overflowY: 'auto',
-                padding: '3px 2px',
-              },
+              className: 'codingns-role-avatar-grid',
+              'data-kind': avatarTab === 'portraits' ? 'portraits' : 'all',
+              style: { padding: 4, margin: -4 },
             },
               ...visibleBuiltinAvatars.map((id) => {
                 const candidate: RoleAvatar = `builtin:${id}`
-                const active = avatar === candidate
                 const avatarLabel = t(`roles.avatarBuiltin.${id}`)
                 return createElement('button', {
                   key: id,
@@ -523,219 +431,185 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
                   className: 'codingns-role-avatar-tile',
                   title: avatarLabel,
                   'aria-label': avatarLabel,
-                  'aria-pressed': active,
+                  'aria-pressed': avatar === candidate,
                   onClick: () => setAvatar(candidate),
-                  style: {
-                    padding: 2,
-                    borderRadius: avatarTab === 'portraits' ? 12 : 10,
-                    border: active ? `2px solid ${palette.accent}` : `1px solid ${dshThemeColor.border}`,
-                    background: dshThemeColor.menuBackground,
-                    boxShadow: active ? `0 0 0 3px color-mix(in srgb, ${palette.accent} 20%, transparent)` : 'none',
-                    cursor: 'pointer',
-                    aspectRatio: '1',
-                    overflow: 'hidden',
-                  },
-                }, createElement('img', {
-                  src: roleAvatarUrl(candidate),
-                  alt: avatarLabel,
-                  style: {
-                    width: '100%',
-                    height: '100%',
-                    display: 'block',
-                    borderRadius: avatarTab === 'portraits' ? 9 : 7,
-                    objectFit: 'cover',
-                  },
-                }))
+                }, createElement('img', { src: roleAvatarUrl(candidate), alt: '', 'aria-hidden': true }))
               }),
             ),
           ),
         ),
 
-        // Right pane: Identity + Balanced 2x2 Runtime Config + Markdown Instructions
-        createElement('div', { style: rightPaneStyle },
-          createElement('label', { style: fieldGroupStyle },
-            createElement('span', { style: sectionLabelStyle }, t('roles.fieldName')),
+        // 右栏：名称、简介、运行设置、角色指令（窄屏时排在最前）
+        createElement('div', { className: 'codingns-role-column', 'data-column': 'fields' },
+          createElement('label', { className: 'codingns-role-section', style: { gap: 8 } },
+            createElement('span', { className: 'codingns-role-label' }, t('roles.fieldName')),
             createElement('input', {
-              className: 'codingns-role-input',
+              className: 'codingns-role-field',
               type: 'text',
               value: name,
               placeholder: t('roles.fieldNamePlaceholder'),
               onChange: (event: ChangeEvent<HTMLInputElement>) => setName(event.target.value),
-              style: inputStyle,
             }),
           ),
 
-          createElement('label', { style: fieldGroupStyle },
-            createElement('span', { style: sectionLabelStyle }, t('roles.fieldDescription')),
+          createElement('label', { className: 'codingns-role-section', style: { gap: 8 } },
+            createElement('span', { className: 'codingns-role-label' }, t('roles.fieldDescription')),
             createElement('input', {
-              className: 'codingns-role-input',
+              className: 'codingns-role-field',
               type: 'text',
               value: description,
               placeholder: t('roles.fieldDescriptionPlaceholder'),
               onChange: (event: ChangeEvent<HTMLInputElement>) => setDescription(event.target.value),
-              style: inputStyle,
             }),
           ),
 
-          // Balanced 2x2 Runtime Preset Grid (Adapter + Model / Effort + Speed Tier)
-          createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 11 } },
-            createElement('div', { ref: adapterMenuRef, style: { ...fieldGroupStyle, position: 'relative' } },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldAdapter')),
-              createElement('button', {
-                type: 'button',
-                className: 'codingns-role-input',
-                'aria-haspopup': 'listbox',
-                'aria-expanded': adapterMenuOpen,
-                onClick: () => setAdapterMenuOpen((open) => !open),
-                style: adapterTriggerBtnStyle,
-              },
-                adapterLogo
-                  ? createElement('img', {
-                      src: adapterLogo,
-                      alt: '',
-                      'aria-hidden': true,
-                      style: adapterLogoStyle(adapterId),
-                    })
-                  : createElement('span', { 'aria-hidden': true, style: adapterFallbackBadgeStyle },
-                      adapterLabel.trim().charAt(0).toUpperCase() || '?'),
-                createElement('span', {
-                  style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' },
-                }, adapterLabel),
-                createElement('span', { 'aria-hidden': true, style: { color: dshThemeColor.labelTertiary, fontSize: uiFontSize(10), flex: 'none' } },
-                  adapterMenuOpen ? '▴' : '▾'),
-              ),
-              adapterMenuOpen
-                ? createElement('div', {
-                    role: 'listbox',
-                    'aria-label': t('roles.fieldAdapter'),
-                    style: adapterDropdownMenuStyle,
-                  },
-                    ...props.adapters.map((item) => {
-                      const selected = item.id === adapterId
-                      const logo = providerIconUrl(item.id)
-                      const available = item.installed && item.enabled
-                      return createElement('button', {
-                        key: item.id,
-                        type: 'button',
-                        role: 'option',
-                        'aria-selected': selected,
-                        className: 'codingns-role-icon-btn',
-                        onClick: () => {
-                          setAdapterId(item.id)
-                          setModelId('')
-                          setEffortId('')
-                          setServiceTierId('')
-                          setAdapterMenuOpen(false)
-                        },
-                        style: {
-                          ...adapterOptionBtnStyle,
-                          background: selected ? `color-mix(in srgb, ${palette.accent} 12%, transparent)` : 'transparent',
-                          fontWeight: selected ? 600 : 400,
-                          opacity: available ? 1 : 0.6,
-                        },
-                      },
-                        createElement('span', {
-                          'aria-hidden': true,
-                          style: { width: 14, flex: '0 0 14px', textAlign: 'center', fontSize: uiFontSize(12), color: palette.accent },
-                        }, selected ? '✓' : ''),
-                        logo
-                          ? createElement('img', {
-                              src: logo,
-                              alt: '',
-                              'aria-hidden': true,
-                              style: adapterLogoStyle(item.id),
-                            })
-                          : createElement('span', { 'aria-hidden': true, style: adapterFallbackBadgeStyle },
-                              item.name.trim().charAt(0).toUpperCase() || '?'),
-                        createElement('span', {
-                          style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                        }, item.name),
-                      )
-                    }),
-                  )
-                : null,
-            ),
-            createElement('label', { style: fieldGroupStyle },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldModel')),
-              createElement('select', {
-                className: 'codingns-role-input',
-                value: modelId,
-                onChange: (event: ChangeEvent<HTMLSelectElement>) => {
-                  setModelId(event.target.value)
-                  setEffortId('')
-                  setServiceTierId('')
+          createElement('div', { className: 'codingns-role-pair' },
+            createElement('div', { className: 'codingns-role-section', style: { gap: 8 } },
+              createElement('span', { className: 'codingns-role-label' }, t('roles.fieldAdapter')),
+              createElement('div', { ref: adapterMenuRef, className: 'codingns-role-select' },
+                createElement('button', {
+                  type: 'button',
+                  className: 'codingns-role-field',
+                  'aria-haspopup': 'listbox',
+                  'aria-expanded': adapterMenuOpen,
+                  'aria-label': t('roles.fieldAdapter'),
+                  onClick: () => setAdapterMenuOpen((open) => !open),
                 },
-                style: inputStyle,
-              },
-                createElement('option', { value: '' }, t('roles.fieldModelDefault')),
-                ...allModels.map((model) => createElement('option', { key: model.id, value: model.id }, model.name)),
-                modelId !== '' && !allModels.some((item) => item.id === modelId)
-                  ? createElement('option', { value: modelId }, modelId)
+                  adapterLogo
+                    ? createElement('img', { src: adapterLogo, alt: '', 'aria-hidden': true, style: adapterLogoStyle(adapterId) })
+                    : createElement('span', { 'aria-hidden': true, style: adapterFallbackBadgeStyle },
+                        adapterLabel.trim().charAt(0).toUpperCase() || '?'),
+                  createElement('span', {
+                    style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                  }, adapterLabel),
+                ),
+                selectChevron,
+                adapterMenuOpen
+                  ? createElement('div', {
+                      role: 'listbox',
+                      'aria-label': t('roles.fieldAdapter'),
+                      className: 'codingns-role-menu',
+                    },
+                      ...props.adapters.map((item) => {
+                        const selected = item.id === adapterId
+                        const logo = providerIconUrl(item.id)
+                        const available = item.installed && item.enabled
+                        return createElement('button', {
+                          key: item.id,
+                          type: 'button',
+                          role: 'option',
+                          'aria-selected': selected,
+                          className: 'codingns-role-menu-item',
+                          onClick: () => {
+                            setAdapterId(item.id)
+                            setModelId('')
+                            setEffortId('')
+                            setServiceTierId('')
+                            setAdapterMenuOpen(false)
+                          },
+                          style: available ? undefined : { color: dshThemeColor.labelTertiary },
+                        },
+                          logo
+                            ? createElement('img', { src: logo, alt: '', 'aria-hidden': true, style: adapterLogoStyle(item.id) })
+                            : createElement('span', { 'aria-hidden': true, style: adapterFallbackBadgeStyle },
+                                item.name.trim().charAt(0).toUpperCase() || '?'),
+                          createElement('span', {
+                            style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                          }, item.name),
+                          selected
+                            ? createElement('span', { 'aria-hidden': true, style: { flex: 'none', display: 'inline-flex', color: dshThemeColor.labelSecondary } },
+                                createElement(CheckIcon, { size: 14 }))
+                            : null,
+                        )
+                      }),
+                    )
                   : null,
               ),
             ),
-            createElement('label', { style: fieldGroupStyle },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldEffort')),
-              createElement('select', {
-                className: 'codingns-role-input',
-                value: effortId,
-                disabled: availableEfforts.length === 0 && effortId === '',
-                onChange: (event: ChangeEvent<HTMLSelectElement>) => setEffortId(event.target.value),
-                style: inputStyle,
-              },
-                createElement('option', { value: '' }, t('roles.fieldEffortDefault')),
-                ...availableEfforts.map((effort) => createElement('option', { key: effort, value: effort }, selectedModel?.effortLabels?.[effort] ?? effort)),
-                effortId !== '' && !availableEfforts.includes(effortId)
-                  ? createElement('option', { value: effortId }, effortId)
-                  : null,
-              ),
-            ),
-            createElement('label', { style: fieldGroupStyle },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldServiceTier')),
-              createElement('select', {
-                className: 'codingns-role-input',
-                value: serviceTierId,
-                disabled: availableTiers.length === 0 && serviceTierId === '',
-                onChange: (event: ChangeEvent<HTMLSelectElement>) => setServiceTierId(event.target.value),
-                style: inputStyle,
-              },
-                createElement('option', { value: '' }, t('roles.fieldServiceTierDefault')),
-                ...availableTiers.map((tier) => createElement('option', { key: tier.id, value: tier.id }, tier.name)),
-                serviceTierId !== '' && !availableTiers.some((tier) => tier.id === serviceTierId)
-                  ? createElement('option', { value: serviceTierId },
-                      serviceTierId === 'priority'
-                        ? t('roles.fieldServiceTierFast')
-                        : serviceTierId === 'default'
-                          ? t('roles.fieldServiceTierStandard')
-                          : serviceTierId)
-                  : null,
+            createElement('label', { className: 'codingns-role-section', style: { gap: 8 } },
+              createElement('span', { className: 'codingns-role-label' }, t('roles.fieldModel')),
+              createElement('span', { className: 'codingns-role-select' },
+                createElement('select', {
+                  className: 'codingns-role-field',
+                  value: modelId,
+                  onChange: (event: ChangeEvent<HTMLSelectElement>) => {
+                    setModelId(event.target.value)
+                    setEffortId('')
+                    setServiceTierId('')
+                  },
+                },
+                  createElement('option', { value: '' }, t('roles.fieldModelDefault')),
+                  ...allModels.map((model) => createElement('option', { key: model.id, value: model.id }, model.name)),
+                  modelId !== '' && !allModels.some((item) => item.id === modelId)
+                    ? createElement('option', { value: modelId }, modelId)
+                    : null,
+                ),
+                selectChevron,
               ),
             ),
           ),
 
-          createElement('div', { style: { ...fieldGroupStyle, flex: '1 1 auto' } },
-            createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
-              createElement('span', { style: sectionLabelStyle }, t('roles.fieldInstructions')),
-              createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
-                createElement('span', { style: dshSettingsHelpStyle },
+          createElement('div', { className: 'codingns-role-pair' },
+            createElement('label', { className: 'codingns-role-section', style: { gap: 8 } },
+              createElement('span', { className: 'codingns-role-label' }, t('roles.fieldEffort')),
+              createElement('span', { className: 'codingns-role-select' },
+                createElement('select', {
+                  className: 'codingns-role-field',
+                  value: effortId,
+                  disabled: availableEfforts.length === 0 && effortId === '',
+                  onChange: (event: ChangeEvent<HTMLSelectElement>) => setEffortId(event.target.value),
+                },
+                  createElement('option', { value: '' }, t('roles.fieldEffortDefault')),
+                  ...availableEfforts.map((effort) => createElement('option', { key: effort, value: effort }, selectedModel?.effortLabels?.[effort] ?? effort)),
+                  effortId !== '' && !availableEfforts.includes(effortId)
+                    ? createElement('option', { value: effortId }, effortId)
+                    : null,
+                ),
+                selectChevron,
+              ),
+            ),
+            createElement('label', { className: 'codingns-role-section', style: { gap: 8 } },
+              createElement('span', { className: 'codingns-role-label' }, t('roles.fieldServiceTier')),
+              createElement('span', { className: 'codingns-role-select' },
+                createElement('select', {
+                  className: 'codingns-role-field',
+                  value: serviceTierId,
+                  disabled: availableTiers.length === 0 && serviceTierId === '',
+                  onChange: (event: ChangeEvent<HTMLSelectElement>) => setServiceTierId(event.target.value),
+                },
+                  createElement('option', { value: '' }, t('roles.fieldServiceTierDefault')),
+                  ...availableTiers.map((tier) => createElement('option', { key: tier.id, value: tier.id }, tier.name)),
+                  serviceTierId !== '' && !availableTiers.some((tier) => tier.id === serviceTierId)
+                    ? createElement('option', { value: serviceTierId },
+                        serviceTierId === 'priority'
+                          ? t('roles.fieldServiceTierFast')
+                          : serviceTierId === 'default'
+                            ? t('roles.fieldServiceTierStandard')
+                            : serviceTierId)
+                    : null,
+                ),
+                selectChevron,
+              ),
+            ),
+          ),
+
+          createElement('div', { className: 'codingns-role-section', style: { gap: 8, flex: '1 1 auto' } },
+            createElement('div', { className: 'codingns-role-section-head' },
+              createElement('label', { className: 'codingns-role-label', htmlFor: instructionsId }, t('roles.fieldInstructions')),
+              createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 10 } },
+                createElement('span', { className: 'codingns-role-hint' },
                   instructionsCount > 0
                     ? t('roles.instructionsChars', { count: instructionsCount })
                     : t('roles.instructionsEmpty')),
                 createElement('button', {
                   type: 'button',
+                  className: 'codingns-role-btn',
+                  'data-variant': 'outline',
+                  'data-size': 'sm',
                   disabled: generatingInstructions || name.trim() === '',
                   onClick: () => { void handleGenerateInstructions() },
-                  style: {
-                    ...compactIconLabelBtnStyle,
-                    padding: '4px 10px',
-                    fontSize: uiFontSize(11.5),
-                    fontWeight: 600,
-                    borderColor: `color-mix(in srgb, ${palette.accent} 34%, ${dshThemeColor.border})`,
-                    background: `color-mix(in srgb, ${palette.accent} 10%, ${dshThemeColor.menuBackground})`,
-                    color: `color-mix(in srgb, ${palette.accent} 86%, ${dshThemeColor.labelPrimary})`,
-                  },
                 },
-                  createElement(SparklesIcon, { size: 12.5 }),
+                  createElement(SparklesIcon, { size: 13 }),
                   createElement('span', null,
                     generatingInstructions
                       ? t('roles.instructionsAiGenerating')
@@ -746,76 +620,54 @@ export function RoleEditorDrawer(props: RoleEditorDrawerProps): ReactElement {
               ),
             ),
             createElement('textarea', {
-              className: 'codingns-role-input',
+              id: instructionsId,
+              className: 'codingns-role-field',
               value: instructions,
-              rows: 10,
+              rows: 12,
               placeholder: t('roles.fieldInstructionsPlaceholder'),
               onChange: (event: ChangeEvent<HTMLTextAreaElement>) => setInstructions(event.target.value),
-              style: {
-                ...inputStyle,
-                minHeight: 224,
-                flex: '1 1 auto',
-                resize: 'vertical',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                lineHeight: 1.55,
-                padding: '10px 12px',
-              },
+              style: { flex: '1 1 auto' },
             }),
           ),
 
           statusMessage !== null
             ? createElement('div', {
                 role: statusMessage.kind === 'error' ? 'alert' : 'status',
-                style: {
-                  padding: '8px 11px',
-                  borderRadius: 10,
-                  fontSize: uiFontSize(12),
-                  border: `1px solid ${statusMessage.kind === 'error'
-                    ? 'color-mix(in srgb, #e11d48 34%, transparent)'
-                    : `color-mix(in srgb, ${palette.accent} 26%, transparent)`}`,
-                  background: statusMessage.kind === 'error'
-                    ? 'color-mix(in srgb, #e11d48 8%, transparent)'
-                    : `color-mix(in srgb, ${palette.accent} 8%, transparent)`,
-                  color: statusMessage.kind === 'error' ? dshThemeColor.error : dshThemeColor.labelPrimary,
-                },
+                className: 'codingns-role-note',
+                ...(statusMessage.kind === 'error' ? { 'data-tone': 'error' } : {}),
               }, statusMessage.text)
             : null,
         ),
       ),
 
-      // Studio Footer
-      createElement('footer', { style: drawerFooterStyle },
+      createElement('footer', { className: 'codingns-role-modal-footer' },
         isEditing && props.onCopyOptimizePrompt
           ? createElement('button', {
               type: 'button',
+              className: 'codingns-role-btn',
+              'data-variant': 'ghost',
               onClick: () => props.onCopyOptimizePrompt?.({ name: name.trim(), slug: existingSlug }),
-              style: compactIconLabelBtnStyle,
+              style: { marginLeft: -8, color: dshThemeColor.labelSecondary },
             },
-              createElement(SparklesIcon, { size: 13 }),
+              createElement(SparklesIcon, { size: 14 }),
               createElement('span', null, t('roles.copyAiOptimizePrompt')),
             )
           : createElement('span', null),
-        createElement('div', { style: { display: 'flex', gap: 9 } },
+        createElement('div', { style: { display: 'flex', gap: 8 } },
           createElement('button', {
             type: 'button',
+            className: 'codingns-role-btn',
+            'data-variant': 'outline',
+            'data-size': 'md',
             onClick: props.onClose,
-            style: { ...dshSettingsButtonStyle, borderRadius: 10, padding: '7px 14px' },
           }, t('roles.cancel')),
           createElement('button', {
             type: 'button',
-            className: 'codingns-role-primary-btn',
+            className: 'codingns-role-btn',
+            'data-variant': 'primary',
+            'data-size': 'md',
             disabled: saving || name.trim() === '',
             onClick: () => { void handleSave() },
-            style: {
-              ...dshSettingsButtonStyle,
-              borderRadius: 10,
-              padding: '7px 18px',
-              border: 'none',
-              background: palette.accent,
-              color: '#ffffff',
-              fontWeight: 600,
-              boxShadow: `0 2px 10px color-mix(in srgb, ${palette.accent} 26%, transparent)`,
-            },
           }, saving ? t('roles.saving') : t('roles.save')),
         ),
       ),
@@ -839,122 +691,6 @@ function readFileAsBase64(file: File, fallbackError: string): Promise<string> {
   })
 }
 
-const overlayStyle = {
-  position: 'fixed' as const,
-  inset: 0,
-  zIndex: 10050,
-  background: dshThemeColor.overlay,
-  backdropFilter: 'blur(6px)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  padding: 20,
-  boxSizing: 'border-box' as const,
-}
-
-const drawerStyle = {
-  width: 'min(960px, 100%)',
-  maxHeight: 'calc(100vh - 40px)',
-  display: 'flex',
-  flexDirection: 'column' as const,
-  borderRadius: 18,
-  border: `1px solid ${dshThemeColor.border}`,
-  background: dshThemeColor.menuBackground,
-  color: dshThemeColor.labelPrimary,
-  boxShadow: '0 24px 64px rgba(15,23,42,0.24)',
-  overflow: 'hidden',
-}
-
-const drawerHeaderStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  padding: '13px 20px',
-  borderBottom: `1px solid ${dshThemeColor.border}`,
-}
-
-const headerCloseBtnStyle = {
-  width: 30,
-  height: 30,
-  padding: 0,
-  border: 'none',
-  borderRadius: 9,
-  background: 'transparent',
-  color: dshThemeColor.labelSecondary,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-} as const
-
-const twoPaneStyle = {
-  display: 'grid',
-  gridTemplateColumns: 'minmax(290px, 336px) minmax(0, 1fr)',
-  overflowY: 'auto' as const,
-  flex: '1 1 auto',
-}
-
-const leftPaneStyle = {
-  display: 'flex',
-  flexDirection: 'column' as const,
-  gap: 14,
-  minWidth: 0,
-  padding: 18,
-  borderRight: `1px solid ${dshThemeColor.border}`,
-}
-
-const rightPaneStyle = {
-  display: 'flex',
-  flexDirection: 'column' as const,
-  gap: 13,
-  minWidth: 0,
-  padding: 20,
-}
-
-const drawerFooterStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: 12,
-  padding: '12px 20px',
-  borderTop: `1px solid ${dshThemeColor.border}`,
-  background: dshThemeColor.surfaceSubtle,
-}
-
-const fieldGroupStyle = {
-  display: 'flex',
-  flexDirection: 'column' as const,
-  gap: 5,
-  minWidth: 0,
-}
-
-const sectionLabelStyle = {
-  fontSize: uiFontSize(12),
-  fontWeight: 600,
-  color: dshThemeColor.labelSecondary,
-}
-
-const inputStyle = {
-  ...dshSettingsFieldStyle,
-  width: '100%',
-  borderRadius: 10,
-  minHeight: 36,
-  boxSizing: 'border-box' as const,
-  transition: 'border-color 140ms ease, box-shadow 140ms ease',
-}
-
-const compactIconLabelBtnStyle = {
-  ...dshSettingsButtonStyle,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 5,
-  padding: '5px 10px',
-  borderRadius: 9,
-  fontSize: uiFontSize(11.8),
-  whiteSpace: 'nowrap' as const,
-  transition: 'background 140ms ease, border-color 140ms ease, color 140ms ease',
-}
-
 const CIRCULAR_ADAPTER_LOGOS = new Set(['gemini', 'grok'])
 
 function adapterLogoStyle(adapterId: string) {
@@ -973,53 +709,11 @@ const adapterFallbackBadgeStyle = {
   height: 16,
   flex: '0 0 16px',
   borderRadius: 4,
-  border: `1px solid ${dshThemeColor.border}`,
+  background: 'var(--dsw-alias-bg-module-platform, rgba(127,127,127,.12))',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
   fontSize: uiFontSize(10),
   fontWeight: 600,
   color: dshThemeColor.labelSecondary,
-} as const
-
-const adapterTriggerBtnStyle = {
-  ...inputStyle,
-  display: 'flex',
-  alignItems: 'center',
-  gap: 7,
-  cursor: 'pointer',
-  minHeight: 36,
-} as const
-
-const adapterDropdownMenuStyle = {
-  ...dshPopupSurfaceStyle,
-  position: 'absolute' as const,
-  top: 'calc(100% + 5px)',
-  left: 0,
-  right: 0,
-  minWidth: 215,
-  maxHeight: 260,
-  overflowY: 'auto' as const,
-  zIndex: 10100,
-  padding: 5,
-  borderRadius: 11,
-  border: `1px solid ${dshThemeColor.border}`,
-  boxShadow: '0 14px 34px rgba(15,23,42,0.16)',
-  display: 'flex',
-  flexDirection: 'column' as const,
-  gap: 2,
-}
-
-const adapterOptionBtnStyle = {
-  width: '100%',
-  display: 'flex',
-  alignItems: 'center',
-  gap: 7,
-  padding: '6px 8px',
-  border: 'none',
-  borderRadius: 7,
-  color: dshThemeColor.labelPrimary,
-  fontSize: uiFontSize(12.2),
-  textAlign: 'left' as const,
-  cursor: 'pointer',
 } as const

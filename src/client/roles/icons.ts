@@ -102,6 +102,18 @@ export function CloseIcon({ size = 15 }: RoleIconProps): ReactElement {
   ])
 }
 
+export function CheckIcon({ size = 14 }: RoleIconProps): ReactElement {
+  return svg(size, [
+    createElement('polyline', { key: 'p', points: '5 12.5 10 17.5 19 7' }),
+  ])
+}
+
+export function ChevronDownIcon({ size = 14 }: RoleIconProps): ReactElement {
+  return svg(size, [
+    createElement('polyline', { key: 'p', points: '6 9 12 15 18 9' }),
+  ])
+}
+
 export function BoltIcon({ size = 11 }: RoleIconProps): ReactElement {
   return svg(size, [
     createElement('polygon', { key: 'p', points: '13 2 3 14 12 14 11 22 21 10 12 10 13 2' }),
