@@ -44,6 +44,13 @@ test('RoleStore seeds defaults once, tolerates malformed files, and supports CRU
     const initial = await store.list()
     assert.deepEqual(initial.roles.map((r) => r.slug).sort(), ['lead', 'researcher', 'reviewer'])
     assert.equal(initial.diagnostics.length, 0)
+    const bySlug = new Map(initial.roles.map((role) => [role.slug, role]))
+    assert.equal(bySlug.get('lead')?.name, '总控工程师')
+    assert.equal(bySlug.get('lead')?.description, '拆解复杂任务、委派子会话或 Team 成员并行执行，并统一验收与集成。')
+    assert.equal(bySlug.get('reviewer')?.name, '代码审查官')
+    assert.equal(bySlug.get('reviewer')?.description, '对抗性代码审查，优先定位阻塞缺陷、兼容性风险与回归缺口，区分必改项与建议项。')
+    assert.equal(bySlug.get('researcher')?.name, '架构调研员')
+    assert.equal(bySlug.get('researcher')?.description, '只读源码调研与方案对比，所有结论标注真实代码依据或外部来源。')
 
     // Delete a seeded role and verify re-initialization never resurrects it.
     const deleted = await store.delete('reviewer')
