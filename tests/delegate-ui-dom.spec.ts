@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { registerDelegateCommand } from '../data/build/dist/client/delegate-command.js'
+import { installProviderIcons } from '../data/build/dist/client/provider-icons.js'
 import {
   DELEGATE_MENU_PROXY_ATTRIBUTE,
   DELEGATE_MENU_ROW_ATTRIBUTE,
@@ -70,7 +71,8 @@ class FakeElement {
   attributes: Map<string, string>
   listeners: Map<string, Array<(event: unknown) => void>>
   parent: FakeElement | null
-  style = {}
+  style: Record<string, string> = {}
+  dataset: Record<string, string> = {}
   private ownText = ''
 
   get nodeType(): number {
@@ -1088,5 +1090,130 @@ test('流式更新不查询文档，菜单变更按需批量扫描，refresh 保
     assert.deepEqual(queries, [], 'dispose cancels a queued scan')
   } finally {
     controller.dispose()
+  }
+})
+
+test('the # delegation popup renders roles with agent-sized avatar/name on line 1 and single-line truncated description on line 2', async (testContext) => {
+  installProviderIcons(ICONS)
+  testContext.after(() => installProviderIcons({}))
+  const dom = new FakeDocument()
+  const events = new FakeElement('document', dom)
+  const view = new FakeElement('window', dom)
+  Object.assign(dom, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: () => undefined,
+  })
+  Object.assign(view, { innerWidth: 800, innerHeight: 600, getSelection: () => null, removeEventListener: () => undefined })
+  for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'session-roles' }))
+  const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  const input = {
+    state: { getSnapshot: () => ({ draft: '#', draftRev: 1, phase: 'plain' }) },
+    caretSpan: () => ({ start: 1, end: 1, draftRev: 1 }),
+    notify: () => undefined,
+  }
+  const ctx = new Context()
+  ctx.provide('commandUi', { register: () => () => undefined })
+  ctx.provide('inputTriggers', { registerSource: () => () => undefined })
+  ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
+  const dispose = registerDelegateCommand(ctx, {
+    rpc: {
+      call: async (_channel, action) => {
+        if (action === 'cli/delegate/capability') {
+          return { ok: true, value: { supported: true, code: 'OK', message: '' } }
+        }
+        if (action === 'cli/catalog') {
+          return {
+            ok: true,
+            value: [
+              { id: 'codex', name: 'Codex', installed: true, enabled: true, version: '0.159.2', command: 'codex' },
+            ],
+          }
+        }
+        if (action === 'roles/list') {
+          return {
+            ok: true,
+            value: {
+              roles: [
+                {
+                  slug: 'researcher',
+                  name: 'Architecture Researcher',
+                  description: 'Read-only codebase investigation\nand design trade-off analysis backed by concrete file citations.',
+                  avatar: 'builtin:researcher',
+                  accentColor: 'aqua',
+                  adapterId: 'codex',
+                  instructions: '# Researcher',
+                  updatedAt: '2026-12-12T00:00:00.000Z',
+                },
+              ],
+              diagnostics: [],
+              directory: '/tmp/roles',
+              revision: 1,
+            },
+          }
+        }
+        throw new Error(`Unexpected RPC action: ${action}`)
+      },
+    },
+    locale: {
+      bind: () => (key: string) => key,
+      getSnapshot: () => ({ active: 'zh-CN' }),
+    } as never,
+    dshVersion: '0.2.3-alpha.4',
+  })
+  try {
+    await nextTurn()
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    await nextTurn()
+    const popup = dom.querySelector('[data-codingns-delegate-hash-popup]')
+    assert.ok(popup !== null)
+    assert.equal(popup.style.overflowX, 'hidden')
+    const options = popup.querySelectorAll('[role="option"]')
+    assert.ok(options.length >= 2)
+
+    const roleRow = options[0]!
+    assert.equal(roleRow.dataset.value, 'role:researcher')
+    assert.equal(roleRow.style.flexDirection, 'column')
+    assert.equal(roleRow.children.length, 2)
+
+    const roleHeader = roleRow.children[0]!
+    assert.equal(roleHeader.style.display, 'flex')
+    assert.equal(roleHeader.style.alignItems, 'center')
+    const roleAvatar = roleHeader.querySelector(`[${DELEGATE_POPUP_LOGO_ATTRIBUTE}]`)!
+    assert.equal(roleAvatar.style.width, '16px')
+    assert.equal(roleAvatar.style.height, '16px')
+    assert.equal(roleAvatar.style.borderRadius, '3px')
+    assert.equal(roleAvatar.style.objectFit, 'cover')
+    const roleName = roleHeader.children[1]!
+    assert.equal(roleName.textContent, 'Architecture Researcher')
+    assert.equal(roleName.style.whiteSpace, 'nowrap')
+    assert.equal(roleName.style.textOverflow, 'ellipsis')
+
+    const roleDescription = roleRow.children[1]!
+    assert.equal(roleDescription.hasAttribute('data-codingns-delegate-role-description'), true)
+    assert.equal(roleDescription.textContent, 'Read-only codebase investigation and design trade-off analysis backed by concrete file citations.')
+    assert.equal(roleDescription.getAttribute('title'), roleDescription.textContent)
+    assert.equal(roleDescription.style.whiteSpace, 'nowrap')
+    assert.equal(roleDescription.style.overflow, 'hidden')
+    assert.equal(roleDescription.style.textOverflow, 'ellipsis')
+
+    const agentRow = options.find((row) => row.dataset.value === 'codex')!
+    assert.equal(agentRow.style.flexDirection, undefined)
+    const agentIcon = agentRow.querySelector(`[${DELEGATE_POPUP_LOGO_ATTRIBUTE}]`)!
+    assert.equal(agentIcon.style.width, '16px')
+    assert.equal(agentIcon.style.height, '16px')
+    assert.equal(agentIcon.style.borderRadius, '3px')
+    assert.equal(agentRow.children.at(-1)?.textContent, '0.159.2')
+  } finally {
+    dispose()
+    await nextTurn()
   }
 })
