@@ -44,7 +44,7 @@ export function installBackgroundTurnDelivery(registry: CodingNsCliAdapterRegist
     recovering.add(id); recoveredAt.set(id, Date.now())
     try {
       const replies = await registry.recoverBackgroundTurns(id)
-      if (stopped) return
+      if (stopped || replies.length === 0) return
       const sync = externalTurnSyncState(session.snapshotEvents())
       for (const reply of replies) {
         const identity = JSON.stringify([reply.providerSessionId, reply.turnId])

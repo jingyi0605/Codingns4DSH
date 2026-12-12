@@ -288,3 +288,39 @@ test('cancelling a pending background question closes its native request and str
     assert.equal(f.calls.filter(c => c.method === 'session/stop').length, 1)
   } finally { f.driver.dispose() }
 })
+
+test('background turn delivery skips snapshotEvents when recoverBackgroundTurns returns no replies', async () => {
+  const { installBackgroundTurnDelivery } = await import('../data/build/dist/host/cli-adapters/background-turn-delivery.js')
+  let snapshotCalls = 0
+  let onEvent: ((session: unknown, event: unknown) => void) | undefined
+  const dispose = installBackgroundTurnDelivery(
+    {
+      subscribeBackgroundTurns: () => () => undefined,
+      recoverBackgroundTurns: async () => [],
+      getSession: () => ({ adapterId: 'antigravity' }),
+      stageRecoveredBackgroundTurn: () => undefined,
+    } as never,
+    {
+      list: () => [],
+      subscribe: (handlers: { onEvent?: (session: unknown, event: unknown) => void }) => {
+        onEvent = handlers.onEvent
+        return () => undefined
+      },
+      ensure: async (id: string) => id,
+      enqueueExternalTurn: () => true,
+    } as never,
+  )
+  try {
+    onEvent?.({
+      id: 'agy-session-1',
+      snapshotEvents: () => {
+        snapshotCalls += 1
+        return []
+      },
+    }, { type: 'turn/end' })
+    await tick()
+    assert.equal(snapshotCalls, 0)
+  } finally {
+    dispose()
+  }
+})
