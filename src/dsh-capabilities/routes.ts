@@ -4,7 +4,7 @@ import { DSH_COMPATIBILITY } from '../shared/contracts/version.js'
 import type { DshCapabilityRoute, DshCapabilityRuntime } from './types.js'
 import { createTerminalSharingBridge, supportsTerminalSharing } from './client/terminal-sharing-adapter.js'
 import { createInteractionPresentationBridge, supportsInteractionPresentation } from './client/interaction-presentation-adapter.js'
-import { supportsLegacyMessagePresentation, supportsFactoryMessagePresentation, createLegacyMessagePresentation, createFactoryMessagePresentation } from './client/message-presentation-adapter.js'
+import { supportsFactoryMessagePresentation, createFactoryMessagePresentation } from './client/message-presentation-adapter.js'
 import { createUserTextBridge, supportsUserText } from './client/user-text-adapter.js'
 import { createSessionModelSelectionAdapter, supportsSessionModelSelection } from './host/session-model-selection-adapter.js'
 import { createSessionCompactionAdapter, supportsSessionCompaction } from './host/session-compaction-adapter.js'
@@ -57,21 +57,19 @@ export function createDshCapabilityRegistry(
   facts: DshCapabilityRuntimeFacts = {},
 ): DshCapabilityRegistry {
   const registry = new DshCapabilityRegistry(dshVersion, runtime)
-  const rangeLegacy = '>=0.1.5-rc.3 <=0.1.6'
-  const rangeModern = '>=0.1.7-rc.2 <=0.1.7-rc.2'
   const range020 = DSH_COMPATIBILITY
   const add = <T>(route: DshCapabilityRoute<T>): void => registry.register(route)
 
   if (runtime === 'host') {
     add({ id: 'web-browser-entry-connection-022', capability: 'web.browser-entry-url', supportedDsh: '>=0.2.2-alpha.2 <=0.2.2', runtime, priority: 10,
-      status: 'supported', introducedIn: '0.2.2-alpha.2', detect: ctx => hasMethods(read(ctx, 'connection'), ['authenticatedUrl']),
+      status: 'deprecated', replacement: 'web.browser-entry-url', introducedIn: '0.2.2-alpha.2', detect: ctx => hasMethods(read(ctx, 'connection'), ['authenticatedUrl']),
       create: ctx => createLegacyBrowserEntryUrl(read(ctx, 'connection')) })
     add({ id: 'web-browser-entry-event-023', capability: 'web.browser-entry-url', supportedDsh: '>=0.2.3-alpha.1', runtime, priority: 10,
       status: 'supported', introducedIn: '0.2.3-alpha.1', detect: ctx => read(ctx, 'webServer') !== undefined && typeof read(ctx, 'emit') === 'function',
       create: createBrowserEntryUrl })
     add({ id: 'session-external-compaction-021', capability: 'session.external-compaction', supportedDsh: '>=0.2.1-rc.5', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-rc.5',
       detect: supportsSessionCompaction, create: createSessionCompactionAdapter })
-    add({ id: 'session-external-compaction-pressure-basic', capability: 'session.external-compaction-pressure', supportedDsh: '>=0.2.2-alpha.2 <=0.2.3-alpha.4', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
+    add({ id: 'session-external-compaction-pressure-basic', capability: 'session.external-compaction-pressure', supportedDsh: '>=0.2.2-alpha.2 <=0.3.0-rc.1', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
       detect: supportsExternalCompactionPressure, create: createExternalCompactionPressureAdapter })
     for (const [capability, id] of [['plugin.update.inspect', 'plugin-manager-inspect-021'], ['plugin.update.apply', 'plugin-manager-install-021']] as const) {
       add({ id, capability, supportedDsh: '>=0.2.1-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-rc.2',
@@ -88,8 +86,6 @@ export function createDshCapabilityRegistry(
       detect: supportsSessionPromptAssembly, create: createSessionPromptAdapter })
     add({ id: 'session-external-model-selection-021', capability: 'session.external-model-selection', supportedDsh: '>=0.2.1-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.3',
       detect: ctx => supportsSessionModelSelection(read(ctx, 'sessionController')), create: ctx => createSessionModelSelectionAdapter(read(ctx, 'sessionController')) })
-    add({ id: 'session-activation-020', capability: 'session.activation', supportedDsh: '>=0.2.1-alpha.2 <=0.2.1-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.2',
-      detect: ctx => hasMethods(read(ctx, 'sessionController'), ['create']), create: ctx => read(ctx, 'sessionController') })
     add({ id: 'session-activation-021', capability: 'session.activation', supportedDsh: '>=0.2.1-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.3',
       detect: ctx => hasMethods(read(ctx, 'sessionController'), ['create', 'resolveAgent']), create: ctx => read(ctx, 'sessionController') })
     add({ id: 'workspace-session-control-020', capability: 'workspace.session-control', supportedDsh: range020, runtime, priority: 10, status: 'supported', introducedIn: '0.2.0-rc.2',
@@ -103,12 +99,6 @@ export function createDshCapabilityRegistry(
         detect: ctx => hasMethods(read(ctx, 'connection'), ['admit', 'createPeer']) && read(ctx, 'connection.browserPeer') !== undefined,
         create: ctx => read(ctx, 'connection') })
     }
-    add({ id: 'settings-scope', capability: 'settings.store', supportedDsh: rangeLegacy, runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => typeof (ctx as { settings?: { register?: unknown } }).settings?.register === 'function', create: (ctx) => (ctx as { settings: unknown }).settings })
-    add({ id: 'config-settings', capability: 'settings.store', supportedDsh: rangeModern, runtime, priority: 20, status: 'supported', introducedIn: '0.1.7-rc.2', detect: (ctx) => typeof (ctx as { settings?: { describe?: unknown; mutate?: unknown } }).settings?.describe === 'function' && typeof (ctx as { settings?: { mutate?: unknown } }).settings?.mutate === 'function', create: (ctx) => (ctx as { settings: unknown }).settings })
-    add({ id: 'connection-rpc', capability: 'connection.rpc', supportedDsh: rangeLegacy, runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { connection?: unknown }).connection !== undefined, create: (ctx) => (ctx as { connection: unknown }).connection })
-    add({ id: 'connection-rpc-peer-aware', capability: 'connection.rpc', supportedDsh: rangeModern, runtime, priority: 20, status: 'supported', introducedIn: '0.1.7-rc.2', detect: (ctx) => (ctx as { connection?: unknown }).connection !== undefined, create: (ctx) => (ctx as { connection: unknown }).connection })
-    add({ id: 'connection-peer', capability: 'connection.peer', supportedDsh: rangeModern, runtime, priority: 20, status: 'supported', introducedIn: '0.1.7-rc.2', detect: (ctx) => (ctx as { connection?: { peer?: unknown } }).connection?.peer !== undefined, create: (ctx) => (ctx as { connection: { peer: unknown } }).connection.peer })
-    add({ id: 'remote-result', capability: 'typert.remote', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { remote?: unknown }).remote !== undefined, create: (ctx) => (ctx as { remote: unknown }).remote })
     addDsh020HostRoutes(add, range020)
     addPeerHostHostRoutes(add)
     addSessionDeletionHostRoutes(add, range020)
@@ -124,21 +114,11 @@ export function createDshCapabilityRegistry(
     add({ id: 'session-performance-presentation-021', capability: 'session.external-performance', supportedDsh: '>=0.2.1-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.3',
       detect: ctx => supportsSessionPerformancePresentation({ slots: read(ctx, 'slots') }),
       create: ctx => createSessionPerformancePresentation(ctx, read(ctx, 'slots') as PresentationSlots) })
-    add({ id: 'message-presentation-020', capability: 'conversation.message-presentation', supportedDsh: '>=0.2.1-alpha.2 <=0.2.1-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.2',
-      detect: ctx => supportsLegacyMessagePresentation({ slots: read(ctx, 'slots') }, facts.primitives), create: () => createLegacyMessagePresentation(facts.primitives) })
     add({ id: 'message-presentation-021', capability: 'conversation.message-presentation', supportedDsh: '>=0.2.1-alpha.3', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.3',
       detect: ctx => supportsFactoryMessagePresentation({ slots: read(ctx, 'slots') }), create: createFactoryMessagePresentation })
     add({ id: 'conversation-user-text-022', capability: 'conversation.user-text', supportedDsh: '>=0.2.2-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
       detect: ctx => supportsUserText({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }),
       create: ctx => createUserTextBridge({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }) })
-    add({ id: 'settings-scope', capability: 'settings.store', supportedDsh: rangeLegacy, runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => typeof (ctx as { settingsScope?: { bind?: unknown } }).settingsScope?.bind === 'function', create: (ctx) => (ctx as { settingsScope: unknown }).settingsScope })
-    add({ id: 'config-form', capability: 'settings.store', supportedDsh: rangeModern, runtime, priority: 20, status: 'supported', introducedIn: '0.1.7-rc.2', detect: (ctx) => typeof (ctx as { configForms?: { get?: unknown } }).configForms?.get === 'function', create: (ctx) => (ctx as { configForms: unknown }).configForms })
-    add({ id: 'icon-primitives', capability: 'ui.icon.plus', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: () => facts.primitives !== undefined, create: () => facts.primitives })
-    add({ id: 'locale-runtime', capability: 'locale.runtime', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { locale?: unknown }).locale !== undefined, create: (ctx) => (ctx as { locale: unknown }).locale })
-    add({ id: 'theme-runtime', capability: 'theme.runtime', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { theme?: unknown }).theme !== undefined, create: (ctx) => (ctx as { theme: unknown }).theme })
-    add({ id: 'conversation-events', capability: 'conversation.tool-call', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { uiConversation?: unknown }).uiConversation !== undefined, create: (ctx) => (ctx as { uiConversation: unknown }).uiConversation })
-    add({ id: 'sidebar-right', capability: 'sidebar.right', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { sidebarRight?: unknown }).sidebarRight !== undefined, create: (ctx) => (ctx as { sidebarRight: unknown }).sidebarRight })
-    add({ id: 'remote-result', capability: 'typert.remote', supportedDsh: '>=0.1.5-rc.3 <=0.1.7-rc.2', runtime, priority: 10, status: 'supported', introducedIn: '0.1.5-rc.3', detect: (ctx) => (ctx as { remote?: unknown }).remote !== undefined, create: (ctx) => (ctx as { remote: unknown }).remote })
     add({ id: 'interaction-presentation-021', capability: 'conversation.interaction-translation', supportedDsh: range020, runtime, priority: 10,
       status: 'supported', introducedIn: '0.2.0-rc.2', detect: ctx => supportsInteractionPresentation({ slots: read(ctx, 'slots') }), create: createInteractionPresentationBridge })
     addDsh020ClientRoutes(add, range020, facts)
@@ -192,21 +172,9 @@ function addDsh020HostRoutes(add: CapabilityRouteAdder, supportedDsh: string): v
     create: (ctx) => read(ctx, 'connection'),
   })
   add({
-    id: 'connection-peer-admission-020', capability: 'connection.peer', supportedDsh: '>=0.2.1-alpha.2 <=0.2.1-alpha.2', runtime: 'host', priority: 30,
-    status: 'supported', introducedIn: '0.2.1-alpha.2',
-    detect: (ctx) => hasMethods(read(ctx, 'connection'), ['admit', 'requestRejection']) && read(ctx, 'connection.operator') !== undefined,
-    create: (ctx) => read(ctx, 'connection'),
-  })
-  add({
     id: 'connection-rpc-attachment-020', capability: 'connection.attachment', supportedDsh, runtime: 'host', priority: 10,
     status: 'supported', introducedIn: '0.2.0-rc.1',
     detect: (ctx) => hasMethods(read(ctx, 'connection.rpc'), ['handle']) && hasMethods(read(ctx, 'connection.fetch'), ['register']),
-    create: (ctx) => read(ctx, 'connection'),
-  })
-  add({
-    id: 'connection-rpc-uplink-020', capability: 'connection.uplink', supportedDsh: '>=0.2.1-alpha.2 <=0.2.1-alpha.2', runtime: 'host', priority: 10,
-    status: 'supported', introducedIn: '0.2.1-alpha.2',
-    detect: (ctx) => hasMethods(read(ctx, 'connection.rpc'), ['handle']) && read(ctx, 'connection.operator') !== undefined,
     create: (ctx) => read(ctx, 'connection'),
   })
   add({
@@ -245,12 +213,9 @@ function addDsh020HostRoutes(add: CapabilityRouteAdder, supportedDsh: string): v
     create: ctx => read(ctx, 'subagents'),
   })
   add({
-    id: 'subagent-activation-021', capability: 'subagent.continuable', supportedDsh: '>=0.2.1-alpha.2', runtime: 'host', priority: 30,
-    status: 'supported', introducedIn: '0.2.1-alpha.2',
-    // alpha.2 起 DSH 用托管 Activation 取代可续启动：`startContinuable` 已从
-    // SubagentRuntime 移除，改为 `startActivation` 且 `delivery` 为必填参数。
-    // 两条路由共用 `subagent.continuable` 能力，Registry 按版本范围与优先级择优，
-    // 业务侧只认能力是否 ready，不需要在运行期写版本判断。
+    id: 'subagent-activation-021', capability: 'subagent.continuable', supportedDsh: '>=0.2.2-alpha.2 <=0.2.2-rc.1', runtime: 'host', priority: 30,
+    status: 'deprecated', replacement: 'subagent.continuable', introducedIn: '0.2.1-alpha.2',
+    // 0.2.2-rc.1 及更早版本的托管 Activation 仍使用嵌套 request；保留该弃用路由以兼容 0.2.2。
     detect: (ctx) => hasMethods(read(ctx, 'subagents'), ['startActivation', 'sendMessage']),
     create: (ctx) => read(ctx, 'subagents'),
   })
@@ -392,15 +357,6 @@ function hasAny(value: unknown, keys: readonly string[]): boolean {
 
 /** PeerHost Host 能力只接受显式注入的适配器，避免把普通 DSH 服务误报为已实现。 */
 function addPeerHostHostRoutes(add: CapabilityRouteAdder): void {
-  addPeerHostRoute(add, 'peer-host.store', 'peer-host-store', 'peerHostStore')
-  addPeerHostRoute(add, 'peer-host.handshake', 'peer-host-handshake', 'peerHostHandshake')
-  addPeerHostRoute(add, 'peer-host.http-proxy', 'peer-host-http-proxy', 'peerHostHttpProxy')
-  addPeerHostRoute(add, 'peer-host.ws-proxy', 'peer-host-ws-proxy', 'peerHostWsProxy')
-  addPeerHostRoute(add, 'peer-host.aggregate', 'peer-host-aggregate', 'peerHostAggregate')
-  addPeerHostRoute(add, 'peer-host.aggregated-transport', 'peer-host-aggregated-transport', 'peerHostAggregatedTransport')
-  addPeerHostRoute(add, 'peer-host.target-capabilities', 'peer-host-target-capabilities', 'peerHostTargetCapabilities')
-  addPeerHostRoute(add, 'peer-host.local-plugin-baseline', 'peer-host-local-plugin-baseline', 'peerHostLocalPluginBaseline')
-  addPeerHostRoute(add, 'peer-host.relay-route', 'peer-host-relay-route', 'peerHostRelayRoute')
   addPeerHostRoute(add, 'peer-host.store', 'peer-host-store-020', 'peerHostStore', DSH_COMPATIBILITY, 'supported', 30)
   addPeerHostRoute(add, 'peer-host.handshake', 'peer-host-handshake-020', 'peerHostHandshake', DSH_COMPATIBILITY, 'supported', 30)
   addPeerHostRoute(add, 'peer-host.http-proxy', 'peer-host-http-proxy-020', 'peerHostHttpProxy', DSH_COMPATIBILITY, 'supported', 30)
@@ -422,9 +378,6 @@ function addPeerHostHostRoutes(add: CapabilityRouteAdder): void {
  * "能力缺失只影响该模块"停用 PeerHost，而不是提示用户刷新。
  */
 function addPeerHostClientRoutes(add: CapabilityRouteAdder): void {
-  addPeerHostRoute(add, 'peer-host.native-navigation', 'peer-host-native-navigation-legacy', 'peerHostNativeNavigation', '>=0.1.5-rc.3 <=0.1.6', 'deprecated')
-  addPeerHostRoute(add, 'peer-host.native-navigation', 'peer-host-native-navigation-modern', 'peerHostNativeNavigation', '>=0.1.7-rc.2 <=0.1.7-rc.2', 'supported', 20)
-  addPeerHostRoute(add, 'peer-host.remote-web-context-fallback', 'peer-host-remote-web-context-fallback', 'peerHostRemoteWebContextFallback')
   addPeerHostRoute(add, 'peer-host.native-navigation', 'peer-host-native-navigation-020', 'peerHostNativeNavigation', DSH_COMPATIBILITY, 'supported', 30)
   addPeerHostRoute(add, 'peer-host.remote-web-context-fallback', 'peer-host-remote-web-context-fallback-020', 'peerHostRemoteWebContextFallback', DSH_COMPATIBILITY, 'supported', 30)
   add({
@@ -475,9 +428,9 @@ function addPeerHostRoute(
   capability: DshCapabilityRoute<unknown>['capability'],
   id: string,
   field: string,
-  supportedDsh = '>=0.1.5-rc.3 <=0.1.7-rc.2',
+  supportedDsh = DSH_COMPATIBILITY,
   status: DshCapabilityRoute<unknown>['status'] = 'supported',
-  priority = 10,
+  priority = 30,
 ): void {
   add({
     id,
@@ -486,7 +439,7 @@ function addPeerHostRoute(
     runtime: capability === 'peer-host.native-navigation' || capability === 'peer-host.remote-web-context-fallback' || capability === 'peer-host.client-preboot-transport' ? 'client' : 'host',
     priority,
     status,
-    introducedIn: '0.1.5-rc.3',
+    introducedIn: '0.2.0-rc.1',
     detect: (context) => readPeerHostAdapter(context, field) !== undefined,
     create: (context) => readPeerHostAdapter(context, field),
   })

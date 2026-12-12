@@ -355,7 +355,8 @@ export async function apply(ctx?: Context): Promise<void> {
             if (typeof credentialDispose === 'function') credentialDispose()
           }, 'CodingNS credential tool')
         }
-        if (capabilityProfile.capabilities.get('subagent.continuable')?.status !== 'ready') return
+        const subagentStatus = capabilityProfile.capabilities.get('subagent.continuable')?.status
+        if (subagentStatus === undefined || subagentStatus === 'unavailable') return
         const dispose = tools.register(createAgentSubagentTool({ nativeSessions: services.nativeSessions }))
         return typeof dispose === 'function' ? dispose : undefined
       } catch (error) {
@@ -364,7 +365,8 @@ export async function apply(ctx?: Context): Promise<void> {
       }
     })
     hostCtx.inject(['subagents'], (subagentCtx) => {
-      if (capabilityProfile.capabilities.get('subagent.continuable')?.status !== 'ready') return
+      const subagentStatus = capabilityProfile.capabilities.get('subagent.continuable')?.status
+      if (subagentStatus === undefined || subagentStatus === 'unavailable') return
       const service = (subagentCtx as unknown as { subagents?: NativeSubagentService }).subagents
       if (service === undefined || typeof service.registerProvider !== 'function') return
       const disposeProviders = registerNativeTeamSubagentProviders(service, { dshContext: services.dshContext })
