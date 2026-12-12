@@ -288,7 +288,8 @@ async function readHistory(_workspaceId: string, root: string, rawLimit: unknown
   const scope: GitHistoryScope = rawScope === 'all' ? 'all' : 'head'
   // HEAD 之外的提交只有在 all 范围才可见；--date-order 保证父提交永远排在其子提交之后。
   // 空仓库没有 HEAD 时必须省略该 revision，否则 git log 会以 ambiguous argument 失败。
-  const hasHead = await hasHeadCommit(root)
+  const headHash = await readHeadHash(root)
+  const hasHead = headHash !== null
   if (scope === 'head' && !hasHead) return { items: [], cursor: String(offset), nextCursor: null, totalCount: 0 }
   const revisions = scope === 'all' ? [...(hasHead ? ['HEAD'] : []), '--branches', '--remotes'] : ['HEAD']
   let result: { stdout: string; stderr: string }
@@ -300,7 +301,8 @@ async function readHistory(_workspaceId: string, root: string, rawLimit: unknown
   }
   const refRecords = await readRefRecords(root)
   const refByShortName = new Map(refRecords.map((record) => [record.shortName, record] as const))
-  const originByHash = await readOriginIndex(root, refRecords, hasHead)
+  const refsKey = historyRefsCacheKey(root, headHash, refRecords)
+  const originByHash = await readOriginIndex(root, refRecords, hasHead, refsKey)
   const items: GitHistoryItem[] = []
   for (const record of result.stdout.split('\x1e')) {
     const fields = record.trim().split('\x1f')
@@ -320,7 +322,7 @@ async function readHistory(_workspaceId: string, root: string, rawLimit: unknown
   }
   let total = 0
   try {
-    total = Number((await runGit(root, ['rev-list', '--count', ...revisions])).stdout.trim() || 0)
+    total = await readHistoryTotalCount(root, revisions, `${refsKey}\0${scope}`)
   } catch (error) {
     if (!isEmptyRepositoryError(error)) throw error
   }
@@ -329,26 +331,54 @@ async function readHistory(_workspaceId: string, root: string, rawLimit: unknown
 
 /** 提交字段分隔：哈希、父哈希、作者、时间、标题、正文、装饰；记录之间用 0x1e 分隔。 */
 const HISTORY_FORMAT = '%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%b%x1f%D%x1e'
+const MAX_HISTORY_CACHE_ENTRIES = 16
+const originIndexCache = new Map<string, Map<string, GitHistoryOrigin> | null>()
+const historyTotalCountCache = new Map<string, number>()
+
+function historyRefsCacheKey(root: string, headHash: string | null, records: readonly GitRefRecord[]): string {
+  return `${root}\0${headHash ?? ''}\0${records.map((record) => `${record.fullName}=${record.commitHash}`).join('\n')}`
+}
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > MAX_HISTORY_CACHE_ENTRIES) cache.delete(cache.keys().next().value!)
+}
+
+async function readHistoryTotalCount(root: string, revisions: readonly string[], cacheKey: string): Promise<number> {
+  const cached = historyTotalCountCache.get(cacheKey)
+  if (cached !== undefined) return cached
+  const total = Number((await runGit(root, ['rev-list', '--count', ...revisions])).stdout.trim() || 0)
+  setBoundedCache(historyTotalCountCache, cacheKey, total)
+  return total
+}
 
 function parseParentHashes(value: string): readonly string[] {
   return value.split(' ').map((hash) => hash.trim()).filter((hash) => hash !== '')
 }
 
 /** HEAD 在空仓库或非仓库目录下不可解析；历史与归属统计都要先区分这两种情况。 */
-async function hasHeadCommit(root: string): Promise<boolean> {
+async function readHeadHash(root: string): Promise<string | null> {
   try {
-    await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
-    return true
+    const hash = (await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).stdout.trim()
+    return hash === '' ? null : hash
   } catch {
-    return false
+    return null
   }
 }
 
 /**
  * 统计每个提交的归属。三个 rev-list 集合都是一次图遍历，命中内存缓冲上限时返回 null，
- * 由 Client 退化为“只按分支标签显示”，不会给出错误结论。
+ * 由 Client 退化为“只按分支标签显示”，不会给出错误结论。按 (root, HEAD, refs) 精确缓存，
+ * 分支或 HEAD 未变化时不重复拉起三路 git rev-list。
  */
-async function readOriginIndex(root: string, records: readonly GitRefRecord[], hasHead: boolean): Promise<Map<string, GitHistoryOrigin> | null> {
+async function readOriginIndex(
+  root: string,
+  records: readonly GitRefRecord[],
+  hasHead: boolean,
+  cacheKey: string,
+): Promise<Map<string, GitHistoryOrigin> | null> {
+  if (originIndexCache.has(cacheKey)) return originIndexCache.get(cacheKey)!
   const hasLocal = records.some((record) => record.kind === 'local')
   const hasRemote = records.some((record) => record.kind === 'remote')
   const [head, local, remote] = await Promise.all([
@@ -363,6 +393,7 @@ async function readOriginIndex(root: string, records: readonly GitRefRecord[], h
     else if (local.has(hash)) index.set(hash, 'branch')
     else if (remote.has(hash)) index.set(hash, 'remote')
   }
+  setBoundedCache(originIndexCache, cacheKey, index)
   return index
 }
 
