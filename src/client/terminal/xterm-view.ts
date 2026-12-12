@@ -65,6 +65,16 @@ export interface CodingNsXtermViewProps {
   readonly t?: CodingNsTranslator
 }
 
+/** 判断焦点是否正在终端之外的可输入控件上（例如对话框输入框），此时终端不得抢焦点。 */
+function isEditableFocusOutside(host: HTMLElement): boolean {
+  const el = host.ownerDocument.activeElement
+  if (!(el instanceof HTMLElement) || host.contains(el)) return false
+  return el instanceof HTMLInputElement
+    || el instanceof HTMLTextAreaElement
+    || el instanceof HTMLSelectElement
+    || el.isContentEditable
+}
+
 /** 使用与 DSH 内置终端相同的布局、状态条和 xterm 默认参数。 */
 export function CodingNsXtermView({
   view,
@@ -82,6 +92,7 @@ export function CodingNsXtermView({
   const surfaceRef = useRef<TerminalSurface | null>(null)
   const sizeClaimAtRef = useRef(0)
   const previousActiveRef = useRef(false)
+  const focusedSurfaceRef = useRef<TerminalSurface | null>(null)
   const [selectionActions, setSelectionActions] = useState<TerminalSelectionActionsState>()
   const [engineError, setEngineError] = useState<string>()
   const [engineAttempt, setEngineAttempt] = useState(0)
@@ -143,7 +154,12 @@ export function CodingNsXtermView({
       const claim = becameActive && now - sizeClaimAtRef.current >= TERMINAL_SIZE_CLAIM_INTERVAL_MS
       if (claim) sizeClaimAtRef.current = now
       fitTerminal(terminal, fit, view, claim ? { force: true } : undefined)
-      terminal.focus()
+      // 只在“变为激活”或“换了新屏幕”时聚焦。外观、尺寸、可写状态等刷新也会重跑本 effect，
+      // 此时再聚焦会把用户正在对话框输入的焦点抢走；即使是激活边沿，也不抢其它输入控件的焦点。
+      if ((becameActive || focusedSurfaceRef.current !== surface) && !isEditableFocusOutside(host)) {
+        terminal.focus()
+      }
+      focusedSurfaceRef.current = surface
     }
   }, [
     active,
