@@ -406,27 +406,30 @@ function insertAfterSectionOptions(section: Element, proxy: Element): void {
   parent.insertBefore(proxy, anchor.nextSibling)
 }
 
-/** 给委派弹层里的适配器行补图标。 */
+/** 给委派弹层里的适配器与角色行补图标。 */
 function decoratePopupRows(listboxes: readonly Element[], placeholder: string, iconUrl: (adapterId: string) => string | undefined): void {
   const listbox = findDelegatePopupListbox(listboxes, placeholder)
   if (listbox === undefined) return
   for (const row of listbox.querySelectorAll(MENU_OPTION_SELECTOR)) {
     if (row.querySelector(`[${DELEGATE_POPUP_LOGO_ATTRIBUTE}]`) !== null) continue
-    const adapterId = adapterIdForLabel(readPopupOptionLabel(row))
-    if (adapterId === undefined) continue
-    const url = iconUrl(adapterId)
+    const option = optionForLabel(readPopupOptionLabel(row))
+    if (option === undefined) continue
+    const url = option.avatarUrl ?? iconUrl(option.id)
     if (url === undefined) continue
     const image = listbox.ownerDocument.createElement('img')
     image.setAttribute('src', url)
     image.setAttribute('alt', '')
     image.setAttribute('aria-hidden', 'true')
-    image.setAttribute(DELEGATE_POPUP_LOGO_ATTRIBUTE, adapterId)
+    image.setAttribute(DELEGATE_POPUP_LOGO_ATTRIBUTE, option.id)
+    if (option.avatarUrl !== undefined) {
+      image.style.objectFit = 'cover'
+    }
     row.insertBefore(image, row.firstChild)
   }
 }
 
 /**
- * 给 DSH 原生 ReferenceChip 补上外部 Agent 的品牌图标。
+ * 给 DSH 原生 ReferenceChip 补上外部 Agent 或自定义角色的图标。
  *
  * ReferenceInsert 的 appearance 只支持 session/file/folder，不能传入
  * Provider 资产。只扫描本插件自己的 chip，并按 chip 标题反查委派目录；
@@ -439,10 +442,11 @@ function decorateReferenceChips(dom: Document, iconUrl: (adapterId: string) => s
       || labelNode?.textContent?.trim()
       || chip.textContent?.trim()
       || ''
-    const adapterId = adapterIdForLabel(label)
-    if (adapterId === undefined) continue
-    const src = iconUrl(adapterId)
+    const option = optionForLabel(label)
+    if (option === undefined) continue
+    const src = option.avatarUrl ?? iconUrl(option.id)
     if (src === undefined || src === '') continue
+    const adapterId = option.id
     const existing = chip.querySelector(`[${DELEGATE_CHIP_LOGO_ATTRIBUTE}]`)
     if (existing !== null) {
       if (existing.getAttribute('src') !== src) existing.setAttribute('src', src)
@@ -667,9 +671,13 @@ function readPopupOptionLabel(row: Element): string {
   return text.trim()
 }
 
-function adapterIdForLabel(label: string): string | undefined {
+function optionForLabel(label: string): DelegateAdapterOption | undefined {
   if (label === '') return undefined
-  return popupOptions.find((option) => option.label === label)?.id
+  return popupOptions.find((option) => option.label === label)
+}
+
+function adapterIdForLabel(label: string): string | undefined {
+  return optionForLabel(label)?.id
 }
 
 function removeProxies(scope: Element): void {

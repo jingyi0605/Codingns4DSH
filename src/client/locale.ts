@@ -19,6 +19,7 @@ import * as pluginUpdateDictionary from './locales/pluginUpdate.js'
 import * as credentialsDictionary from './locales/credentials.js'
 import * as sessionDeletionDictionary from './locales/sessionDeletion.js'
 import * as cloudComputerDictionary from './locales/cloudComputer.js'
+import * as agentRolesDictionary from './locales/agentRoles.js'
 
 /** Codingns4DSH 自有词典命名空间。词典缺少的语言由 DSH 自动回退到英文。 */
 export const CODINGNS_LOCALE_NS = 'codingns' as const
@@ -1218,6 +1219,7 @@ const en: Record<string, string> = {
   ...credentialsDictionary.en,
   ...sessionDeletionDictionary.en,
   ...cloudComputerDictionary.en,
+  ...agentRolesDictionary.en,
 }
 
 const zh: Record<string, string> = {
@@ -1239,6 +1241,7 @@ const zh: Record<string, string> = {
   ...credentialsDictionary.zh,
   ...sessionDeletionDictionary.zh,
   ...cloudComputerDictionary.zh,
+  ...agentRolesDictionary.zh,
 }
 
 /** 在当前 Client Cordis 作用域注册中英文词典。 */

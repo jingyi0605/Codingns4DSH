@@ -1,5 +1,6 @@
+import { ROLE_ACCENT_PALETTE, roleAvatarUrl, type SessionRoleSnapshot } from '../shared/contracts/agent-role.js'
 import { providerVisual, type ProviderVisual } from './provider-icons.js'
-import { sessionAdapterId, subscribeSessionAdapters } from './session-adapter-cache.js'
+import { sessionAdapterId, sessionRoleSnapshot, subscribeSessionAdapters } from './session-adapter-cache.js'
 import { resolveDshSessionId } from './workspace-session-fiber.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from './locale.js'
 
@@ -17,6 +18,7 @@ export interface WorkspaceSessionLogoDomOptions {
   readonly document?: Document
   readonly MutationObserver?: typeof MutationObserver
   readonly adapterIdForSession?: (sessionId: string) => string | undefined
+  readonly roleSnapshotForSession?: (sessionId: string) => SessionRoleSnapshot | undefined
   readonly visualForAdapter?: (adapterId: string | undefined) => ProviderVisual
   /** 某行当前按默认 DSH 显示时通知调用方；新建的外部 Agent 会话可能还没拿到绑定，需要补读。 */
   readonly onUnconfirmedSession?: (sessionId: string) => void
@@ -39,6 +41,7 @@ export function startWorkspaceSessionLogoDom(
   // SessionStore 只记录显式选择；没有外部绑定时，DSH Registry 的权威默认值就是 dsh。
   const adapterIdForSession = options.adapterIdForSession
     ?? ((sessionId: string): string => sessionAdapterId(sessionId) ?? 'dsh')
+  const roleSnapshotForSession = options.roleSnapshotForSession ?? sessionRoleSnapshot
   const t = resolveCodingNsTranslator(options.locale)
   const visualForAdapter = options.visualForAdapter ?? ((adapterId: string | undefined): ProviderVisual => providerVisual(adapterId, t))
   let disposed = false
@@ -53,8 +56,17 @@ export function startWorkspaceSessionLogoDom(
       const sessionId = resolveDshSessionId(row)
       if (sessionId === undefined) continue
       const adapterId = adapterIdForSession(sessionId)
-      upsertSessionLogo(row, sessionId, visualForAdapter(adapterId), dom)
-      if (adapterId === undefined || adapterId === 'dsh') options.onUnconfirmedSession?.(sessionId)
+      const roleSnapshot = roleSnapshotForSession(sessionId)
+      const visual = roleSnapshot !== undefined
+        ? {
+            adapterId: `role:${roleSnapshot.slug}:${roleSnapshot.avatar}`,
+            displayName: roleSnapshot.name,
+            color: ROLE_ACCENT_PALETTE[roleSnapshot.accentColor]?.accent ?? '#5c7fa3',
+            iconUrl: roleAvatarUrl(roleSnapshot.avatar),
+          }
+        : visualForAdapter(adapterId)
+      upsertSessionLogo(row, sessionId, visual, dom, roleSnapshot !== undefined)
+      if ((adapterId === undefined || adapterId === 'dsh') && roleSnapshot === undefined) options.onUnconfirmedSession?.(sessionId)
     }
   }
 
@@ -212,6 +224,7 @@ function upsertSessionLogo(
   sessionId: string,
   visual: ProviderVisual,
   dom: Pick<Document, 'createElement'>,
+  isRoleAvatar = false,
 ): void {
   const existing = row.querySelector<HTMLElement>(`[${WORKSPACE_SESSION_LOGO_ATTRIBUTE}]`)
   const adapterKey = visual.adapterId ?? ''
@@ -219,7 +232,7 @@ function upsertSessionLogo(
     && existing.dataset.codingnsAdapterId === adapterKey) return
 
   existing?.remove()
-  const logo = createLogoElement(dom, sessionId, visual)
+  const logo = createLogoElement(dom, sessionId, visual, isRoleAvatar)
   const parent = row.tagName === 'BUTTON' && row.firstElementChild !== null
     ? row.firstElementChild
     : row
@@ -230,6 +243,7 @@ function createLogoElement(
   dom: Pick<Document, 'createElement'>,
   sessionId: string,
   visual: ProviderVisual,
+  isRoleAvatar = false,
 ): HTMLElement {
   const container = dom.createElement('span')
   container.setAttribute(WORKSPACE_SESSION_LOGO_ATTRIBUTE, '')
@@ -258,7 +272,8 @@ function createLogoElement(
       width: '16px',
       height: '16px',
       display: 'block',
-      objectFit: 'contain',
+      objectFit: isRoleAvatar ? 'cover' : 'contain',
+      ...(isRoleAvatar ? { borderRadius: '4px' } : {}),
     })
     container.appendChild(image)
     return container

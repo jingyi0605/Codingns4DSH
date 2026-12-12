@@ -23,13 +23,21 @@ import {
 import { DshButton, DshInput, DshModal, DshRiskConfirmation, rankModelByName, resolveControlIcon, resolveCloseFillIcon, resolveDataIcon } from '../dsh-capabilities/client/primitives-adapter.js'
 import { composerSlotSelector } from '../dsh-capabilities/client/composer-slot-selectors.js'
 import { providerIconUrl } from './provider-icons.js'
-import { publishSessionSelection } from './session-adapter-cache.js'
+import { publishSessionSelection, sessionRoleSnapshot } from './session-adapter-cache.js'
 import {
   getModelCatalogCache,
   invalidateModelCatalogCache,
   loadModelCatalog,
   shouldRevalidateModelCatalog,
 } from './model-catalog-cache.js'
+import { createRoleSnapshot, roleAvatarUrl, type AgentRole } from '../shared/contracts/agent-role.js'
+import { useAgentRoles } from './roles/store.js'
+import {
+  ROLE_ACCENT_ATTR,
+  ROLE_WORKING_ATTR,
+  buildRoleComposerAccentCss,
+  resolveRoleComposerState,
+} from './roles/composer-accent.js'
 import { dshPopupSurfaceStyle, dshThemeColor } from './theme.js'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
@@ -93,6 +101,7 @@ interface SessionSnapshot {
   readonly modelSelection?: unknown
   readonly blank?: boolean
   readonly promptAttempted?: boolean
+  readonly awaitingFirstTurn?: boolean
   readonly running?: boolean
   readonly queue?: readonly unknown[]
 }
@@ -173,6 +182,7 @@ function installComposerStyles(): void {
     '.codingns4dsh-model-option{box-sizing:border-box;min-width:0;max-width:100%;overflow:hidden}',
     '.codingns4dsh-model-option[data-highlighted="true"]{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
     '@media (prefers-reduced-motion:reduce){.codingns4dsh-cli-spinner{animation-duration:1.6s}.codingns4dsh-model-name[data-overflow="true"]>span{animation:none;transform:translateX(0)}}',
+    buildRoleComposerAccentCss(),
   ].join('')
   document.head.appendChild(style)
 }
@@ -300,8 +310,10 @@ function useSelection(sessionId: string | undefined, rpc: CodingNsRpcClient): [S
 }
 
 function publishSelection(sessionId: string, next: SelectionState): void {
+  const roleCleared = next.roleSlug === ''
   const normalized: SelectionState = {
     adapterId: next.adapterId,
+    ...(next.providerId ? { providerId: next.providerId } : {}),
     ...(next.modelId ? { modelId: next.modelId } : {}),
     ...(next.effortId ? { effortId: next.effortId } : {}),
     ...(next.serviceTierId ? { serviceTierId: next.serviceTierId } : {}),
@@ -309,10 +321,12 @@ function publishSelection(sessionId: string, next: SelectionState): void {
     ...(next.translationEnabled === undefined ? {} : { translationEnabled: next.translationEnabled }),
     ...(next.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: next.antigravityOrchestrator }),
     ...(next.credentialRefs === undefined ? {} : { credentialRefs: next.credentialRefs }),
+    ...(!roleCleared && next.roleSlug ? { roleSlug: next.roleSlug } : {}),
+    ...(!roleCleared && next.roleSnapshot !== undefined ? { roleSnapshot: next.roleSnapshot } : {}),
   }
   selections.set(sessionId, normalized)
   selectionLastUsed.set(sessionId, Date.now())
-  publishSessionSelection(sessionId, normalized.adapterId)
+  publishSessionSelection(sessionId, normalized.adapterId, roleCleared ? null : normalized.roleSnapshot)
   for (const listener of selectionListeners.get(sessionId) ?? []) listener()
 }
 
@@ -474,10 +488,12 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   const session = props.useSession?.((value) => value)
   const sessionId = props.sessionId ?? session?.sessionId
   const [selection, update] = useSelection(sessionId, props.rpc)
+  const rolesState = useAgentRoles(props.rpc, props.locale.getSnapshot().active)
   const [agents, setAgents] = useState<readonly CodingNsCliAdapterDescriptor[]>([{ id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, version: null, command: null }])
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [catalogRetry, setCatalogRetry] = useState(0)
   const [open, setOpen] = useState(false)
+  const [pickerQuery, setPickerQuery] = useState('')
   const rootRef = useRef<HTMLDivElement | null>(null)
   const locked = isSessionLocked(session)
 
@@ -491,23 +507,99 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   }, [props.rpc, sessionId, catalogRetry])
 
   useEffect(() => { if (locked) setOpen(false) }, [locked])
+  useEffect(() => { if (!open) setPickerQuery('') }, [open])
 
   const current = agents.find((agent) => agent.id === selection.adapterId) ?? agents[0]!
+  const cachedRoleSnapshot = sessionId !== undefined && !selections.has(sessionId)
+    ? sessionRoleSnapshot(sessionId)
+    : undefined
+  const roleComposer = resolveRoleComposerState({
+    selectionRoleSlug: selection.roleSlug,
+    selectionRoleSnapshot: selection.roleSnapshot,
+    cachedRoleSnapshot,
+    roles: rolesState.roles,
+    session,
+  })
+  const activeRoleSnapshot = roleComposer.roleSnapshot
+
   const choose = (agent: CodingNsCliAdapterDescriptor): void => {
     if (locked || !agent.installed || !agent.enabled || sessionId === undefined) return
-    update({ adapterId: agent.id })
+    update({ adapterId: agent.id, roleSlug: '' })
     setOpen(false)
   }
-  const currentIcon = providerIconUrl(current.id)
-  return createElement('div', { ref: rootRef, style: agentRootStyle, 'data-codingns-agent': selection.adapterId },
-    createElement('button', { type: 'button', className: 'codingns4dsh-agent-trigger', disabled: locked, onClick: () => setOpen((value) => !value), 'aria-label': t('cli.currentAgent', { name: current.name, locked: locked ? t('cli.locked') : '' }), 'aria-haspopup': 'menu', 'aria-expanded': open, style: { ...agentTriggerStyle, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.7 : 1 } },
+  const chooseRole = (role: AgentRole): void => {
+    const adapter = agents.find((item) => item.id === role.adapterId)
+    if (locked || sessionId === undefined || (adapter !== undefined && (!adapter.installed || !adapter.enabled))) return
+    update({
+      adapterId: role.adapterId,
+      ...(role.providerId ? { providerId: role.providerId } : {}),
+      ...(role.modelId ? { modelId: role.modelId } : {}),
+      ...(role.effortId ? { effortId: role.effortId } : {}),
+      ...(role.serviceTierId ? { serviceTierId: role.serviceTierId } : {}),
+      roleSlug: role.slug,
+      roleSnapshot: createRoleSnapshot(role),
+    })
+    setOpen(false)
+  }
+
+  const normalizedQuery = pickerQuery.trim().toLowerCase()
+  const showSearch = rolesState.roles.length + agents.length > 8
+  const visibleRoles = normalizedQuery === ''
+    ? rolesState.roles
+    : rolesState.roles.filter((role) => (
+        role.name.toLowerCase().includes(normalizedQuery)
+        || role.slug.toLowerCase().includes(normalizedQuery)
+        || role.description.toLowerCase().includes(normalizedQuery)
+        || role.adapterId.toLowerCase().includes(normalizedQuery)
+      ))
+  const visibleAgents = normalizedQuery === ''
+    ? agents
+    : agents.filter((agent) => (
+        agent.name.toLowerCase().includes(normalizedQuery)
+        || agent.id.toLowerCase().includes(normalizedQuery)
+      ))
+
+  const triggerLabel = activeRoleSnapshot?.name ?? current.name
+  const currentIcon = activeRoleSnapshot ? roleAvatarUrl(activeRoleSnapshot.avatar) : providerIconUrl(current.id)
+  const triggerIconStyle = activeRoleSnapshot
+    ? { ...agentTriggerIconStyle, objectFit: 'cover' as const, borderRadius: 5 }
+    : applyProviderIconShape(current.id, agentTriggerIconStyle)
+
+  return createElement('div', {
+    ref: rootRef,
+    style: agentRootStyle,
+    'data-codingns-agent': selection.adapterId,
+    ...(activeRoleSnapshot ? { 'data-codingns-role': activeRoleSnapshot.slug } : {}),
+    ...(roleComposer.accentColor !== undefined ? { [ROLE_ACCENT_ATTR]: roleComposer.accentColor } : {}),
+    ...(roleComposer.working ? { [ROLE_WORKING_ATTR]: 'true' } : {}),
+  },
+    createElement('button', { type: 'button', className: 'codingns4dsh-agent-trigger', disabled: locked, onClick: () => setOpen((value) => !value), 'aria-label': t('cli.currentAgent', { name: triggerLabel, locked: locked ? t('cli.locked') : '' }), 'aria-haspopup': 'menu', 'aria-expanded': open, style: { ...agentTriggerStyle, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.7 : 1 } },
       currentIcon === undefined
-        ? createElement(ProviderIconFallback, { name: current.name, size: 20 })
-        : createElement('img', { src: currentIcon, alt: '', 'aria-hidden': true, style: applyProviderIconShape(current.id, agentTriggerIconStyle) }),
-      createElement('span', { className: 'codingns4dsh-agent-label', style: agentTriggerLabelStyle }, current.name),
+        ? createElement(ProviderIconFallback, { name: triggerLabel, size: 20 })
+        : createElement('img', { src: currentIcon, alt: '', 'aria-hidden': true, style: triggerIconStyle }),
+      createElement('span', { className: 'codingns4dsh-agent-label', style: agentTriggerLabelStyle }, triggerLabel),
       createElement(NativeDropdownChevron, { open, locked }),
     ),
     open && !locked && createElement('div', { role: 'menu', 'aria-label': t('cli.selectAgent'), style: agentMenuStyle },
+      showSearch && createElement('div', { style: { padding: '2px 4px 6px' } },
+        createElement('input', {
+          type: 'search',
+          value: pickerQuery,
+          placeholder: t('roles.pickerSearchPlaceholder'),
+          onChange: (event: ReactChangeEvent<HTMLInputElement>) => setPickerQuery(event.target.value),
+          style: {
+            width: '100%',
+            boxSizing: 'border-box',
+            padding: '5px 8px',
+            borderRadius: 6,
+            border: `1px solid ${dshThemeColor.border}`,
+            background: 'transparent',
+            color: 'inherit',
+            fontSize: uiFontSize(12),
+            outline: 'none',
+          },
+        }),
+      ),
       catalogFailed && createElement('div', { role: 'alert', style: { padding: 8, fontSize: uiFontSize(13) } },
         createElement('div', null, t('cli.catalogLoadFailed')),
         createElement('button', {
@@ -515,8 +607,39 @@ function AgentSlot(props: CliSlotProps): ReactElement {
           onClick: () => { setCatalogFailed(false); setCatalogRetry((value) => value + 1) },
         }, t('cli.retryCatalog')),
       ),
-      ...agents.map((agent) => {
-        const selected = agent.id === selection.adapterId
+      visibleRoles.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupRoles')),
+      ...visibleRoles.map((role) => {
+        const selected = selection.roleSlug === role.slug
+        const boundAdapter = agents.find((item) => item.id === role.adapterId)
+        const available = boundAdapter === undefined ? role.adapterId === 'dsh' : (boundAdapter.installed && boundAdapter.enabled)
+        return createElement('button', {
+          key: `role:${role.slug}`,
+          type: 'button',
+          className: 'codingns4dsh-agent-option',
+          role: 'menuitemradio',
+          'aria-checked': selected,
+          'data-selected': String(selected),
+          disabled: !available,
+          onClick: () => chooseRole(role),
+          style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 },
+        },
+          createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
+          createElement('img', {
+            src: roleAvatarUrl(role.avatar),
+            alt: '',
+            'aria-hidden': true,
+            style: { ...agentOptionIconStyle, objectFit: 'cover', borderRadius: 6 },
+          }),
+          createElement('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: '1 1 auto' } },
+            createElement('span', { style: agentOptionLabelStyle }, role.name),
+            createElement('span', { style: { fontSize: uiFontSize(11), color: dshThemeColor.labelTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              boundAdapter?.name ?? role.adapterId),
+          ),
+        )
+      }),
+      visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
+      ...visibleAgents.map((agent) => {
+        const selected = selection.roleSlug === undefined && agent.id === selection.adapterId
         const available = agent.installed && agent.enabled
         const icon = providerIconUrl(agent.id)
         return createElement('button', { key: agent.id, type: 'button', className: 'codingns4dsh-agent-option', role: 'menuitemradio', 'aria-checked': selected, 'data-selected': String(selected), disabled: !available, onClick: () => choose(agent), style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 } },
@@ -529,6 +652,9 @@ function AgentSlot(props: CliSlotProps): ReactElement {
           agent.installed && !agent.enabled && createElement('span', { style: agentStatusStyle }, t('cli.disabled')),
         )
       }),
+      visibleRoles.length === 0 && visibleAgents.length === 0 && createElement('div', {
+        style: { padding: '8px 10px', fontSize: uiFontSize(12), color: dshThemeColor.labelSecondary },
+      }, t('roles.pickerNoResults')),
     ),
   )
 }
@@ -603,6 +729,7 @@ const agentMenuStyle = { ...dshPopupSurfaceStyle, position: 'absolute' as const,
 const agentOptionStyle = { width: '100%', minHeight: 40, color: 'inherit', border: 0, borderRadius: 6, padding: '5px 8px 5px 4px', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left' as const, fontSize: uiFontSize(14), lineHeight: '20px' }
 const agentCheckStyle = { width: 18, flex: '0 0 18px', textAlign: 'center' as const, fontSize: uiFontSize(16), lineHeight: 1 }
 const agentOptionIconStyle = { width: 22, height: 22, flex: '0 0 22px', objectFit: 'contain' as const }
+const pickerSectionHeadingStyle = { padding: '6px 10px 3px', fontSize: uiFontSize(11), fontWeight: 600, color: dshThemeColor.labelTertiary, letterSpacing: '0.02em' }
 const agentOptionLabelStyle = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }
 const agentStatusStyle = { flex: '0 0 auto', color: dshThemeColor.labelTertiary, fontSize: uiFontSize(12), whiteSpace: 'nowrap' as const }
 const agentFallbackIconStyle = { flexGrow: 0, flexShrink: 0, borderRadius: 5, color: '#fff', background: dshThemeColor.labelTertiary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: uiFontSize(11), fontWeight: 600, lineHeight: 1 }

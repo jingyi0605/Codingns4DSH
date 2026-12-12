@@ -1,7 +1,14 @@
 import type { CodingNsCliAdapterDescriptor } from '../shared/contracts/cli-adapter.js'
+import { roleAvatarUrl, type AgentRole } from '../shared/contracts/agent-role.js'
 import { DELEGATION_TARGET_IDS } from '../shared/delegation-targets.js'
-import { insertDelegationCarrier } from '../shared/delegation-carrier.js'
-export { encodeDelegationCarrier, insertDelegationCarrier, parseDelegationCarriers } from '../shared/delegation-carrier.js'
+import { insertDelegationCarrier, insertRoleDelegationCarrier } from '../shared/delegation-carrier.js'
+export {
+  encodeDelegationCarrier,
+  encodeRoleDelegationCarrier,
+  insertDelegationCarrier,
+  insertRoleDelegationCarrier,
+  parseDelegationCarriers,
+} from '../shared/delegation-carrier.js'
 
 /**
  * `/委派` 命令的纯逻辑层。
@@ -13,11 +20,13 @@ export { encodeDelegationCarrier, insertDelegationCarrier, parseDelegationCarrie
 /** 命令名（不带前导斜杠）；`/` 菜单里的稳定标识。 */
 export const DELEGATE_COMMAND_NAME = 'delegate'
 
-/** 一个可选的外部 Agent 适配器选项（纯数据，供 popupSelect 渲染）。 */
+/** 一个可选的外部 Agent 适配器或自定义角色选项（纯数据，供 popupSelect 渲染）。 */
 export interface DelegateAdapterOption {
   readonly id: string
   readonly label: string
   readonly detail?: string
+  readonly roleSlug?: string
+  readonly avatarUrl?: string
 }
 
 /** 适配器选中后展示的模型选项。 */
@@ -77,7 +86,37 @@ export function extractDelegateTask(draft: string, adapterId?: string, adapterNa
   return rest
 }
 
-/** 把选择结果追加到草稿；重复目标按 adapterId 去重。 */
+/** Map enabled custom Roles whose bound adapter is installed & enabled to top-level delegation options. */
+export function delegateRoleOptions(
+  roles: readonly AgentRole[],
+  catalog: readonly CodingNsCliAdapterDescriptor[],
+): readonly DelegateAdapterOption[] {
+  const readyAdapters = new Map<string, CodingNsCliAdapterDescriptor>()
+  for (const adapter of catalog) {
+    if (!adapter.installed || !adapter.enabled) continue
+    if (!DELEGATION_TARGET_IDS.some(id => id === adapter.id)) continue
+    readyAdapters.set(adapter.id, adapter)
+  }
+  const options: DelegateAdapterOption[] = []
+  for (const role of roles) {
+    const adapter = readyAdapters.get(role.adapterId)
+    if (adapter === undefined) continue
+    const detail = role.description.trim() || adapter.name.trim() || adapter.id
+    options.push({
+      id: `role:${role.slug}`,
+      label: role.name.trim() || role.slug,
+      detail,
+      roleSlug: role.slug,
+      avatarUrl: roleAvatarUrl(role.avatar),
+    })
+  }
+  return options
+}
+
+/** 把选择结果追加到草稿；重复目标按 adapterId 或 roleSlug 去重。 */
 export function appendDelegateCarrier(draft: string, adapterId: string, adapterName: string, modelId?: string): string {
+  if (adapterId.startsWith('role:')) {
+    return insertRoleDelegationCarrier(draft, adapterId.slice('role:'.length), adapterName)
+  }
   return insertDelegationCarrier(draft, adapterId, adapterName, modelId)
 }

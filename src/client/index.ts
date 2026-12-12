@@ -34,6 +34,8 @@ import type { CodingNsClientFeatureModule, CodingNsClientServices, CodingNsRpcCl
 import { ensureCryptoRandomUUID } from './lan-access.js'
 import { CodingNsSettingsSection } from './settings-section.js'
 import { CredentialsSettingsSection } from './credentials-settings-section.js'
+import { AgentRolesSettingsSection } from './roles/roles-settings-section.js'
+import { RoleBadgeNavIcon } from './roles/icons.js'
 import { callCodingNsRpc, createCodingNsSettingsBridge } from './settings-bridge.js'
 import { debugInfo, debugWarn } from '../shared/debug.js'
 import { createConfigFormSettingsStore, resolveServedConfigFormNamespace, type DshClientConfigForms } from '../dsh-capabilities/client/config-forms-adapter.js'
@@ -88,6 +90,7 @@ export type {
 } from './features/index.js'
 export { CodingNsSettingsSection } from './settings-section.js'
 export { CredentialsSettingsSection } from './credentials-settings-section.js'
+export { AgentRolesSettingsSection } from './roles/roles-settings-section.js'
 export {
   startWorkspaceSessionArchiveDom,
   WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE,
@@ -283,6 +286,17 @@ export function apply(ctx?: Context): void {
         label: settingsCtx.locale.bind('codingns')('feature.credentials.label'),
         inject: () => ({ settings, services }),
       }, CredentialsSettingsSection))
+      settingsCtx.slots.inject('settings.section', () => settingsCtx.slots!.register({
+        name: 'settings.section',
+        id: 'codingns-agent-roles',
+        order: 32,
+        label: settingsCtx.locale.bind('codingns')('roles.settingsNavLabel'),
+        inject: () => ({ settings, services }),
+      }, AgentRolesSettingsSection))
+      settingsCtx.slots.inject('settings.section.icon', () => settingsCtx.slots!.register({
+        name: 'settings.section.icon',
+        id: 'codingns-agent-roles',
+      }, RoleBadgeNavIcon))
       debugInfo('codingns4dsh: client settings slot registration requested')
     } catch (error) {
       console.error('codingns4dsh: client settings slot registration failed', error)

@@ -6,14 +6,15 @@ import { useCodingNsTranslator, type CodingNsLocale } from './locale.js'
 import { adapterCatalogWithDsh, callCliRpc } from './cli-catalog.js'
 import type { CodingNsCliModelCatalog } from '../shared/contracts/cli-adapter.js'
 import { subscribeAdapterCatalogChanged } from './adapter-catalog-watch.js'
-import { appendDelegateCarrier, DELEGATE_COMMAND_NAME, delegateAdapterOptions, type DelegateAdapterOption } from './delegate-plan.js'
+import { appendDelegateCarrier, DELEGATE_COMMAND_NAME, delegateAdapterOptions, delegateRoleOptions, type DelegateAdapterOption } from './delegate-plan.js'
 import { DELEGATE_POPUP_LOGO_ATTRIBUTE, setDelegatePopupOptions, startDelegateUiDom } from './delegate-ui-dom.js'
 import { mountDelegationCard } from './delegation-card.js'
 import { providerIconUrl } from './provider-icons.js'
 import { getModelCatalogCache, loadModelCatalog } from './model-catalog-cache.js'
 import { resolveDelegateIcon } from '../dsh-capabilities/client/primitives-adapter.js'
 import { debugInfo, debugWarn } from '../shared/debug.js'
-import { encodeDelegationCarrier } from '../shared/delegation-carrier.js'
+import { encodeDelegationCarrier, encodeRoleDelegationCarrier } from '../shared/delegation-carrier.js'
+import { refreshAgentRoles } from './roles/store.js'
 import { createMagpieModelTagNode } from './magpie-model-tag.js'
 import { bareSlashSpanAtCaret } from './command-token.js'
 
@@ -208,9 +209,16 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
               readSessionInput(ctx, session.sessionId)?.notify('error', capability.message)
               return []
             }
-            const catalog = await callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', payload, signal)
+            const [catalog, rolesState] = await Promise.all([
+              callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', payload, signal),
+              refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal }).catch(() => ({ roles: [] })),
+            ])
             if (signal.aborted) return []
-            const list = delegateAdapterOptions(adapterCatalogWithDsh(catalog, options.dshVersion))
+            const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
+            const list = [
+              ...delegateRoleOptions(rolesState.roles, fullCatalog),
+              ...delegateAdapterOptions(fullCatalog),
+            ]
             setDelegatePopupOptions(list)
             return list
           } catch (error) {
@@ -313,6 +321,11 @@ function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateC
         return `@${delegateReferenceLabels.get(ref) || ref}`
       },
       async serialize(ref) {
+        if (ref.startsWith('role:')) {
+          const slug = ref.slice('role:'.length)
+          const label = delegateReferenceLabels.get(ref) || slug
+          return encodeRoleDelegationCarrier(slug, label)
+        }
         const selection = delegateReferenceSelections.get(ref)
         const adapterId = selection?.adapterId || ref.split('\u0000', 1)[0] || ref
         const label = selection?.label || delegateReferenceLabels.get(ref) || adapterId
@@ -422,7 +435,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popup.setAttribute('data-codingns-delegate-hash-popup', '')
     popup.setAttribute('role', 'listbox')
     Object.assign(popup.style, {
-      position: 'fixed', zIndex: '2147483647', maxWidth: 'min(360px, calc(100vw - 16px))', maxHeight: 'min(420px, calc(100vh - 24px))', overflowY: 'auto',
+      position: 'fixed', zIndex: '2147483647', maxWidth: 'min(360px, calc(100vw - 16px))', maxHeight: 'min(420px, calc(100vh - 24px))', overflowX: 'hidden', overflowY: 'auto', boxSizing: 'border-box',
       padding: '6px', border: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35))', borderRadius: '10px',
       background: 'var(--dsw-alias-bg-layer-3,#242526)', color: 'var(--dsw-alias-label-primary,#f5f5f5)',
       boxShadow: '0 10px 30px rgba(0,0,0,.28)', font: '13px var(--dsw-font,system-ui,sans-serif)',
@@ -432,7 +445,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     return popup
   }
 
-  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; iconId?: string; magpie?: boolean; magpieProviderId?: string; onClick: () => void }[], showEmpty = true): void => {
+  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; magpie?: boolean; magpieProviderId?: string; onClick: () => void }[], showEmpty = true): void => {
     if (popup === undefined) return
     popup.replaceChildren()
     const heading = document.createElement('div')
@@ -452,26 +465,44 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       button.type = 'button'
       button.setAttribute('role', 'option')
       button.dataset.value = row.id
-      Object.assign(button.style, { display: 'flex', width: '100%', minWidth: '0', gap: '8px', alignItems: 'center', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' })
+      const descriptionText = row.description?.replace(/\s+/gu, ' ').trim()
+      const hasDescription = descriptionText !== undefined && descriptionText !== ''
+      Object.assign(button.style, hasDescription
+        ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '3px', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer', overflow: 'hidden' }
+        : { display: 'flex', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '8px', alignItems: 'center', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' })
       button.addEventListener('mouseenter', () => { button.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))' })
       button.addEventListener('mouseleave', () => { button.style.background = 'transparent' })
       button.addEventListener('click', row.onClick)
-      const iconUrl = row.iconId === undefined ? undefined : providerIconUrl(row.iconId)
-      if (iconUrl !== undefined && iconUrl !== '' && row.iconId !== undefined) {
+      const header = hasDescription ? document.createElement('span') : button
+      if (hasDescription) {
+        Object.assign(header.style, { display: 'flex', width: '100%', minWidth: '0', gap: '8px', alignItems: 'center' })
+      }
+      const iconUrl = row.iconUrl ?? (row.iconId === undefined ? undefined : providerIconUrl(row.iconId))
+      if (iconUrl !== undefined && iconUrl !== '') {
         const image = document.createElement('img')
         image.setAttribute('src', iconUrl)
         image.setAttribute('alt', '')
         image.setAttribute('aria-hidden', 'true')
-        image.setAttribute(DELEGATE_POPUP_LOGO_ATTRIBUTE, row.iconId)
-        Object.assign(image.style, { width: '16px', height: '16px', flex: '0 0 16px', objectFit: 'contain', borderRadius: '3px' })
-        button.append(image)
+        image.setAttribute(DELEGATE_POPUP_LOGO_ATTRIBUTE, row.iconId ?? row.id)
+        Object.assign(image.style, { width: '16px', height: '16px', flex: '0 0 16px', objectFit: row.iconUrl ? 'cover' : 'contain', borderRadius: '3px' })
+        header.append(image)
       }
       const text = document.createElement('span')
       text.textContent = row.label
-      Object.assign(text.style, { minWidth: '0', overflowWrap: 'anywhere', flex: '1 1 auto' })
-      button.append(text)
+      Object.assign(text.style, hasDescription
+        ? { minWidth: '0', flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+        : { minWidth: '0', overflowWrap: 'anywhere', flex: '1 1 auto' })
+      header.append(text)
       if (row.magpie === true) text.after(createMagpieModelTagNode(document, row.id, row.magpieProviderId))
-      if (row.detail) {
+      if (hasDescription) {
+        button.append(header)
+        const description = document.createElement('span')
+        description.textContent = descriptionText
+        description.setAttribute('data-codingns-delegate-role-description', '')
+        description.setAttribute('title', descriptionText)
+        Object.assign(description.style, { display: 'block', width: '100%', maxWidth: '100%', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px', lineHeight: '1.35' })
+        button.append(description)
+      } else if (row.detail) {
         const detail = document.createElement('span')
         detail.textContent = row.detail
         Object.assign(detail.style, { flex: '0 1 auto', minWidth: '0', maxWidth: '45%', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px' })
@@ -594,20 +625,52 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         render(capability.message, [], false)
         return
       }
-      const catalog = await callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal)
+      const [catalog, rolesState] = await Promise.all([
+        callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal),
+        refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal }).catch(() => ({ roles: [] })),
+      ])
       if (signal.aborted || popup !== root || popupMode !== 'adapter' || popupRequestId !== requestId) return
-      popupOptions = delegateAdapterOptions(adapterCatalogWithDsh(catalog, options.dshVersion))
+      const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
+      const roleOptions = delegateRoleOptions(rolesState.roles, fullCatalog)
+      const adapterOptions = delegateAdapterOptions(fullCatalog)
+      popupOptions = [...roleOptions, ...adapterOptions]
       setDelegatePopupOptions(popupOptions)
+      const selectRole = (item: DelegateAdapterOption): void => {
+        const input = readSessionInput(ctx, popupSessionId)
+        const token = popupToken
+        if (input === undefined || token === undefined || item.roleSlug === undefined) return
+        delegateReferenceLabels.set(item.id, item.label)
+        const inserted = input.insertReference?.({
+          source: DELEGATE_REFERENCE_SOURCE,
+          ref: item.id,
+          label: item.label,
+          appearance: 'session',
+          clipboardText: `@${item.label}`,
+        }, token) === true
+        if (!inserted) {
+          const snapshot = input.state.getSnapshot()
+          const draft = snapshot.draft ?? ''
+          const replacement = encodeRoleDelegationCarrier(item.roleSlug, item.label)
+          input.setDraft?.(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
+        }
+        close()
+      }
       const rows = popupOptions
-        .filter((item) => query === '' || item.id.toLowerCase().includes(query) || item.label.toLowerCase().includes(query))
+        .filter((item) => query === '' || item.id.toLowerCase().includes(query) || item.label.toLowerCase().includes(query) || (item.detail?.toLowerCase().includes(query) ?? false))
         .map((item) => {
-          const row: { id: string; label: string; detail?: string; iconId?: string; onClick: () => void } = {
+          const row: { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; onClick: () => void } = {
             id: item.id,
             label: item.label,
-            iconId: item.id,
-            onClick: () => { void selectAdapter(item) },
+            ...(item.avatarUrl !== undefined ? { iconUrl: item.avatarUrl } : { iconId: item.id }),
+            onClick: () => {
+              if (item.roleSlug !== undefined) selectRole(item)
+              else void selectAdapter(item)
+            },
           }
-          if (item.detail !== undefined) row.detail = item.detail
+          if (item.detail !== undefined) {
+            if (item.roleSlug !== undefined) row.description = item.detail
+            else row.detail = item.detail
+          }
           return row
         })
       render(t('delegate.selectAdapter'), rows)
