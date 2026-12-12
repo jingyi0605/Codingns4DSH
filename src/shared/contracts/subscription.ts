@@ -89,6 +89,46 @@ export interface CliSubscriptionUsage {
   readonly providerBalance?: ProviderBalanceUsage
 }
 
+/** Single adapter entry inside the multi-adapter subscription overview snapshot. */
+export interface CliSubscriptionOverviewEntry {
+  readonly adapterId: string
+  readonly adapterName: string
+  readonly usage: CliSubscriptionUsage
+}
+
+/** Aggregated read-only subscription overview across all available adapters. */
+export interface CliSubscriptionOverviewSnapshot {
+  readonly entries: readonly CliSubscriptionOverviewEntry[]
+  readonly capturedAt: string
+}
+
+/** Candidate adapter descriptor for progressive incremental overview refresh. */
+export interface CliSubscriptionOverviewCandidate {
+  readonly id: string
+  readonly name: string
+}
+
+/** Ordered list of enabled, installed adapters eligible for overview queries. */
+export interface CliSubscriptionOverviewCandidatesResult {
+  readonly candidates: readonly CliSubscriptionOverviewCandidate[]
+}
+
+/** Result of refreshing one adapter inside the multi-adapter subscription overview. */
+export interface CliSubscriptionOverviewAdapterResult {
+  readonly adapterId: string
+  readonly status: 'ok' | 'empty' | 'error'
+  readonly entry: CliSubscriptionOverviewEntry | null
+  readonly capturedAt: string
+}
+
+/** Returns true only when a subscription snapshot contains real quota windows or balance data. */
+export function hasDisplayableSubscriptionUsage(usage: CliSubscriptionUsage | null | undefined): usage is CliSubscriptionUsage {
+  if (usage === null || usage === undefined) return false
+  if (usage.primary !== null || usage.secondary !== null || usage.monthly !== null) return true
+  if (usage.groups !== undefined && usage.groups.some((group) => group.windows.length > 0)) return true
+  return usage.sub2api !== undefined || usage.deepseek !== undefined || usage.providerBalance !== undefined
+}
+
 /** Magpie 汇总用量窗口中的请求总数与 Token/费用统计。 */
 export interface MagpieUsageTotals {
   readonly calls: number | null

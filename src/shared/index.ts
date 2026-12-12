@@ -236,6 +236,11 @@ export type {
 export type { SessionChangedFiles } from './contracts/file-management.js'
 export type {
   CliSubscriptionCredits,
+  CliSubscriptionOverviewAdapterResult,
+  CliSubscriptionOverviewCandidate,
+  CliSubscriptionOverviewCandidatesResult,
+  CliSubscriptionOverviewEntry,
+  CliSubscriptionOverviewSnapshot,
   CliSubscriptionProvider,
   CliSubscriptionResetOutcome,
   CliSubscriptionResetResult,
@@ -249,7 +254,7 @@ export type {
   Sub2ApiUsage,
   Sub2ApiUsagePoint,
 } from './contracts/subscription.js'
-export { isSubscriptionUsageFresh } from './contracts/subscription.js'
+export { hasDisplayableSubscriptionUsage, isSubscriptionUsageFresh } from './contracts/subscription.js'
 export type {
   MagpieDashboardAvailabilityIssue,
   MagpieDashboardPeriod,

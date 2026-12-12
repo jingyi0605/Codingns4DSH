@@ -40,6 +40,7 @@ import { CodingNsCliSessionStore } from './session-store.js'
 import { CodingNsDshMessageProjector } from './dsh-message-projector.js'
 import { CommandCodeSubscriptionService } from './command-code-subscription.js'
 import { ProviderSubscriptionService } from './provider-subscription.js'
+import { SubscriptionOverviewService } from './subscription-overview.js'
 import { attachMagpieSessionNames, MagpieUsageService, magpieAgentForAdapter, magpieUsageAgentAliases, type MagpieContextRequestOptions, type MagpieSessionNameBinding } from './magpie-usage.js'
 import { readDshProviderSource } from './dsh-config.js'
 import { resolveHostModelCatalogReader } from '../../dsh-capabilities/host/model-catalog-adapter.js'
@@ -163,6 +164,10 @@ export function createCliAdaptersFeature(options: {
         })
       }
       let subscriptions: Pick<ProviderSubscriptionService, 'read' | 'reset'> = options.subscriptions ?? buildSubscriptions(context.services.settings?.get())
+      const subscriptionOverview = new SubscriptionOverviewService({
+        readCatalog: () => registry.catalog(),
+        readSubscription: (adapterId) => subscriptions.read(adapterId),
+      })
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
       let savedMagpieCommand: string | null = null
       try { savedMagpieCommand = await magpieCommandStore.read() } catch {
@@ -566,6 +571,7 @@ export function createCliAdaptersFeature(options: {
           case 'catalog': return registry.catalog().then(catalog => updates.catalog(teamCatalog(catalog)))
           case 'catalog/refresh': return registry.refreshCatalog(asRecord(payload)?.adapterId === undefined ? undefined : readAdapterId(payload)).then((catalog) => {
             subscriptions = buildSubscriptions(context.services.settings?.get())
+            subscriptionOverview.invalidate()
             return asRecord(payload)?.checkUpdates === true
               ? updates.refresh(teamCatalog(catalog), asRecord(payload)?.adapterId)
               : updates.catalog(teamCatalog(catalog))
@@ -687,9 +693,27 @@ export function createCliAdaptersFeature(options: {
             const providerUsage = await subscriptions.read(subscription.adapterId, subscription.providerId, subscription.modelId)
             return { providerUsage, magpie: null }
           }
+          case 'subscription/overview': {
+            const record = asRecord(payload)
+            if (record?.mode === 'candidates') return subscriptionOverview.listCandidates()
+            const singleAdapterId = typeof record?.adapterId === 'string' ? record.adapterId.trim() : ''
+            if (singleAdapterId !== '') {
+              const adapterName = typeof record?.adapterName === 'string' && record.adapterName.trim() !== ''
+                ? record.adapterName.trim()
+                : undefined
+              return subscriptionOverview.readAdapter(singleAdapterId, {
+                refresh: record?.refresh === true,
+                ...(adapterName === undefined ? {} : { adapterName }),
+              })
+            }
+            return subscriptionOverview.read({ refresh: record?.refresh === true })
+          }
           case 'subscription/reset': {
             const subscription = readSubscriptionResetRequest(payload)
-            return subscriptions.reset(subscription.adapterId, subscription.providerId)
+            return subscriptions.reset(subscription.adapterId, subscription.providerId).then((result) => {
+              subscriptionOverview.invalidate()
+              return result
+            })
           }
           // `/委派` 的 Host 边界：先给 Client 一个可读的能力诊断，再落地异步派发。
           case 'delegate/capability': {
@@ -883,6 +907,7 @@ export function createCliAdaptersFeature(options: {
           if (nextSubscriptionSettings !== subscriptionSettings) {
             subscriptionSettings = nextSubscriptionSettings
             subscriptions = buildSubscriptions(next)
+            subscriptionOverview.invalidate()
           }
           syncSubagentBridgeSettings(next.subagentBridge)
           const magpieWanted = next.modules.magpieManagement === true
