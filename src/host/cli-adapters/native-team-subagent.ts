@@ -32,9 +32,25 @@ export function externalTeamProvider(adapterId: string): string {
   return `codingns-external-${adapterId}`
 }
 
+const EXTERNAL_PROVIDER_PREFIX = 'codingns-external-'
+
+/** 从 DSH Subagent Provider 名称反解外部适配器 ID；非本插件注册的返回 undefined。 */
+export function parseExternalTeamProvider(provider: unknown): string | undefined {
+  if (typeof provider !== 'string' || !provider.startsWith(EXTERNAL_PROVIDER_PREFIX)) return undefined
+  const adapterId = provider.slice(EXTERNAL_PROVIDER_PREFIX.length)
+  return adapterId !== 'dsh' && isExternalSubagentId(adapterId) ? adapterId : undefined
+}
+
 interface NativeParent {
   readonly id: string
   readonly session?: { readonly header?: { readonly id?: string } }
+}
+
+interface SubagentStartInfo {
+  readonly id?: string
+  readonly provider?: string
+  readonly parentSessionId?: string
+  readonly local?: boolean
 }
 
 export interface NativeSubagentService extends DshSubagentStartService {
@@ -43,7 +59,10 @@ export interface NativeSubagentService extends DshSubagentStartService {
     readonly name: string
     readonly capabilities: Record<string, boolean>
     readonly inheritsParentContext: boolean
+    /** DSH >=0.3.0-alpha.1 通过该声明启用本地可续子会话，不再调用 prepareContinuable。 */
+    readonly continuable: true
     start(request: unknown): never
+    /** 兼容 DSH 0.2.x（<=0.2.3-alpha.4）；0.3.0 起由 subagent/start 生命周期完成绑定。 */
     prepareContinuable(request: { readonly sessionId: string; readonly parent: NativeParent; readonly signal: AbortSignal }): Promise<Record<string, never>>
   }): unknown
   /** DSH 0.2 可续子会话的后续消息入口；sender 必须是精确的父 Agent。 */
@@ -96,6 +115,53 @@ export function enqueueTeamSubagentSelection<T>(parentId: string, adapterId: str
   return next
 }
 
+function bindExternalSubagentSession(input: {
+  readonly adapterId: string
+  readonly childSessionId: string
+  readonly parentId: string
+  readonly parentSession?: { readonly header?: { readonly id?: string } } | undefined
+  readonly dshContext?: CodingNsHostServices['dshContext'] | undefined
+}): boolean {
+  const registry = getAdapterRegistry()
+  if (registry === undefined) return false
+  // DSH Agent 的 `id` 与会话头 id 在某些宿主实现中不是同一个值；派发
+  // 选择键使用会话 id，Provider 准备阶段优先读 Agent id。两者都查，避免
+  // 用户明确选择的模型在创建子会话时静默退回适配器默认模型。
+  const headerParentId = input.parentSession?.header?.id?.trim()
+  const selected = pendingSelections.get(selectionKey(input.parentId, input.adapterId))
+    ?? (headerParentId === undefined || headerParentId === ''
+      ? undefined
+      : pendingSelections.get(selectionKey(headerParentId, input.adapterId)))
+  const parentSessionId = headerParentId || input.parentId
+  const parentPermission = resolveEffectiveSessionPermission(input.dshContext, registry, parentSessionId, input.parentSession)
+  const inheritedApprovalMode = deriveChildNativeApprovalMode(input.adapterId, parentPermission)
+  registry.setSession(input.childSessionId, {
+    adapterId: input.adapterId,
+    parentSessionId,
+    origin: 'subagent',
+    ...(inheritedApprovalMode === undefined ? {} : { nativeApprovalMode: inheritedApprovalMode }),
+    ...(selected?.modelId === undefined ? {} : { modelId: selected.modelId }),
+    ...(selected?.teamId && input.adapterId === 'mcode' ? { effortId: 'default' } : selected?.effortId === undefined ? {} : { effortId: selected.effortId }),
+    ...(selected?.serviceTierId === undefined ? {} : { serviceTierId: selected.serviceTierId }),
+    ...(selected?.teamId === undefined ? {} : { teamId: selected.teamId, teamMemberId: input.childSessionId }),
+    ...(selected?.roleSlug === undefined ? {} : { roleSlug: selected.roleSlug }),
+    ...(selected?.roleSnapshot === undefined ? {} : { roleSnapshot: selected.roleSnapshot }),
+  }, { rememberPreference: false, inheritSelection: false })
+  return true
+}
+
+function readParentSession(
+  dshContext: CodingNsHostServices['dshContext'],
+  parentSessionId: string,
+): { readonly header?: { readonly id?: string } } | undefined {
+  if (dshContext === undefined || typeof dshContext.get !== 'function') return undefined
+  const sessions = dshContext.get('sessions') as { get?(id: string): { readonly header?: { readonly id?: string } } | undefined } | undefined
+  const fromSessions = typeof sessions?.get === 'function' ? sessions.get(parentSessionId) : undefined
+  if (fromSessions !== undefined) return fromSessions
+  const agents = dshContext.get('agents') as { get?(id: string): { readonly session?: { readonly header?: { readonly id?: string } } } | undefined } | undefined
+  return typeof agents?.get === 'function' ? agents.get(parentSessionId)?.session : undefined
+}
+
 /** 在 Subagent scope 注册外部 Provider；返回值用于 Host 停用时释放注册。 */
 export function registerNativeTeamSubagentProviders(
   service: NativeSubagentService,
@@ -105,6 +171,31 @@ export function registerNativeTeamSubagentProviders(
   const existing = registeredServices.get(service)
   if (existing !== undefined) return existing
   const disposers: (() => void)[] = []
+  const dshContext = options.dshContext as (CodingNsHostServices['dshContext'] & {
+    on?(name: string, listener: (info: SubagentStartInfo) => void, options?: { readonly global?: boolean }): () => void
+  }) | undefined
+  // DSH >=0.3.0-alpha.1 移除 prepareContinuable()，改为在子代理 Agent 创建后、首条消息入队前
+  // 同步触发 `subagent/start`。在这里幂等补齐会话绑定，保证外部 CLI 子会话在首轮即走对应驱动。
+  if (typeof dshContext?.on === 'function') {
+    const stopStart = dshContext.on('subagent/start', (info) => {
+      if (info?.local === false || typeof info?.id !== 'string' || info.id.trim() === '') return
+      const adapterId = parseExternalTeamProvider(info.provider)
+      if (adapterId === undefined) return
+      const registry = getAdapterRegistry()
+      if (registry === undefined || registry.getSession(info.id)?.adapterId === adapterId) return
+      const parentId = typeof info.parentSessionId === 'string' && info.parentSessionId.trim() !== '' ? info.parentSessionId.trim() : ''
+      if (parentId === '') return
+      const bound = bindExternalSubagentSession({
+        adapterId,
+        childSessionId: info.id,
+        parentId,
+        parentSession: readParentSession(options.dshContext, parentId),
+        dshContext: options.dshContext,
+      })
+      if (bound) void registry.flushSessionBindings().catch(() => undefined)
+    }, { global: true })
+    if (typeof stopStart === 'function') disposers.push(stopStart)
+  }
   for (const adapterId of EXTERNAL_SUBAGENT_IDS) {
     // `spawn` 是 DSH 自身安装的 Provider，由 DSH 负责注册和释放。这里仅
     // 注册外部 CLI 的虚拟 Provider，避免重复注册 `dsh` 目标。
@@ -113,9 +204,11 @@ export function registerNativeTeamSubagentProviders(
       name: externalTeamProvider(adapterId),
       // Unknown false capability flags are ignored by older providers.
       capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true, toolFilter: false, persona: false },
-      // 子会话必须继承父会话的 DSH 沙箱与审批上下文；外部 CLI 只负责执行协议，
-      // 不能因为换了 Provider 就把工作区写入退回到默认的逐次询问模式。
-      inheritsParentContext: true,
+      // DSH >=0.3.0 中 `inheritsParentContext: true` 会把父会话历史直接分叉为子会话 seed；
+      // 外部 CLI 子代理要求干净上下文，沙箱与审批策略由 DSH `captureDelegatedPolicyOverrides`
+      // 及本插件的 `deriveChildNativeApprovalMode` 独立继承。
+      inheritsParentContext: false,
+      continuable: true,
       start() { throw new Error('外部 Agent Team 提供方只支持可续聊子代理') },
       async prepareContinuable(request) {
         // DSH 可能把缺省的 signal 原样转发（undefined），这里保持容错。
@@ -125,28 +218,13 @@ export function registerNativeTeamSubagentProviders(
         const adapter = (await registry.catalogForUse([adapterId])).find((item) => item.id === adapterId)
         request.signal?.throwIfAborted()
         if (adapter === undefined || !adapter.installed || !adapter.enabled) throw new Error(`${adapterId} 未安装或未启用`)
-        // DSH Agent 的 `id` 与会话头 id 在某些宿主实现中不是同一个值；派发
-        // 选择键使用会话 id，Provider 准备阶段优先读 Agent id。两者都查，避免
-        // 用户明确选择的模型在创建子会话时静默退回适配器默认模型。
-        const selected = pendingSelections.get(selectionKey(request.parent.id, adapterId))
-          ?? (request.parent.session?.header?.id === undefined
-            ? undefined
-            : pendingSelections.get(selectionKey(request.parent.session.header.id, adapterId)))
-        const parentSessionId = request.parent.session?.header?.id?.trim() || request.parent.id
-        const parentPermission = resolveEffectiveSessionPermission(options.dshContext, registry, parentSessionId, request.parent.session)
-        const inheritedApprovalMode = deriveChildNativeApprovalMode(adapterId, parentPermission)
-        registry.setSession(request.sessionId, {
+        bindExternalSubagentSession({
           adapterId,
-          parentSessionId,
-          origin: 'subagent',
-          ...(inheritedApprovalMode === undefined ? {} : { nativeApprovalMode: inheritedApprovalMode }),
-          ...(selected?.modelId === undefined ? {} : { modelId: selected.modelId }),
-          ...(selected?.teamId && adapterId === 'mcode' ? { effortId: 'default' } : selected?.effortId === undefined ? {} : { effortId: selected.effortId }),
-          ...(selected?.serviceTierId === undefined ? {} : { serviceTierId: selected.serviceTierId }),
-          ...(selected?.teamId === undefined ? {} : { teamId: selected.teamId, teamMemberId: request.sessionId }),
-          ...(selected?.roleSlug === undefined ? {} : { roleSlug: selected.roleSlug }),
-          ...(selected?.roleSnapshot === undefined ? {} : { roleSnapshot: selected.roleSnapshot }),
-        }, { rememberPreference: false, inheritSelection: false })
+          childSessionId: request.sessionId,
+          parentId: request.parent.id,
+          parentSession: request.parent.session,
+          dshContext: options.dshContext,
+        })
         await registry.flushSessionBindings()
         return {}
       },

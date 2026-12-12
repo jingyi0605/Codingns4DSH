@@ -594,6 +594,16 @@ export async function dispatchNativeSubagent(
         if (!isDelegationTargetAllowed(request.parentId, request.adapterId)) {
           throw new Error(`DELEGATE_TARGET_NOT_ALLOWED: 当前对话未授权使用 ${request.adapterId}`)
         }
+        if (request.adapterId !== 'dsh') {
+          const registry = getAdapterRegistry()
+          if (registry !== undefined && typeof registry.catalogForUse === 'function') {
+            const adapter = (await registry.catalogForUse([request.adapterId])).find((item) => item.id === request.adapterId)
+            signal.throwIfAborted()
+            if (adapter === undefined || !adapter.installed || !adapter.enabled) {
+              throw new Error(`${request.adapterId} 未安装或未启用`)
+            }
+          }
+        }
         const admission = new AbortController()
         const cancelAdmission = () => admission.abort(signal.reason)
         signal.addEventListener('abort', cancelAdmission, { once: true })
