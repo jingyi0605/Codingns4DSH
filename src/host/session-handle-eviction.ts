@@ -52,6 +52,8 @@ const TRACKED_METHODS = new Set(['append', 'flush', 'next', 'read', 'write'])
 const ITERATOR_KEYS = new Set<PropertyKey>([Symbol.asyncIterator, Symbol.iterator])
 const SUBSCRIPTION_METHODS = new Set(['addListener', 'listen', 'observe', 'on', 'subscribe', 'watch'])
 const SUBSCRIBER_FIELDS = ['activeIterators', 'activeSubscribers', 'listeners', 'observers', 'subscribers', 'subscriptions'] as const
+/** Backoff interval when a reader is past TTL/cap but blocked by unintercepted external activity. */
+const EXTERNAL_ACTIVITY_RECHECK_MS = 5_000
 
 /**
  * Install a process-local safety net around the DSH persistence service.
@@ -76,6 +78,7 @@ export function installSessionHandleEviction(
   const maxOpenHandles = normalizePositiveInteger(options.settings.maxOpenHandles, 32)
   const records = new Map<UnknownObject, TrackedHandle>()
   const traceCounts = new Map<string, number>()
+  const traceHandles = typeof process !== 'undefined' && process.env.DSH_TRACE_SESSION_HANDLES === '1'
   const originalOpen = persistence.open
   const originalFlushAll = persistence.flushAll
   let timer: Timer | undefined
@@ -115,17 +118,23 @@ export function installSessionHandleEviction(
       result = Reflect.apply(method, record.target, args)
     } catch (error) {
       record.activeCalls -= 1
+      if (record.activeCalls === 0) scheduleSweep()
       throw error
     }
     if (!isPromiseLike(result)) {
       record.activeCalls -= 1
+      if (record.activeCalls === 0) scheduleSweep()
       return result
     }
-    return Promise.resolve(result).finally(() => { record.activeCalls -= 1 }) as Promise<Awaited<T>>
+    return Promise.resolve(result).finally(() => {
+      record.activeCalls -= 1
+      if (record.activeCalls === 0) scheduleSweep()
+    }) as Promise<Awaited<T>>
   }
 
   const releaseSubscription = (record: TrackedHandle): void => {
     record.activeSubscriptions = Math.max(0, record.activeSubscriptions - 1)
+    if (record.activeSubscriptions === 0) scheduleSweep()
   }
 
   const wrapSubscriptionResult = (record: TrackedHandle, result: unknown): unknown => {
@@ -169,6 +178,7 @@ export function installSessionHandleEviction(
       if (released) return
       released = true
       record.activeIterators = Math.max(0, record.activeIterators - 1)
+      if (record.activeIterators === 0) scheduleSweep()
     }
     const invoke = (methodName: 'next' | 'return' | 'throw', args: unknown[]): unknown => {
       const method = Reflect.get(iterator, methodName, iterator)
@@ -271,13 +281,30 @@ export function installSessionHandleEviction(
   }
 
   function scheduleSweep(): void {
-    if (disposed || records.size === 0 || timer !== undefined) return
-    const readers = [...records.values()].filter((record) => record.access === 'read')
-    if (readers.length === 0) return
-    const oldest = Math.min(...readers.map((record) => record.lastUsedAt))
+    if (disposed || records.size === 0 || timer !== undefined || flushAllDepth > 0) return
+    let oldestEvictable: number | undefined
+    let hasExternallyBlockedReader = false
+    for (const record of records.values()) {
+      if (record.access !== 'read' || record.evicting || record.closed) continue
+      if (isSafeToEvict(record)) {
+        if (oldestEvictable === undefined || record.lastUsedAt < oldestEvictable) oldestEvictable = record.lastUsedAt
+      } else if (record.activeCalls === 0 && record.activeIterators === 0 && record.activeSubscriptions === 0) {
+        hasExternallyBlockedReader = true
+      }
+    }
+    if (oldestEvictable === undefined) {
+      if (!hasExternallyBlockedReader) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void requestSweep().catch((error: unknown) => warn('session handle sweep failed', { error: error instanceof Error ? error.message : String(error) }))
+      }, Math.min(idleTtlMs, EXTERNAL_ACTIVITY_RECHECK_MS))
+      const unref = (timer as Timer & { unref?: () => void }).unref
+      unref?.call(timer)
+      return
+    }
     const delay = records.size > maxOpenHandles
       ? 1
-      : Math.max(1, Math.min(idleTtlMs, idleTtlMs - Math.max(0, now() - oldest)))
+      : Math.max(1, Math.min(idleTtlMs, idleTtlMs - Math.max(0, now() - oldestEvictable)))
     timer = setTimeout(() => {
       timer = undefined
       void requestSweep().catch((error: unknown) => warn('session handle sweep failed', { error: error instanceof Error ? error.message : String(error) }))
@@ -326,7 +353,7 @@ export function installSessionHandleEviction(
     })
     records.set(target, record)
     touch(record)
-    traceAdoption(traceCounts)
+    if (traceHandles) traceAdoption(traceCounts)
     scheduleSweep()
     return proxy
   }
@@ -369,7 +396,6 @@ export function installSessionHandleEviction(
 }
 
 function traceAdoption(traceCounts: Map<string, number>): void {
-  if (typeof process === 'undefined' || process.env.DSH_TRACE_SESSION_HANDLES !== '1') return
   const stack = (new Error().stack ?? '').split('\n').slice(3, 7).join(' | ')
   const key = stack.replace(/:\d+:\d+/g, '')
   traceCounts.set(key, (traceCounts.get(key) ?? 0) + 1)

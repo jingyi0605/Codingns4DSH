@@ -291,3 +291,62 @@ test('dispose closes safe readers, preserves writers, and releases tracker bookk
   assert.equal(writer.closed, false)
   assert.deepEqual(tracker.getDiagnostics(), { openHandles: 0, openReadHandles: 0, openWriteHandles: 0, maxOpenHandles: 1, evictedTotal: 0 })
 })
+
+test('blocked readers past TTL or cap do not spin a 1ms timer loop and reschedule on release', async (t) => {
+  let clock = 0
+  const scheduled: Array<{ fn: () => void; delay: number }> = []
+  t.mock.method(globalThis, 'setTimeout', ((fn: () => void, delay?: number) => {
+    scheduled.push({ fn, delay: delay ?? 0 })
+    return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout)
+  t.mock.method(globalThis, 'clearTimeout', (() => undefined) as typeof clearTimeout)
+
+  const fake = fixture()
+  const tracker = controller(fake.persistence, () => clock, { idleTtlMs: 100, maxOpenHandles: 1 })
+  await fake.persistence.open('writer-1', 'write')
+  const subscribed = await fake.persistence.open('subscribed-reader', 'read')
+  const unsubscribe = subscribed.subscribe!()
+  assert.equal(scheduled.length, 1)
+
+  // Fire the initial sweep timer while the reader is blocked by an active subscription.
+  clock = 10_000
+  const firstTimer = scheduled.shift()!
+  firstTimer.fn()
+  await tracker.sweep()
+  assert.equal(subscribed.closed, false)
+  // No retry timer should be armed while internally blocked.
+  assert.deepEqual(scheduled, [])
+
+  // Once unsubscribed, eviction is immediately scheduled.
+  unsubscribe()
+  assert.equal(scheduled.length, 1)
+  assert.equal(scheduled[0]!.delay, 1)
+
+  await tracker.dispose()
+})
+
+test('externally blocked reader backs off instead of spinning at 1ms', async (t) => {
+  let clock = 0
+  const scheduled: Array<{ fn: () => void; delay: number }> = []
+  t.mock.method(globalThis, 'setTimeout', ((fn: () => void, delay?: number) => {
+    scheduled.push({ fn, delay: delay ?? 0 })
+    return { unref() {} } as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout)
+  t.mock.method(globalThis, 'clearTimeout', (() => undefined) as typeof clearTimeout)
+
+  const fake = fixture()
+  const tracker = controller(fake.persistence, () => clock, { idleTtlMs: 60_000, maxOpenHandles: 1 })
+  await fake.persistence.open('writer-1', 'write')
+  const external = await fake.persistence.open('external-reader', 'read')
+  external.subscribers = new Set(['external-listener'])
+  assert.equal(scheduled.length, 1)
+
+  clock = 120_000
+  const firstTimer = scheduled.shift()!
+  firstTimer.fn()
+  await tracker.sweep()
+  assert.equal(external.closed, false)
+  assert.deepEqual(scheduled.map((item) => item.delay), [5_000])
+
+  await tracker.dispose()
+})
