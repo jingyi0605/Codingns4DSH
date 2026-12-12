@@ -8,6 +8,13 @@ import type { TeamBridgeResult } from './team-dispatch.js'
 import type { BridgeSearchResult } from './search-dispatch.js'
 import type { BridgeFetchResult } from './fetch-dispatch.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
+import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
+import {
+  CROSS_HOST_ERROR_CODES,
+  isPeerWorkspaceToolName,
+  type PeerWorkspaceToolName,
+  type PeerWorkspaceToolResult,
+} from '../../shared/contracts/cross-host-agent.js'
 
 /** 外部 CLI 发起的一次子代理托管请求。 */
 export interface SubagentBridgeDispatchRequest {
@@ -73,6 +80,13 @@ export async function startSubagentBridgeServer(options: {
     readonly includeBase64?: boolean
     readonly signal?: AbortSignal
   }) => Promise<Record<string, unknown>>
+  readonly peerWorkspace?: (request: {
+    readonly sessionId: string
+    readonly adapterId?: string
+    readonly toolName: PeerWorkspaceToolName
+    readonly args: Record<string, unknown>
+    readonly signal?: AbortSignal
+  }) => Promise<PeerWorkspaceToolResult>
 }): Promise<SubagentBridgeServer> {
   const token = randomBytes(24).toString('hex')
   const lifetime = new AbortController()
@@ -128,6 +142,13 @@ async function handleRequest(
       readonly includeBase64?: boolean
       readonly signal?: AbortSignal
     }) => Promise<Record<string, unknown>>
+    readonly peerWorkspace?: (request: {
+      readonly sessionId: string
+      readonly adapterId?: string
+      readonly toolName: PeerWorkspaceToolName
+      readonly args: Record<string, unknown>
+      readonly signal?: AbortSignal
+    }) => Promise<PeerWorkspaceToolResult>
   },
   lifetime: AbortSignal,
 ): Promise<void> {
@@ -138,12 +159,13 @@ async function handleRequest(
   }
   const webRoute = url === '/v1/search' || url === '/v1/fetch'
   const cloudComputerRoute = url === '/v1/cloud-computer'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute)) {
+  const peerWorkspaceRoute = url === '/v1/peer-workspace'
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
-  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
-  if (webRoute || cloudComputerRoute) {
+  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
+  if (webRoute || cloudComputerRoute || peerWorkspaceRoute) {
     if (!authorize(request, runtime.token) && teamSession === undefined) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
@@ -162,6 +184,51 @@ async function handleRequest(
     parsed = JSON.parse(body)
   } catch {
     respondJson(response, 400, { ok: false, error: 'invalid JSON body' })
+    return
+  }
+  if (peerWorkspaceRoute) {
+    const bridgeAccess = getPeerWorkspaceBridge()
+    const handler = options.peerWorkspace ?? (bridgeAccess === undefined ? undefined : bridgeAccess.execute.bind(bridgeAccess))
+    if (handler === undefined) {
+      respondJson(response, 503, {
+        ok: false,
+        errorCode: CROSS_HOST_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+        message: 'PeerHost remote workspace bridge is unavailable.',
+      })
+      return
+    }
+    if (teamSession !== undefined && runtime.authorizeTeam?.(bearerToken(request)) !== teamSession) {
+      respondJson(response, 401, { ok: false, error: 'unauthorized' })
+      return
+    }
+    const payload = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+    const sessionId = teamSession ?? (typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '')
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : ''
+    const adapterId = typeof payload.adapterId === 'string' && payload.adapterId.trim() !== '' ? payload.adapterId.trim() : undefined
+    const args = typeof payload.args === 'object' && payload.args !== null && !Array.isArray(payload.args)
+      ? (payload.args as Record<string, unknown>)
+      : {}
+    if (sessionId === '' || !isPeerWorkspaceToolName(toolName)) {
+      respondJson(response, 400, { ok: false, errorCode: 'CODINGNS_RPC_INVALID', message: 'sessionId and valid peer_workspace_* toolName are required' })
+      return
+    }
+    const cancellation = new AbortController()
+    const disconnect = (): void => { if (!response.writableEnded) cancellation.abort() }
+    response.once('close', disconnect)
+    try {
+      const result = await handler({
+        sessionId,
+        ...(adapterId !== undefined ? { adapterId } : {}),
+        toolName,
+        args,
+        signal: AbortSignal.any([lifetime, cancellation.signal]),
+      })
+      respondJson(response, 200, result)
+    } finally {
+      response.off('close', disconnect)
+    }
     return
   }
   if (cloudComputerRoute) {

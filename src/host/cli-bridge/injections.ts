@@ -9,7 +9,13 @@ import { hasPendingNativeSubagents } from '../cli-adapters/native-subagent-dispa
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
 import { getSubagentBridge } from './bridge-holder.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
+import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
 import { CLOUD_COMPUTER_TOOL_NAMES } from '../../shared/contracts/cloud-computer.js'
+import {
+  ALL_PEER_WORKSPACE_TOOL_NAMES,
+  CLAUDE_LOCAL_WORKSPACE_DISALLOWED_TOOLS,
+  buildCrossHostSystemPrompt,
+} from '../../shared/contracts/cross-host-agent.js'
 import { teamGuidance } from '../../shared/contracts/agent-team.js'
 
 /**
@@ -26,6 +32,7 @@ const PI_EXTENSION_PATH = fileURLToPath(new URL('./pi-extension-entry.js', impor
 /** 外部 CLI 侧认为这是一次由 Codingns4DSH 托管的会话。 */
 const BRIDGE_MARKER = 'CODINGNS_SUBAGENT_BRIDGE'
 const CLOUD_COMPUTER_MARKER = 'CODINGNS_CLOUD_COMPUTER_ENABLED'
+const PEER_WORKSPACE_MARKER = 'CODINGNS_PEER_WORKSPACE_ENABLED'
 const NATIVE_AGENT_BLOCK_MARKER = 'CODINGNS_DISABLE_NATIVE_AGENT'
 const SUBAGENT_CHILD_MARKER = 'CODINGNS_SUBAGENT_CHILD'
 /**
@@ -80,6 +87,12 @@ export function cloudComputerBridgeActive(sessionId: string): boolean {
   return getSubagentBridge() !== undefined && getCloudComputerBridge() !== undefined && sessionId.trim() !== ''
 }
 
+/** Whether the Cross-Host Peer Workspace CLI bridge is active for this session (strictly per-session, independent of subagentBridge). */
+export function peerWorkspaceBridgeActive(sessionId: string): boolean {
+  if (getSubagentBridge() === undefined || sessionId.trim() === '') return false
+  return getPeerWorkspaceBridge()?.getSessionMeta(sessionId) !== undefined
+}
+
 /** Runtime-only fingerprint for invalidating provider processes with stale Team tools. */
 export function teamBridgeToken(sessionId: string): string | undefined {
   return subagentBridgeActive(sessionId) ? getSubagentBridge()?.teamSession?.(sessionId)?.token : undefined
@@ -87,7 +100,7 @@ export function teamBridgeToken(sessionId: string): string | undefined {
 
 /** command-code：`--mod` 每次运行加载托管 mod。 */
 export function commandCodeBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId)) return []
+  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId)) return []
   return ['--mod', COMMAND_CODE_MOD_PATH]
 }
 
@@ -111,7 +124,8 @@ export function commandCodeBridgeEnvironment(sessionId: string, adapterId: strin
 export function piBridgeArgs(sessionId: string): readonly string[] {
   const subagentActive = subagentBridgeActive(sessionId)
   const cloudActive = cloudComputerBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive) return []
+  const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive) return []
   const guidanceParts: string[] = []
   if (subagentActive) {
     const toolName = teamBridgeToken(sessionId)
@@ -123,6 +137,10 @@ export function piBridgeArgs(sessionId: string): readonly string[] {
   }
   if (cloudActive) {
     guidanceParts.push(cloudComputerGuidance())
+  }
+  if (peerWorkspaceActive) {
+    const guidance = peerWorkspaceGuidance(sessionId)
+    if (guidance !== undefined) guidanceParts.push(guidance)
   }
   return [
     '--extension', PI_EXTENSION_PATH,
@@ -157,6 +175,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   if (env === undefined) return isSubagentChildSession(sessionId) ? CLAUDE_NATIVE_SUBAGENT_BLOCK_ARGS : []
   const subagentActive = subagentBridgeActive(sessionId)
   const cloudActive = cloudComputerBridgeActive(sessionId)
+  const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const config = JSON.stringify({ mcpServers: { codingns: mcpServerConfig(env) } })
   const guidanceParts: string[] = []
   if (subagentActive) {
@@ -165,28 +184,38 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   if (cloudActive) {
     guidanceParts.push(cloudComputerGuidance('mcp__codingns__'))
   }
+  if (peerWorkspaceActive) {
+    const guidance = peerWorkspaceGuidance(sessionId, 'mcp__codingns__')
+    if (guidance !== undefined) guidanceParts.push(guidance)
+  }
+  const disallowedTools: string[] = []
+  if (subagentActive || isSubagentChildSession(sessionId)) {
+    disallowedTools.push('Task', 'Agent')
+  }
+  if (peerWorkspaceActive) {
+    disallowedTools.push(...CLAUDE_LOCAL_WORKSPACE_DISALLOWED_TOOLS)
+  }
   return [
     '--mcp-config', config,
     '--append-system-prompt', guidanceParts.join(' '),
-    // Coordination authority is checked by DSH; filesystem tools retain their policy.
-    // 桥接工具必须对所有桥接会话显式授权：普通会话没有 Team 令牌，若只依赖
-    // Claude 的 MCP 默认许可，一次权限收紧就会让 web_search/web_fetch 静默消失，
-    // 外部 Agent 于是失去唯一的联网入口。
+    // Coordination authority is checked by DSH; filesystem tools retain their policy unless cross-host bound.
     '--allowedTools', claudeAllowedBridgeTools(env.CODINGNS_TEAM_TOKEN !== undefined, {
       includeSubagent: subagentActive,
       includeCloudComputer: cloudActive,
+      includePeerWorkspace: peerWorkspaceActive,
     }),
-    ...(subagentActive || isSubagentChildSession(sessionId) ? CLAUDE_NATIVE_SUBAGENT_BLOCK_ARGS : []),
+    ...(disallowedTools.length > 0 ? ['--disallowedTools', ...disallowedTools] : []),
   ]
 }
 
 /** Claude Code 的 `--allowedTools` 取值：Team 会话用协调工具，普通会话用派发工具；两者都带联网工具。 */
 export function claudeAllowedBridgeTools(
   team: boolean,
-  options?: { readonly includeSubagent?: boolean; readonly includeCloudComputer?: boolean },
+  options?: { readonly includeSubagent?: boolean; readonly includeCloudComputer?: boolean; readonly includePeerWorkspace?: boolean },
 ): string {
   const includeSubagent = options?.includeSubagent ?? true
   const includeCloudComputer = options?.includeCloudComputer ?? (getCloudComputerBridge() !== undefined)
+  const includePeerWorkspace = options?.includePeerWorkspace ?? false
   const tools: string[] = []
   if (includeSubagent) {
     tools.push(
@@ -203,6 +232,11 @@ export function claudeAllowedBridgeTools(
       `mcp__codingns__${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}`,
     )
   }
+  if (includePeerWorkspace) {
+    for (const name of ALL_PEER_WORKSPACE_TOOL_NAMES) {
+      tools.push(`mcp__codingns__${name}`)
+    }
+  }
   return tools.join(',')
 }
 
@@ -213,14 +247,16 @@ export function claudeAllowedBridgeTools(
 export function codexBridgeDeveloperInstructions(sessionId: string): string | undefined {
   const subagentActive = subagentBridgeActive(sessionId)
   const cloudActive = cloudComputerBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive) return undefined
-  if (subagentActive && !cloudActive) {
-    return sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)
+  const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive) return undefined
+  const parts: string[] = []
+  if (subagentActive) parts.push(sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE))
+  if (cloudActive) parts.push(cloudComputerGuidance('codingns.'))
+  if (peerWorkspaceActive) {
+    const guidance = peerWorkspaceGuidance(sessionId, 'codingns.')
+    if (guidance !== undefined) parts.push(guidance)
   }
-  if (!subagentActive && cloudActive) {
-    return cloudComputerGuidance('codingns.')
-  }
-  return `${sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE)} ${cloudComputerGuidance('codingns.')}`
+  return parts.length > 0 ? parts.join(' ') : undefined
 }
 
 /** Delegation mode explicitly required by the current turn (active /delegate or pending settlement). */
@@ -480,12 +516,14 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
   const runtime = getSubagentBridge()
   const subagentActive = subagentBridgeActive(sessionId)
   const cloudActive = cloudComputerBridgeActive(sessionId)
-  if (runtime === undefined || (!subagentActive && !cloudActive) || sessionId.trim() === '') return undefined
+  const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
+  if (runtime === undefined || (!subagentActive && !cloudActive && !peerWorkspaceActive) || sessionId.trim() === '') return undefined
   const child = subagentActive && isSubagentChildSession(sessionId)
   const team = subagentActive ? runtime.teamSession?.(sessionId) : undefined
   return {
     ...(subagentActive ? { [BRIDGE_MARKER]: '1' } : {}),
     ...(cloudActive ? { [CLOUD_COMPUTER_MARKER]: '1' } : {}),
+    ...(peerWorkspaceActive ? { [PEER_WORKSPACE_MARKER]: '1' } : {}),
     CODINGNS_BRIDGE_URL: runtime.baseUrl,
     CODINGNS_BRIDGE_TOKEN: team?.token ?? runtime.token,
     CODINGNS_DSH_SESSION_ID: sessionId,
@@ -505,6 +543,14 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
 
 export function cloudComputerGuidance(prefix = ''): string {
   return `When the task asks to use a Cloud Computer (remote desktop, browser, terminal, or workspace files in a Cloud Computer container), use \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.DESKTOP}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.BROWSER}\`, and \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}\`. Write actions acquire an exclusive session lock automatically; if SESSION_LOCKED is returned, inform the user or use read-only actions / another desktop session.`
+}
+
+export function peerWorkspaceGuidance(sessionId: string, prefix = ''): string | undefined {
+  const meta = getPeerWorkspaceBridge()?.getSessionMeta(sessionId)
+  if (meta === undefined) return undefined
+  const base = buildCrossHostSystemPrompt(meta)
+  if (prefix === '') return base
+  return `${base} Tool names in this environment are prefixed as \`${prefix}peer_workspace_*\`.`
 }
 
 function mcpServerConfig(env: Record<string, string>): Record<string, unknown> {

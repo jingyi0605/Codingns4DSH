@@ -93,6 +93,8 @@ import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/h
 import { hostBrowserText, resolveHostPushLocale, type HostLocale } from '../browser-text.js'
 import { createRoleSnapshot, formatRoleInstructions, isValidRoleSlug, parseSessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
+import { getPeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import { CROSS_HOST_ERROR_CODES, supportsCrossHostAdapter } from '../../shared/contracts/cross-host-agent.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
 import { createSessionPromptTranslation } from '../features/session-prompt-translation.js'
 import { codexPerformanceProjection } from './codex-performance-projection.js'
@@ -615,6 +617,12 @@ export function createCliAdaptersFeature(options: {
             const sessionId = readSessionId(payload)
             const previous = registry.getSession(sessionId)
             let config = readSessionConfig(payload)
+            if (getPeerWorkspaceBridge()?.getSessionMeta(sessionId) !== undefined && !supportsCrossHostAdapter(config.adapterId)) {
+              throw new CodingNsRpcError(
+                CROSS_HOST_ERROR_CODES.ADAPTER_UNSUPPORTED,
+                `Adapter "${config.adapterId}" does not support cross-host remote workspace tool bridging.`,
+              )
+            }
             if (config.roleSlug && config.roleSlug !== '' && config.roleSnapshot === undefined && context.services.agentRoles !== undefined) {
               const role = context.services.agentRoles.getCached(config.roleSlug) ?? await context.services.agentRoles.get(config.roleSlug)
               if (role !== null) {
@@ -3069,6 +3077,9 @@ function resolveSessionCwd(
   sessionId: string,
   value: Record<string, any> | null,
 ): string | undefined {
+  // Cross-host sessions always pin external CLI cwd to their isolated empty scratch directory.
+  const crossHostScratch = sessionId.trim() === '' ? undefined : getPeerWorkspaceBridge()?.getSessionMeta(sessionId)?.scratchCwd
+  if (typeof crossHostScratch === 'string' && crossHostScratch.trim() !== '') return crossHostScratch.trim()
   const direct = typeof value?.cwd === 'string' && value.cwd.trim() ? value.cwd.trim() : undefined
   if (direct !== undefined) return direct
   if (nativeSessions === undefined || sessionId.trim() === '') return undefined

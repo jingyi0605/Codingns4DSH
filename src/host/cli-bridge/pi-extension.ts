@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { PEER_WORKSPACE_TOOL_SCHEMAS } from '../../shared/contracts/cross-host-agent.js'
 
 /** Minimal TypeBox surface used by Pi's custom-tool API. */
 export interface PiTypeBoxApi {
@@ -59,6 +60,7 @@ const TASK_ACTIONS = ['claim', 'release', 'edit', 'set_dependencies', 'complete'
 const BRIDGE_ENV_KEYS = [
   'CODINGNS_SUBAGENT_BRIDGE',
   'CODINGNS_CLOUD_COMPUTER_ENABLED',
+  'CODINGNS_PEER_WORKSPACE_ENABLED',
   'CODINGNS_BRIDGE_URL',
   'CODINGNS_BRIDGE_TOKEN',
   'CODINGNS_DSH_SESSION_ID',
@@ -94,7 +96,8 @@ export function createPiBridgeExtension(
   const adapterId = environment.CODINGNS_ADAPTER_ID ?? 'pi'
   const subagentChild = environment.CODINGNS_SUBAGENT_CHILD === '1'
   const hasCloudComputer = environment.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
-  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || !hasCloudComputer
+  const hasPeerWorkspace = environment.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace)
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
@@ -146,6 +149,9 @@ export function createPiBridgeExtension(
 
   if (hasCloudComputer) {
     registerPiCloudComputerTools(pi, typeBox.Type, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
+  }
+  if (hasPeerWorkspace) {
+    registerPiPeerWorkspaceTools(pi, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
   }
 }
 
@@ -549,6 +555,57 @@ async function runCloudComputerTool(
     return toolResult(JSON.stringify(payload), false)
   } catch (error) {
     return toolResult(`Unable to connect to the DSH Cloud Computer bridge: ${error instanceof Error ? error.message : String(error)}`, true)
+  }
+}
+
+function registerPiPeerWorkspaceTools(
+  pi: PiExtensionApi,
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const schema of PEER_WORKSPACE_TOOL_SCHEMAS) {
+    pi.registerTool?.({
+      name: schema.name,
+      label: schema.name,
+      description: schema.description,
+      parameters: schema.parameters,
+      exposure: 'direct',
+      execute: async (_toolCallId, input, signal) =>
+        runPeerWorkspaceTool(fetcher, baseUrl, token, sessionId, adapterId, schema.name, input, signal),
+    })
+  }
+}
+
+async function runPeerWorkspaceTool(
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<PiBridgeToolResult> {
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return toolResult('The DSH peer workspace bridge is unavailable.', true)
+  }
+  try {
+    const response = await fetcher(`${baseUrl}/v1/peer-workspace`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args: input }),
+      signal: boundedSignal(signal, DISPATCH_TIMEOUT_MS),
+    })
+    const payload = await readJsonRecord(response)
+    if (!response.ok || payload?.ok !== true) {
+      return toolResult(JSON.stringify(payload ?? { ok: false, error: `HTTP ${String(response.status)}` }), true)
+    }
+    return toolResult(JSON.stringify(payload), false)
+  } catch (error) {
+    return toolResult(`Unable to connect to the DSH peer workspace bridge: ${error instanceof Error ? error.message : String(error)}`, true)
   }
 }
 

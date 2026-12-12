@@ -56,7 +56,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const nativeAgentDisabled = process.env.CODINGNS_DISABLE_NATIVE_AGENT === '1'
   const subagentChild = process.env.CODINGNS_SUBAGENT_CHILD === '1'
   const cloudComputerEnabled = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || !cloudComputerEnabled
+  const peerWorkspaceEnabled = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -65,6 +66,9 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const teamToken = process.env.CODINGNS_TEAM_TOKEN ?? ''
   if (cloudComputerEnabled && bridgeConfigured) {
     addCloudComputerTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
+  }
+  if (peerWorkspaceEnabled && bridgeConfigured) {
+    addPeerWorkspaceTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
   }
   if (!subagentBridgeEnabled && !nativeAgentDisabled) {
     return
@@ -555,6 +559,164 @@ async function runCloudComputerTool(
     return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
   } catch (error) {
     return { ok: false, error: `Unable to connect to the DSH Cloud Computer bridge: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+const PEER_WORKSPACE_TOOL_SPECS = [
+  {
+    name: 'peer_workspace_info',
+    description: 'Return metadata about the bound remote workspace (root path, OS platform, hostname, and host label).',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'peer_workspace_list',
+    description: 'List files and directories inside the bound remote workspace. Paths are relative to workspace root (default ".").',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        maxDepth: { type: 'number' },
+        maxEntries: { type: 'number' },
+        includeHidden: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_read',
+    description: 'Read a UTF-8 text file inside the bound remote workspace with optional 1-based line range.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, startLine: { type: 'number' }, endLine: { type: 'number' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_write',
+    description: 'Create or overwrite a UTF-8 file inside the bound remote workspace.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, content: { type: 'string' }, createParents: { type: 'boolean' } },
+      required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_edit',
+    description: 'Apply exact snippet replacements to a UTF-8 file inside the bound remote workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { oldText: { type: 'string' }, newText: { type: 'string' }, replaceAll: { type: 'boolean' } },
+            required: ['oldText', 'newText'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['path', 'edits'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_search',
+    description: 'Search text or regex matches across files inside the bound remote workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        path: { type: 'string' },
+        isRegex: { type: 'boolean' },
+        caseSensitive: { type: 'boolean' },
+        glob: { type: 'string' },
+        maxResults: { type: 'number' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_git',
+    description: 'Run read-only Git inspection commands (status, diff, log, branch) inside the bound remote workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'diff', 'log', 'branch'] },
+        path: { type: 'string' },
+        staged: { type: 'boolean' },
+        limit: { type: 'number' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'peer_workspace_exec',
+    description: 'Execute a non-interactive shell command inside the bound remote workspace on the Workspace Host.',
+    parameters: {
+      type: 'object',
+      properties: { command: { type: 'string' }, subPath: { type: 'string' }, timeoutMs: { type: 'number' } },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+function addPeerWorkspaceTools(
+  cmd: ModApiLike,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const schema of PEER_WORKSPACE_TOOL_SPECS) {
+    cmd.addTool?.({
+      schema: {
+        name: schema.name,
+        description: schema.description,
+        input_schema: schema.parameters,
+      },
+      run: async ({ input }) => runPeerWorkspaceTool(baseUrl, token, sessionId, adapterId, schema.name, input),
+    })
+  }
+}
+
+async function runPeerWorkspaceTool(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  rawInput: unknown,
+): Promise<{ readonly ok: boolean; readonly content?: readonly { readonly type: 'text'; readonly text: string }[]; readonly error?: string }> {
+  const args = asRecord(rawInput) ?? {}
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return { ok: false, error: 'The DSH peer workspace bridge is unavailable.' }
+  }
+  try {
+    const response = await fetch(`${baseUrl}/v1/peer-workspace`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const result = await response.json() as { readonly ok?: unknown; readonly message?: unknown; readonly error?: unknown }
+    if (!response.ok || result.ok !== true) {
+      const detail = typeof result.message === 'string' && result.message.trim() !== ''
+        ? result.message.trim()
+        : typeof result.error === 'string' && result.error.trim() !== ''
+          ? result.error.trim()
+          : `HTTP ${String(response.status)}`
+      return { ok: false, error: detail }
+    }
+    return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
+  } catch (error) {
+    return { ok: false, error: `Unable to connect to the DSH peer workspace bridge: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 
