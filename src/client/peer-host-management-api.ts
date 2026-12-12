@@ -7,6 +7,7 @@ import type {
 import type { DshHostStatus } from '../shared/contracts/host-status.js'
 import { CODINGNS_RPC_CHANNEL } from '../shared/contracts/transport.js'
 import type { CodingNsRpcClient } from './features/types.js'
+import { requestPeerHostAggregateRefresh } from './peer-host-aggregate-refresh.js'
 
 export interface PeerHostCreateRequest {
   readonly displayName: string
@@ -103,15 +104,21 @@ export function createPeerHostManagementApi(rpc: CodingNsRpcClient): PeerHostMan
     if (!result.ok) throw new Error(result.error.message)
     return result.value as T
   }
+  // 增删改、启停和检测会改变 Agent 候选主机；成功后立即刷新聚合，
+  // 不等下一轮轮询，避免已移除的主机继续出现在 Agent 下拉里。
+  const mutate = <T>(operation: Promise<T>): Promise<T> => operation.then((value) => {
+    try { void Promise.resolve(requestPeerHostAggregateRefresh()).catch(() => undefined) } catch { /* 刷新失败不影响本次操作结果 */ }
+    return value
+  })
   return {
     list: (signal) => call('peerHost/list', {}, signal),
-    create: (input) => call('peerHost/create', input),
-    update: (input) => call('peerHost/update', input),
-    remove: (peerHostId) => call('peerHost/remove', { peerHostId }).then(() => undefined),
-    enable: (peerHostId) => call('peerHost/enable', { peerHostId }),
-    disable: (peerHostId) => call('peerHost/disable', { peerHostId }),
-    check: (peerHostId) => call('peerHost/check', { peerHostId }),
-    reconnect: (peerHostId) => call('peerHost/reconnect', { peerHostId }),
+    create: (input) => mutate(call('peerHost/create', input)),
+    update: (input) => mutate(call('peerHost/update', input)),
+    remove: (peerHostId) => mutate(call('peerHost/remove', { peerHostId })).then(() => undefined),
+    enable: (peerHostId) => mutate(call('peerHost/enable', { peerHostId })),
+    disable: (peerHostId) => mutate(call('peerHost/disable', { peerHostId })),
+    check: (peerHostId) => mutate(call('peerHost/check', { peerHostId })),
+    reconnect: (peerHostId) => mutate(call('peerHost/reconnect', { peerHostId })),
     status: (peerHostId) => call('peerHost/status', { peerHostId }),
     login: (input) => call('peerHost/login', input),
     logout: (peerHostId) => call('peerHost/logout', { peerHostId }),

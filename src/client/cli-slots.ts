@@ -48,6 +48,7 @@ import { DSH_NATIVE_SESSION_ADAPTER_ID, supportsSessionTranslation } from '../sh
 import { supportsCrossHostAdapter } from '../shared/contracts/cross-host-agent.js'
 import { getCrossHostBinding } from './cross-host-bindings-store.js'
 import { useCrossHostAgentHost, type CrossHostAgentHostState } from './cross-host-agent-selector.js'
+import { requestPeerHostAggregateRefresh } from './peer-host-aggregate-refresh.js'
 import { readNativeTranslationDefault, subscribeNativeTranslationDefault } from './native-translation-default.js'
 import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-model-translation-menu.js'
 import { MagpieModelTag } from './magpie-model-tag.js'
@@ -514,6 +515,12 @@ function AgentSlot(props: CliSlotProps): ReactElement {
 
   useEffect(() => { if (locked) setOpen(false) }, [locked])
   useEffect(() => { if (!open) { setPickerQuery(''); setHostMenuOpen(false) } }, [open])
+  // 打开下拉时顺带刷新一次 Peerhost 候选，避免列表里残留刚被移除或下线的主机。
+  const hasCrossHost = crossHost !== null
+  useEffect(() => {
+    if (!open || !hasCrossHost) return
+    try { void Promise.resolve(requestPeerHostAggregateRefresh()).catch(() => undefined) } catch { /* 刷新失败不影响菜单 */ }
+  }, [open, hasCrossHost])
 
   const current = agents.find((agent) => agent.id === selection.adapterId) ?? agents[0]!
   const cachedRoleSnapshot = sessionId !== undefined && !selections.has(sessionId)

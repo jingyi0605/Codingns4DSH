@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPeerHostManagementApi } from '../data/build/dist/client/peer-host-management-api.js'
+import { registerPeerHostAggregateRefresh } from '../data/build/dist/client/peer-host-aggregate-refresh.js'
 import { startPeerHostManagementPanel } from '../data/build/dist/client/peer-host-management-panel.js'
 import { createPeerHostScopedClient, createPeerHostWebSocketFactory } from '../data/build/dist/client/peer-host-scoped-client.js'
 import type { PeerHostProxyResponse } from '../data/build/dist/client/peer-host-scoped-client.js'
@@ -34,6 +35,28 @@ test('PeerHost 管理 API 只向 Host RPC 发送目标 ID 和一次性登录参�
   assert.deepEqual(calls[1]?.payload, { peerHostId: 'peer-1', username: 'alice', password: 'password-secret' })
   assert.equal(JSON.stringify(calls[0]?.payload).includes('token'), false)
   assert.equal(JSON.stringify(calls[2]?.payload), JSON.stringify({ peerHostId: 'peer-1' }))
+})
+
+test('PeerHost 管理 API 在移除或停用主机成功后立即请求聚合刷新，失败时不刷新', async () => {
+  let refreshes = 0
+  const dispose = registerPeerHostAggregateRefresh(() => { refreshes += 1 })
+  try {
+    const api = createPeerHostManagementApi({ async call() { return { ok: true as const, value: null } } })
+    await api.remove('peer-1')
+    await api.disable('peer-1')
+    assert.equal(refreshes, 2)
+    // 只读调用不触发刷新
+    await api.list()
+    assert.equal(refreshes, 2)
+
+    const failing = createPeerHostManagementApi({
+      async call() { return { ok: false as const, error: { code: 'PEER_HOST_NOT_FOUND', message: '找不到 PeerHost' } } },
+    })
+    await assert.rejects(failing.remove('peer-1'), /找不到 PeerHost/u)
+    assert.equal(refreshes, 2)
+  } finally {
+    dispose()
+  }
 })
 
 test('PeerHost 管理 API 将 Host 错误转换为可读异常', async () => {

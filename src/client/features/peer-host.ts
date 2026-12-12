@@ -184,7 +184,16 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
       const orderReference = projection.workspaceOrder()
       const sessionMembershipBefore = sessionMembershipKey(projection.sessions())
       try {
-        const aggregate = await management.aggregate(signal)
+        // 聚合失败（例如某个远端暂时不可达）不能让 Agent 候选主机停在旧数据上，
+        // 否则已移除的主机会一直出现在 Agent 下拉里；先更新候选，再把聚合错误抛出去。
+        let aggregate: Awaited<ReturnType<typeof management.aggregate>> | undefined
+        let aggregateError: unknown
+        try {
+          aggregate = await management.aggregate(signal)
+        } catch (error) {
+          aggregateError = error
+          signal.throwIfAborted()
+        }
         const [crossBindings, agentHosts] = await Promise.all([
           management.listCrossHostBindings(signal).catch(() => undefined),
           management.listAgentHosts(signal).catch(() => undefined),
@@ -196,6 +205,7 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
         if (agentHosts !== undefined) {
           setCrossHostAgentHosts(agentHosts)
         }
+        if (aggregate === undefined) throw aggregateError
         // Host 端先完成 aggregate 再 hydrate 顺序；按同一顺序读取可避免拿到空的初始 order，
         // 同时保持 aggregate 的旧返回形状，旧 Host 不支持该 RPC 时仍回退为追加远端项。
         let orderedWorkspaceIds: readonly string[] | undefined
