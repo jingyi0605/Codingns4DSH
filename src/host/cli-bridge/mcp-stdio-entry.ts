@@ -14,6 +14,10 @@ import {
   COMPUTER_TERMINAL_ACTIONS,
 } from '../../shared/contracts/cloud-computer.js'
 import {
+  AGENT_ROLE_TOOL_SCHEMAS,
+  isAgentRoleToolName,
+} from '../../shared/contracts/agent-role.js'
+import {
   PEER_WORKSPACE_TOOL_SCHEMAS,
   isPeerWorkspaceToolName,
 } from '../../shared/contracts/cross-host-agent.js'
@@ -30,7 +34,8 @@ const IS_SUBAGENT_CHILD = process.env.CODINGNS_SUBAGENT_CHILD === '1' && (IS_ANT
 const SUBAGENT_MODE = process.env.CODINGNS_SUBAGENT_MODE
 const CLOUD_COMPUTER_ENABLED = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
 const PEER_WORKSPACE_ENABLED = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
-const SUBAGENT_BRIDGE_ENABLED = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!CLOUD_COMPUTER_ENABLED && !PEER_WORKSPACE_ENABLED)
+const AGENT_ROLES_ENABLED = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
+const SUBAGENT_BRIDGE_ENABLED = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!CLOUD_COMPUTER_ENABLED && !PEER_WORKSPACE_ENABLED && !AGENT_ROLES_ENABLED)
 const HAS_COORDINATION_TOOL = SUBAGENT_BRIDGE_ENABLED && (!IS_ANTIGRAVITY || TEAM_TOKEN !== '' || IS_SUBAGENT_CHILD || SUBAGENT_MODE === 'delegate' || (TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'))
 const FOLLOW_UP_ONLY = IS_ANTIGRAVITY && TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'
 /** 子会话的协调工具只保留回传入口，避免在多个历史 codingns_* 桥接间猜路由。 */
@@ -232,6 +237,11 @@ const PEER_WORKSPACE_TOOLS = PEER_WORKSPACE_TOOL_SCHEMAS.map((schema) => ({
   description: schema.description,
   inputSchema: schema.parameters,
 }))
+const AGENT_ROLE_TOOLS = AGENT_ROLE_TOOL_SCHEMAS.map((schema) => ({
+  name: schema.name,
+  description: schema.description,
+  inputSchema: schema.parameters,
+}))
 
 const AVAILABLE_TOOLS = [
   ...(HAS_COORDINATION_TOOL ? [TOOL_DEFINITION] : []),
@@ -239,6 +249,7 @@ const AVAILABLE_TOOLS = [
   ...(SUBAGENT_BRIDGE_ENABLED ? [FETCH_TOOL_DEFINITION] : []),
   ...(CLOUD_COMPUTER_ENABLED ? CLOUD_COMPUTER_TOOLS : []),
   ...(PEER_WORKSPACE_ENABLED ? PEER_WORKSPACE_TOOLS : []),
+  ...(AGENT_ROLES_ENABLED ? AGENT_ROLE_TOOLS : []),
 ]
 
 let buffer = ''
@@ -302,6 +313,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
   if (!AVAILABLE_TOOLS.some(tool => tool.name === name)) return textResult(`Unknown tool: ${name}`, true)
   if (CLOUD_COMPUTER_TOOL_SET.has(name)) return callCloudComputer(name, args)
   if (isPeerWorkspaceToolName(name)) return callPeerWorkspace(name, args)
+  if (isAgentRoleToolName(name)) return callAgentRoles(name, args)
   if (name === SEARCH_TOOL_DEFINITION.name) return callSearch(args)
   if (name === FETCH_TOOL_DEFINITION.name) return callFetch(args)
   if (TEAM_TOKEN !== '') {
@@ -472,6 +484,33 @@ async function callPeerWorkspace(toolName: string, args: Record<string, unknown>
     return textResult(JSON.stringify(payload), false)
   } catch (error) {
     return textResult(`The peer workspace bridge is unreachable: ${error instanceof Error ? error.message : String(error)}`, true)
+  }
+}
+
+async function callAgentRoles(toolName: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const token = TEAM_TOKEN || BRIDGE_TOKEN
+  if (BRIDGE_URL === '' || token === '' || SESSION_ID === '') {
+    return textResult('The CodingNS4DSH agent role bridge is not configured.', true)
+  }
+  try {
+    const response = await fetch(`${BRIDGE_URL}/v1/roles`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: SESSION_ID,
+        adapterId: ADAPTER_ID,
+        toolName,
+        args,
+      }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const payload = await readJsonRecord(response)
+    if (!response.ok || payload?.ok !== true) {
+      return textResult(JSON.stringify(payload ?? { ok: false, error: `HTTP ${String(response.status)}` }), true)
+    }
+    return textResult(JSON.stringify(payload), false)
+  } catch (error) {
+    return textResult(`The agent role bridge is unreachable: ${error instanceof Error ? error.message : String(error)}`, true)
   }
 }
 

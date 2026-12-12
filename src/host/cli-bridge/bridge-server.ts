@@ -9,6 +9,12 @@ import type { BridgeSearchResult } from './search-dispatch.js'
 import type { BridgeFetchResult } from './fetch-dispatch.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
+import { getAgentRoleBridge } from './agent-role-bridge-holder.js'
+import {
+  isAgentRoleToolName,
+  type AgentRoleToolName,
+  type AgentRoleToolResult,
+} from '../../shared/contracts/agent-role.js'
 import {
   CROSS_HOST_ERROR_CODES,
   isPeerWorkspaceToolName,
@@ -87,6 +93,13 @@ export async function startSubagentBridgeServer(options: {
     readonly args: Record<string, unknown>
     readonly signal?: AbortSignal
   }) => Promise<PeerWorkspaceToolResult>
+  readonly agentRoles?: (request: {
+    readonly sessionId: string
+    readonly adapterId?: string
+    readonly toolName: AgentRoleToolName
+    readonly args: Record<string, unknown>
+    readonly signal?: AbortSignal
+  }) => Promise<AgentRoleToolResult>
 }): Promise<SubagentBridgeServer> {
   const token = randomBytes(24).toString('hex')
   const lifetime = new AbortController()
@@ -149,6 +162,13 @@ async function handleRequest(
       readonly args: Record<string, unknown>
       readonly signal?: AbortSignal
     }) => Promise<PeerWorkspaceToolResult>
+    readonly agentRoles?: (request: {
+      readonly sessionId: string
+      readonly adapterId?: string
+      readonly toolName: AgentRoleToolName
+      readonly args: Record<string, unknown>
+      readonly signal?: AbortSignal
+    }) => Promise<AgentRoleToolResult>
   },
   lifetime: AbortSignal,
 ): Promise<void> {
@@ -160,12 +180,13 @@ async function handleRequest(
   const webRoute = url === '/v1/search' || url === '/v1/fetch'
   const cloudComputerRoute = url === '/v1/cloud-computer'
   const peerWorkspaceRoute = url === '/v1/peer-workspace'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute)) {
+  const agentRolesRoute = url === '/v1/roles'
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
-  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
-  if (webRoute || cloudComputerRoute || peerWorkspaceRoute) {
+  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
+  if (webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute) {
     if (!authorize(request, runtime.token) && teamSession === undefined) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
@@ -184,6 +205,51 @@ async function handleRequest(
     parsed = JSON.parse(body)
   } catch {
     respondJson(response, 400, { ok: false, error: 'invalid JSON body' })
+    return
+  }
+  if (agentRolesRoute) {
+    const bridgeAccess = getAgentRoleBridge()
+    const handler = options.agentRoles ?? (bridgeAccess === undefined ? undefined : bridgeAccess.execute.bind(bridgeAccess))
+    if (handler === undefined) {
+      respondJson(response, 503, {
+        ok: false,
+        errorCode: 'ROLE_MODULE_DISABLED',
+        message: 'Custom Agent Roles module is disabled.',
+      })
+      return
+    }
+    if (teamSession !== undefined && runtime.authorizeTeam?.(bearerToken(request)) !== teamSession) {
+      respondJson(response, 401, { ok: false, error: 'unauthorized' })
+      return
+    }
+    const payload = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+    const sessionId = teamSession ?? (typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '')
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : ''
+    const adapterId = typeof payload.adapterId === 'string' && payload.adapterId.trim() !== '' ? payload.adapterId.trim() : undefined
+    const args = typeof payload.args === 'object' && payload.args !== null && !Array.isArray(payload.args)
+      ? (payload.args as Record<string, unknown>)
+      : {}
+    if (!isAgentRoleToolName(toolName)) {
+      respondJson(response, 400, { ok: false, errorCode: 'ROLE_TOOL_UNKNOWN', message: 'Valid agent_role_* toolName is required.' })
+      return
+    }
+    const cancellation = new AbortController()
+    const disconnect = (): void => { if (!response.writableEnded) cancellation.abort() }
+    response.once('close', disconnect)
+    try {
+      const result = await handler({
+        sessionId,
+        ...(adapterId !== undefined ? { adapterId } : {}),
+        toolName,
+        args,
+        signal: AbortSignal.any([lifetime, cancellation.signal]),
+      })
+      respondJson(response, 200, result)
+    } finally {
+      response.off('close', disconnect)
+    }
     return
   }
   if (peerWorkspaceRoute) {

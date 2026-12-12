@@ -57,7 +57,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const subagentChild = process.env.CODINGNS_SUBAGENT_CHILD === '1'
   const cloudComputerEnabled = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
   const peerWorkspaceEnabled = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled)
+  const agentRolesEnabled = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -69,6 +70,9 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   }
   if (peerWorkspaceEnabled && bridgeConfigured) {
     addPeerWorkspaceTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
+  }
+  if (agentRolesEnabled && bridgeConfigured) {
+    addAgentRoleTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
   }
   if (!subagentBridgeEnabled && !nativeAgentDisabled) {
     return
@@ -717,6 +721,106 @@ async function runPeerWorkspaceTool(
     return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
   } catch (error) {
     return { ok: false, error: `Unable to connect to the DSH peer workspace bridge: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+const AGENT_ROLE_TOOL_SPECS = [
+  {
+    name: 'agent_role_list',
+    description: 'List all configured Codingns4DSH custom Agent roles (slug, name, description, avatar, accentColor, adapter/model presets, updatedAt). Read-only.',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'agent_role_get',
+    description: 'Read the full configuration and Markdown instructions of one Codingns4DSH custom Agent role by slug. Always inspect the current role before calling agent_role_update.',
+    parameters: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string' },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'agent_role_update',
+    description: 'Propose an update to an existing Codingns4DSH custom Agent role by slug. Every update opens a confirmation popup for the user to inspect the diff and explicitly approve or reject before saving.',
+    parameters: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        avatar: { type: 'string' },
+        accentColor: { type: 'string', enum: ['stone', 'rose', 'mist', 'sage', 'amber', 'aqua'] },
+        adapterId: { type: 'string' },
+        providerId: { type: 'string' },
+        modelId: { type: 'string' },
+        effortId: { type: 'string' },
+        serviceTierId: { type: 'string' },
+        instructions: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+function addAgentRoleTools(
+  cmd: ModApiLike,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const schema of AGENT_ROLE_TOOL_SPECS) {
+    cmd.addTool?.({
+      schema: {
+        name: schema.name,
+        description: schema.description,
+        input_schema: schema.parameters,
+      },
+      run: async ({ input }) => runAgentRoleTool(baseUrl, token, sessionId, adapterId, schema.name, input),
+    })
+  }
+}
+
+async function runAgentRoleTool(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  rawInput: unknown,
+): Promise<{ readonly ok: boolean; readonly content?: readonly { readonly type: 'text'; readonly text: string }[]; readonly error?: string }> {
+  const args = asRecord(rawInput) ?? {}
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return { ok: false, error: 'The DSH agent role bridge is unavailable.' }
+  }
+  try {
+    const response = await fetch(`${baseUrl}/v1/roles`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const result = await response.json() as { readonly ok?: unknown; readonly message?: unknown; readonly error?: unknown }
+    if (!response.ok || result.ok !== true) {
+      const detail = typeof result.message === 'string' && result.message.trim() !== ''
+        ? result.message.trim()
+        : typeof result.error === 'string' && result.error.trim() !== ''
+          ? result.error.trim()
+          : `HTTP ${String(response.status)}`
+      return { ok: false, error: detail }
+    }
+    return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
+  } catch (error) {
+    return { ok: false, error: `Unable to connect to the DSH agent role bridge: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 
