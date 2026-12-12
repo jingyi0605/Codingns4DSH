@@ -537,7 +537,9 @@ export class PeerWorkspaceToolExecutor {
 
     const isWindows = this.platform === 'win32'
     const shellCmd = isWindows ? (process.env.COMSPEC || 'cmd.exe') : '/bin/sh'
-    const shellArgs = isWindows ? ['/d', '/s', '/c', command] : ['-lc', command]
+    // cmd /s /c strips one outer pair. Keep the user's inner quotes intact instead
+    // of letting the Windows argv encoder turn them into literal backslash-quotes.
+    const shellArgs = isWindows ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command]
 
     return await new Promise<PeerWorkspaceToolResult>((resolveResult) => {
       const child = spawn(shellCmd, shellArgs, {
@@ -545,6 +547,7 @@ export class PeerWorkspaceToolExecutor {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: !isWindows,
         windowsHide: true,
+        windowsVerbatimArguments: isWindows,
       })
 
       let stdout = ''
@@ -560,8 +563,15 @@ export class PeerWorkspaceToolExecutor {
         try {
           if (!isWindows) {
             process.kill(-child.pid, 'SIGKILL')
-          } else {
-            child.kill('SIGKILL')
+          } else if (child.exitCode === null && child.signalCode === null) {
+            // Let taskkill enumerate descendants before stopping the cmd wrapper.
+            // Otherwise a child can keep the pipes open after cancellation.
+            const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+            execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3_000 }, (error) => {
+              if (error && child.exitCode === null && child.signalCode === null) {
+                try { child.kill('SIGKILL') } catch { /* already exited */ }
+              }
+            })
           }
         } catch {
           try { child.kill('SIGKILL') } catch { /* already exited */ }
@@ -625,6 +635,7 @@ export class PeerWorkspaceToolExecutor {
       }
 
       const onAbort = (): void => {
+        if (settled || timedOut || aborted) return
         aborted = true
         killTree()
       }
@@ -632,6 +643,7 @@ export class PeerWorkspaceToolExecutor {
       if (signal?.aborted === true) onAbort()
 
       const timer = setTimeout(() => {
+        if (settled || aborted) return
         timedOut = true
         killTree()
       }, timeoutMs)
