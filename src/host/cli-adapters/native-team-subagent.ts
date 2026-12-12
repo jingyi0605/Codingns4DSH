@@ -3,6 +3,7 @@ import type { DshSubagentStartService } from '../../dsh-capabilities/host/subage
 export { hasNativeSubagentStart, startNativeSubagent, type NativeSubagentStart, type NativeSubagentStartSpec } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import { DELEGATION_TARGET_IDS } from '../../shared/delegation-targets.js'
 import { deriveChildNativeApprovalMode } from '../../shared/native-approval-modes.js'
+import type { SessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import type { CodingNsHostServices } from '../features/types.js'
 import { resolveEffectiveSessionPermission } from './session-permission.js'
 
@@ -49,7 +50,14 @@ export interface NativeSubagentService extends DshSubagentStartService {
   sendMessage?(sender: unknown, targetId: string, content: readonly { readonly type: 'text'; readonly text: string }[], options?: { readonly signal?: AbortSignal }): Promise<string> | string
 }
 
-interface PendingSelection { readonly modelId?: string; readonly effortId?: string; readonly teamId?: string }
+interface PendingSelection {
+  readonly modelId?: string
+  readonly effortId?: string
+  readonly serviceTierId?: string
+  readonly teamId?: string
+  readonly roleSlug?: string
+  readonly roleSnapshot?: SessionRoleSnapshot
+}
 const pendingSelections = new Map<string, PendingSelection>()
 const registeredServices = new WeakMap<object, () => void>()
 
@@ -134,8 +142,11 @@ export function registerNativeTeamSubagentProviders(
           ...(inheritedApprovalMode === undefined ? {} : { nativeApprovalMode: inheritedApprovalMode }),
           ...(selected?.modelId === undefined ? {} : { modelId: selected.modelId }),
           ...(selected?.teamId && adapterId === 'mcode' ? { effortId: 'default' } : selected?.effortId === undefined ? {} : { effortId: selected.effortId }),
+          ...(selected?.serviceTierId === undefined ? {} : { serviceTierId: selected.serviceTierId }),
           ...(selected?.teamId === undefined ? {} : { teamId: selected.teamId, teamMemberId: request.sessionId }),
-        })
+          ...(selected?.roleSlug === undefined ? {} : { roleSlug: selected.roleSlug }),
+          ...(selected?.roleSnapshot === undefined ? {} : { roleSnapshot: selected.roleSnapshot }),
+        }, { rememberPreference: false, inheritSelection: false })
         await registry.flushSessionBindings()
         return {}
       },

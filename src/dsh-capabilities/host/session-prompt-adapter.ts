@@ -11,8 +11,15 @@ export interface SessionPromptScope {
   readonly signal?: AbortSignal
 }
 
+export interface SessionPromptInstallOptions {
+  readonly includeSubagents?: boolean
+}
+
 export interface SessionPromptAdapter {
-  install(transform: (assembly: SessionPromptAssembly, scope: SessionPromptScope) => Promise<SessionPromptAssembly>): () => void
+  install(
+    transform: (assembly: SessionPromptAssembly, scope: SessionPromptScope) => Promise<SessionPromptAssembly>,
+    options?: SessionPromptInstallOptions,
+  ): () => void
 }
 
 type PromptService = {
@@ -41,7 +48,8 @@ export function sessionPromptScope(agent: any, signal?: AbortSignal): SessionPro
 export function createSessionPromptAdapter(value: unknown): SessionPromptAdapter {
   const ctx = value as HostContext
   return {
-    install(transform) {
+    install(transform, options) {
+      const includeSubagents = options?.includeSubagents === true
       const prompt = (ctx.get?.('systemPrompt') ?? ctx.systemPrompt) as PromptService | undefined
       const original = prompt?.assemble
       if (typeof original !== 'function' || prompt === undefined) return () => undefined
@@ -49,7 +57,7 @@ export function createSessionPromptAdapter(value: unknown): SessionPromptAdapter
       const disposeWaterfall = ctx.on?.('system-prompt/assemble', async (_assembly: unknown, context: any, next: () => Promise<SessionPromptAssembly>) => {
         const assembly = await next()
         const scope = sessionPromptScope(context?.agent, context?.signal)
-        if (scope.sessionId === '' || scope.subagent || !Array.isArray(assembly?.sections)) return assembly
+        if (scope.sessionId === '' || (!includeSubagents && scope.subagent) || !Array.isArray(assembly?.sections)) return assembly
         const hasTools = Array.isArray(assembly.tools)
         const input = hasTools ? assembly : { ...assembly, tools: [] }
         const transformed = await transform(input, scope)
@@ -62,7 +70,7 @@ export function createSessionPromptAdapter(value: unknown): SessionPromptAdapter
         const hasWaterfallResult = context !== null && typeof context === 'object' && transformedByWaterfall.has(context)
         const waterfallHadTools = hasWaterfallResult ? transformedByWaterfall.get(context) === true : false
         if (hasWaterfallResult) transformedByWaterfall.delete(context)
-        if (waterfallHadTools || scope.sessionId === '' || scope.subagent || !Array.isArray(assembly?.sections) || !Array.isArray(assembly.tools)) return assembly
+        if (waterfallHadTools || scope.sessionId === '' || (!includeSubagents && scope.subagent) || !Array.isArray(assembly?.sections) || !Array.isArray(assembly.tools)) return assembly
         const transformed = await transform({ ...assembly, sections: [], tools: assembly.tools }, scope)
         return { ...assembly, tools: transformed.tools ?? [] }
       }

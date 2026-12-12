@@ -58,6 +58,7 @@ const TOOL_DEFINITION = TEAM_TOKEN !== '' ? {
     properties: {
       prompt: { type: 'string', description: 'A complete, self-contained subtask description.' },
       agent: { type: 'string', description: 'Adapter ID only: dsh, codex, claude-code, gemini, command-code, opencode, grok, pi, or another supported adapter. Do not put a model name here; use model.' },
+      role: { type: 'string', description: 'Optional CodingNS custom role slug; fills adapter, model, effort, and role instructions automatically.' },
       model: { type: 'string', description: 'Optional model ID. Keep this separate from agent.' },
       description: { type: 'string', description: 'Short title for the subtask.' },
       subagent_type: { type: 'string', description: 'Subagent type hint (explore/plan/general).' },
@@ -330,6 +331,7 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
         ...(Array.isArray(args.depends_on) ? { dependsOn: args.depends_on.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) } : {}),
         ...(action === 'wait' ? { timeoutMs: boundedWaitTimeout(args.timeout_ms) } : {}),
         ...(typeof args.agent === 'string' && args.agent.trim() !== '' ? { agent: args.agent.trim() } : {}),
+        ...(typeof args.role === 'string' && args.role.trim() !== '' ? { role: args.role.trim() } : {}),
         ...(typeof args.model === 'string' && args.model.trim() !== '' ? { model: args.model.trim() } : {}),
         ...(typeof args.description === 'string' && args.description.trim() !== '' ? { description: args.description.trim() } : {}),
         ...(typeof args.subagent_type === 'string' && args.subagent_type.trim() !== '' ? { subagentType: args.subagent_type.trim() } : {}),

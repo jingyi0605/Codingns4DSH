@@ -10,6 +10,7 @@ import type { SessionTranslationService } from './session-translation-service.js
 import type { CredentialService } from '../credentials/service.js'
 import type { CredentialBroker } from '../credentials/broker.js'
 import type { SessionHandleEvictionController } from '../session-handle-eviction.js'
+import type { AgentRoleService } from '../roles/service.js'
 
 export interface CodingNsHostEvents {
   on(name: string, listener: (...args: any[]) => any, options?: unknown): unknown
@@ -55,6 +56,8 @@ export interface CodingNsHostServices {
   readonly registerPeerHostHandshakeRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
   /** Cloud Computer exact frame stream proxy route; owner-only via connection.fetch.register. */
   readonly registerCloudComputerFrameRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
+  /** Exact-path role avatar HTTP route via connection.fetch.register. */
+  readonly registerRoleAvatarRoute?: (handler: (request: Request) => Promise<Response>) => () => Promise<void>
   /** 由 Host 权威解析 Workspace ID，Client 不可覆盖。 */
   readonly resolveWorkspaceRoot?: (workspaceId: string) => string | null
   /** Exact live workspace registry lookup; never falls back to a terminal/session directory cache. */
@@ -69,4 +72,6 @@ export interface CodingNsHostServices {
   readonly credentialBroker?: CredentialBroker
   /** Session persistence diagnostics; the controller remains Host-owned. */
   readonly sessionHandleEviction?: SessionHandleEvictionController | undefined
+  /** Host-owned Custom Agent Role service; shared across prompt assembly, delegation, and Team spawn. */
+  readonly agentRoles?: AgentRoleService
 }

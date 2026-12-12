@@ -5,17 +5,21 @@
  * DSH 的富文本渲染中不可见，但仍会随普通草稿序列化，Host 提交时会完整消费。
  */
 export interface DelegationCarrier {
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
   readonly adapterId: string
   readonly label: string
   /** 用户明确选择的目标模型；v1 carrier 没有该字段。 */
   readonly modelId?: string
+  /** Custom CodingNS role slug selected via v3 role carrier. */
+  readonly roleSlug?: string
 }
 
 const CARRIER_PREFIX = '<!--codingns:delegate:v1:'
 const CARRIER_V2_PREFIX = '<!--codingns:delegate:v2:'
+const CARRIER_V3_ROLE_PREFIX = '<!--codingns:delegate:v3:role:'
 const CARRIER_V1_PATTERN = /<!--codingns:delegate:v1:([^:>]+):([^>]+)-->/gu
 const CARRIER_V2_PATTERN = /<!--codingns:delegate:v2:([^:>]+):([^:>]+):([^>]+)-->/gu
+const CARRIER_V3_ROLE_PATTERN = /<!--codingns:delegate:v3:role:([^:>]+):([^>]+)-->/gu
 const MALFORMED_CARRIER_PATTERN = /<!--codingns:delegate:[^>]*-->/gu
 
 export interface ParsedDelegationCarriers {
@@ -36,10 +40,25 @@ export function encodeDelegationCarrier(adapterId: string, label: string, modelI
   return `@${normalizedLabel}${CARRIER_PREFIX}${encodeURIComponent(normalizedId)}:${encodeURIComponent(normalizedLabel)}-->`
 }
 
+export function encodeRoleDelegationCarrier(roleSlug: string, label: string): string {
+  const normalizedSlug = roleSlug.trim()
+  const normalizedLabel = label.trim() || normalizedSlug
+  if (normalizedSlug === '') throw new Error('The delegation carrier roleSlug cannot be empty.')
+  return `@${normalizedLabel}${CARRIER_V3_ROLE_PREFIX}${encodeURIComponent(normalizedSlug)}:${encodeURIComponent(normalizedLabel)}-->`
+}
+
 export function insertDelegationCarrier(draft: string, adapterId: string, label: string, modelId?: string): string {
   const parsed = parseDelegationCarriers(draft)
-  if (parsed.carriers.some((item) => item.adapterId === adapterId.trim())) return draft
+  if (parsed.carriers.some((item) => item.roleSlug === undefined && item.adapterId === adapterId.trim())) return draft
   const carrier = encodeDelegationCarrier(adapterId, label, modelId)
+  const trimmed = draft.trimEnd()
+  return trimmed === '' ? carrier : `${trimmed} ${carrier}`
+}
+
+export function insertRoleDelegationCarrier(draft: string, roleSlug: string, label: string): string {
+  const parsed = parseDelegationCarriers(draft)
+  if (parsed.carriers.some((item) => item.roleSlug === roleSlug.trim())) return draft
+  const carrier = encodeRoleDelegationCarrier(roleSlug, label)
   const trimmed = draft.trimEnd()
   return trimmed === '' ? carrier : `${trimmed} ${carrier}`
 }
@@ -105,9 +124,37 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     }
   }
 
+  for (const match of text.matchAll(CARRIER_V3_ROLE_PATTERN)) {
+    found = true
+    const rawSlug = match[1] ?? ''
+    const rawLabel = match[2] ?? ''
+    const index = match.index ?? -1
+    if (index < 0) continue
+    let roleSlug = ''
+    let label = ''
+    try {
+      roleSlug = decodeURIComponent(rawSlug).trim()
+      label = decodeURIComponent(rawLabel).trim()
+    } catch {
+      errors.push('DELEGATE_CARRIER_INVALID: carrier encoding is corrupted')
+    }
+    if (roleSlug === '' || label === '') errors.push('DELEGATE_CARRIER_INVALID: carrier is missing a target identifier')
+    const mention = label === '' ? '' : `@${label}`
+    const start = mention !== '' && text.slice(Math.max(0, index - mention.length), index) === mention
+      ? index - mention.length
+      : index
+    ranges.push([start, index + match[0].length])
+    if (roleSlug !== '' && label !== '' && !carriers.some((item) => item.roleSlug === roleSlug)) {
+      carriers.push({ version: 3, adapterId: '', roleSlug, label })
+    }
+  }
+
   for (const match of text.matchAll(MALFORMED_CARRIER_PATTERN)) {
     const index = match.index ?? -1
-    if (index < 0 || /^<!--codingns:delegate:v1:[^:>]+:[^>]+-->$/u.test(match[0]) || /^<!--codingns:delegate:v2:[^:>]+:[^:>]+:[^>]+-->$/u.test(match[0])) continue
+    if (index < 0
+      || /^<!--codingns:delegate:v1:[^:>]+:[^>]+-->$/u.test(match[0])
+      || /^<!--codingns:delegate:v2:[^:>]+:[^:>]+:[^>]+-->$/u.test(match[0])
+      || /^<!--codingns:delegate:v3:role:[^:>]+:[^>]+-->$/u.test(match[0])) continue
     found = true
     errors.push('DELEGATE_CARRIER_INVALID: carrier format is not supported')
     ranges.push([index, index + match[0].length])
@@ -131,6 +178,7 @@ export interface FoundDelegationCarrier {
   readonly end: number
   readonly adapterId: string
   readonly label: string
+  readonly roleSlug?: string
 }
 
 function decodePart(value: string | undefined): string | undefined {
@@ -162,7 +210,21 @@ export function findDelegationCarrier(text: string, from: number): FoundDelegati
       best = { start, end: index + match[0].length, adapterId, label }
     }
   }
+  const collectRole = (pattern: RegExp): void => {
+    for (const match of text.matchAll(pattern)) {
+      const index = match.index ?? -1
+      const roleSlug = decodePart(match[1])
+      const label = decodePart(match[2])
+      if (index < 0 || roleSlug === undefined || label === undefined) continue
+      const mention = `@${label}`
+      const withMention = index >= mention.length && text.slice(index - mention.length, index) === mention
+      const start = withMention && index - mention.length >= from ? index - mention.length : index
+      if (start < from || (best !== undefined && best.start <= start)) continue
+      best = { start, end: index + match[0].length, adapterId: '', roleSlug, label }
+    }
+  }
   collect(CARRIER_V1_PATTERN, 2)
   collect(CARRIER_V2_PATTERN, 3)
+  collectRole(CARRIER_V3_ROLE_PATTERN)
   return best
 }

@@ -1,6 +1,7 @@
 import type { SessionTranslationInputRecord, SessionTranslationLanguage, SessionTranslationRecord } from './session-translation.js'
 import type { CredentialReference } from './credentials.js'
 import type { AntigravityOrchestratorSelection } from './antigravity-orchestrator.js'
+import type { SessionRoleSnapshot } from './agent-role.js'
 
 /** Codingns4DSH 当前可接入的外部 Agent 标识。内部字段沿用 cli 命名以保持协议兼容。 */
 export type CodingNsCliAdapterId = string
@@ -224,12 +225,19 @@ export interface CodingNsCliSessionConfig {
   readonly credentialRefs?: readonly CredentialReference[]
   /** Targets explicitly delegated in this session via /delegate, persisted across turns and restarts. */
   readonly delegatedTargets?: readonly CodingNsDelegatedTarget[]
+  /** Optional CodingNS role slug bound to this session. */
+  readonly roleSlug?: string
+  /** Immutable visual role snapshot frozen when the session was bound to a role. */
+  readonly roleSnapshot?: SessionRoleSnapshot
+  /** True once Turn-1 external role instructions have been delivered to the provider session. */
+  readonly roleInstructionsDelivered?: boolean
 }
 
 /** A session-scoped delegation target authorized via /delegate. */
 export interface CodingNsDelegatedTarget {
   readonly adapterId: CodingNsCliAdapterId
   readonly modelId?: string
+  readonly roleSlug?: string
 }
 
 /** 外部 Provider 最近一次用量快照；Qoder 等 Provider 可只提供上下文比例或额度。 */
@@ -249,6 +257,7 @@ export interface CodingNsCliSessionUsage {
 export interface CodingNsSessionAdapterBinding {
   readonly sessionId: string
   readonly adapterId: CodingNsCliAdapterId
+  readonly roleSnapshot?: SessionRoleSnapshot
 }
 
 /** 外部 Agent 会话在 Host 侧的持久化索引。
@@ -344,6 +353,8 @@ export interface CodingNsCliTurnInput {
   readonly rawStoreRef?: string
   /** Host 内部解析出的显式 Skill 目录；不接受 Client 直接注入。 */
   readonly skillPaths?: readonly string[]
+  /** Host-resolved role instructions delivered via native developerInstructions where supported. */
+  readonly roleInstructions?: string
   /** 仅由 Host 的 DSH 分段桥接使用；让支持的 Provider 在工具完成处结束当前 step。 */
   readonly splitToolSteps?: boolean
   /**

@@ -18,6 +18,8 @@ export interface DelegationInstructionTarget {
   readonly adapterId: string
   readonly label: string
   readonly modelId?: string
+  readonly roleSlug?: string
+  readonly roleDescription?: string
 }
 
 export interface DelegationInstruction {
@@ -43,7 +45,7 @@ const CURRENT_FORMAT: InstructionFormat = {
   taskPrefix: 'Task: ',
   agentsHeader: 'Allowed external Agents:',
   defaultModel: 'adapter default',
-  targetLine: /^- (\S+) \((.+?)(?:, model: (.+?))?, capabilities: .*\)$/u,
+  targetLine: /^- (\S+) \((.+?)(?:, role: ([^,)]+))?(?:, model: (.+?))?, capabilities: .*\)$/u,
 }
 
 const LEGACY_FORMAT: InstructionFormat = {
@@ -59,7 +61,12 @@ export function buildDelegationInstruction(
   targets: readonly (DelegationInstructionTarget & { readonly capabilities: readonly string[] })[],
   attachmentNotice?: string,
 ): string {
-  const allowed = targets.map((target) => `- ${target.adapterId} (${target.label}, model: ${target.modelId ?? CURRENT_FORMAT.defaultModel}, capabilities: ${target.capabilities.length === 0 ? 'none declared' : target.capabilities.join(', ')})`).join('\n')
+  const hasRoles = targets.some((target) => target.roleSlug !== undefined)
+  const allowed = targets.map((target) => {
+    const rolePart = target.roleSlug === undefined ? '' : `, role: ${target.roleSlug}`
+    const summaryPart = target.roleDescription?.trim() ? `; role summary: ${target.roleDescription.trim().replace(/\s+/gu, ' ')}` : ''
+    return `- ${target.adapterId} (${target.label}${rolePart}, model: ${target.modelId ?? CURRENT_FORMAT.defaultModel}, capabilities: ${target.capabilities.length === 0 ? 'none declared' : target.capabilities.join(', ')}${summaryPart})`
+  }).join('\n')
   return [
     CURRENT_FORMAT.marker,
     `${CURRENT_FORMAT.taskPrefix}${task}`,
@@ -67,7 +74,9 @@ export function buildDelegationInstruction(
     CURRENT_FORMAT.agentsHeader,
     allowed,
     'First create a short role and step plan from the task semantics. Specify the target Agent, responsibility, and dependsOn for every step. The current Agent assigns implementation, testing, and review roles after understanding the task; the Host does not guess them.',
-    'Then use the existing agent_subagent tool to delegate. Every subtask must use one of the stable adapterIds listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.',
+    hasRoles
+      ? 'Then use the existing agent_subagent tool to delegate. When delegating to a listed custom role, pass role="<slug>" (along with its adapterId if needed) so the Host injects that role\'s full Markdown instructions into the child session automatically. Every subtask must use one of the stable adapterIds/roles listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.'
+      : 'Then use the existing agent_subagent tool to delegate. Every subtask must use one of the stable adapterIds listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.',
   ].join('\n')
 }
 
@@ -112,9 +121,15 @@ export function parseDelegationInstructionDetails(value: string): DelegationInst
     if (match === null) continue
     const adapterId = match[1] ?? ''
     const label = match[2] ?? ''
-    const modelId = match[3]
-    if (targets.some((item) => item.adapterId === adapterId)) continue
-    targets.push({ adapterId, label, ...(modelId === undefined || modelId === format.defaultModel ? {} : { modelId }) })
+    const roleSlug = format === CURRENT_FORMAT ? match[3] : undefined
+    const modelId = format === CURRENT_FORMAT ? match[4] : match[3]
+    if (targets.some((item) => item.adapterId === adapterId && item.roleSlug === roleSlug)) continue
+    targets.push({
+      adapterId,
+      label,
+      ...(roleSlug === undefined ? {} : { roleSlug }),
+      ...(modelId === undefined || modelId === format.defaultModel ? {} : { modelId }),
+    })
   }
   if (targets.length === 0 || (task === '' && !hasAttachmentNotice)) return undefined
 

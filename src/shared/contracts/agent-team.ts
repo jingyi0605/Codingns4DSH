@@ -23,6 +23,7 @@ export function teamToolSchema(role: CodingNsTeamIdentity['role'] = 'lead', supp
       description: { type: 'string' },
       prompt: { type: 'string' },
       agent: { type: 'string', description: 'Installed Team-capable adapter ID, or dsh for native execution.' },
+      role: { type: 'string', description: 'Optional CodingNS custom role slug; fills adapter, model, effort, and role instructions unless overridden.' },
       provider: { type: 'string', description: 'Optional provider for a native DSH child; required when model IDs are ambiguous.' },
       model: { type: 'string' },
       effort: { type: 'string' },
@@ -54,7 +55,7 @@ export function teamGuidance(toolName: string, identity: CodingNsTeamIdentity, s
     'A ready task does not wake its owner. Message required inactive members before waiting; wait observes changes and must be followed by a re-read.',
     'Members share a checkout; coordinate disjoint writeScopes, dependencies, and final verification. Write scopes are advisory, not locks.',
     identity.role === 'lead'
-      ? `${supportsInterrupt ? 'Only the Lead can spawn, interrupt, and reassign tasks.' : 'Only the Lead can spawn and reassign tasks; interruption is unavailable in this Team.'} Use agent/model/effort for supported child-specific selection; external history is fresh. Wait for required teammates before the final answer.`
+      ? `${supportsInterrupt ? 'Only the Lead can spawn, interrupt, and reassign tasks.' : 'Only the Lead can spawn and reassign tasks; interruption is unavailable in this Team.'} Use role/agent/model/effort for supported child-specific selection; external history is fresh. Wait for required teammates before the final answer.`
       : 'Report through message with target=lead. Do not spawn nested agents, use ordinary subagent tools, or impersonate the Lead.',
     'Do not use provider-owned agent teams or guess another CodingNS namespace. Keep task completion distinct from a turn ending.',
   ].join(' ')

@@ -91,6 +91,7 @@ import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/s
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
 import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/host/external-compaction-pressure-adapter.js'
 import { hostBrowserText, resolveHostPushLocale, type HostLocale } from '../browser-text.js'
+import { createRoleSnapshot, formatRoleInstructions, isValidRoleSlug, parseSessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
 import { createSessionPromptTranslation } from '../features/session-prompt-translation.js'
@@ -297,6 +298,7 @@ export function createCliAdaptersFeature(options: {
         adapter: () => teamAdapter,
         registry,
         enabled: () => !lifetime.signal.aborted && normalizeSubagentBridgeSettings(context.services.settings?.get().subagentBridge).enabled,
+        agentRoles: context.services.agentRoles,
       })
       const versionSupported = context.services.dshVersion !== undefined && !createDshCapabilityRegistry(context.services.dshVersion, 'host', {}).getProfile({}).diagnostics.some(item => item.capability === 'agent-team.external-member' && item.code === 'CAPABILITY_VERSION_UNSUPPORTED')
       const teamCatalog = (catalog: readonly import('../../shared/contracts/cli-adapter.js').CodingNsCliAdapterDescriptor[]) => withTeamSupport(catalog,
@@ -481,7 +483,26 @@ export function createCliAdaptersFeature(options: {
       if (context.services.dshContext !== undefined && context.services.dshVersion !== undefined) {
         const adapter = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
           .getProfile(context.services.dshContext).capabilities.get('session.prompt-assembly')?.value as SessionPromptAdapter | undefined
-        if (adapter !== undefined) context.resources.add(adapter.install((assembly, scope) => promptTranslation.translateAssembly(assembly, scope)))
+        if (adapter !== undefined) {
+          context.resources.add(adapter.install((assembly, scope) => promptTranslation.translateAssembly(assembly, scope)))
+          if (context.services.agentRoles !== undefined) {
+            const roles = context.services.agentRoles
+            context.resources.add(adapter.install(async (assembly, scope) => {
+              const session = registry.getSession(scope.sessionId)
+              if (session.adapterId !== 'dsh' || !session.roleSlug || session.roleInstructionsDelivered === true) return assembly
+              const role = roles.getCached(session.roleSlug) ?? await roles.get(session.roleSlug)
+              if (role === null || role.instructions.trim() === '') return assembly
+              if (assembly.sections.some((section) => section.name === 'codingns-role')) return assembly
+              return {
+                ...assembly,
+                sections: [
+                  ...assembly.sections,
+                  { name: 'codingns-role', text: formatRoleInstructions(role) },
+                ],
+              }
+            }, { includeSubagents: true }))
+          }
+        }
       }
       const delegationLocale = () => resolveHostPushLocale(context.services.settingsProvider)
       const delegationTurnEnded = new DOMException('The delegation turn has ended.', 'AbortError')
@@ -503,7 +524,7 @@ export function createCliAdaptersFeature(options: {
           ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
         return resolveParentAdapter(registry, session, providerId, () => readSessionModelSource(nativeSessions, sessionId), undefined, liveSelection !== undefined)
       }
-      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs)
+      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs, context.services.agentRoles)
       const interactionTranslation = createInteractionTranslation(translation, sessionId => registry.getSession(sessionId))
       context.resources.add(() => interactionTranslation.dispose())
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
@@ -593,8 +614,16 @@ export function createCliAdaptersFeature(options: {
           case 'session/set': {
             const sessionId = readSessionId(payload)
             const previous = registry.getSession(sessionId)
-            const config = readSessionConfig(payload)
-            const saved = registry.setSession(sessionId, config)
+            let config = readSessionConfig(payload)
+            if (config.roleSlug && config.roleSlug !== '' && config.roleSnapshot === undefined && context.services.agentRoles !== undefined) {
+              const role = context.services.agentRoles.getCached(config.roleSlug) ?? await context.services.agentRoles.get(config.roleSlug)
+              if (role !== null) {
+                config = { ...config, roleSnapshot: createRoleSnapshot(role) }
+              }
+            }
+            const saved = registry.setSession(sessionId, config, {
+              ...(config.roleSlug && config.roleSlug !== '' ? { rememberPreference: false } : {}),
+            })
             selectExternalModelForSession(dshContext, sessionId, saved)
             if (config.translationEnabled === false || previous.adapterId !== config.adapterId) translationRecovery.cancelSession(sessionId)
             return saved
@@ -669,6 +698,7 @@ export function createCliAdaptersFeature(options: {
             return dispatchDelegateSubagent(request, {
               agents: readOptionalContextService(context.services.dshContext, 'agents') as DelegateAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
+              agentRoles: context.services.agentRoles,
               resolveParentAdapter: resolveDelegateParent,
               locale: delegationLocale(),
             })
@@ -792,6 +822,7 @@ export function createCliAdaptersFeature(options: {
             dispatch: (request) => dispatchBridgeSubagent(request, {
               agents: agents as BridgeAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
+              agentRoles: context.services.agentRoles,
             }),
             search: (input, signal) => dispatchBridgeSearch(input, {
               web: readOptionalContextService(context.services.dshContext, 'web'),
@@ -976,7 +1007,33 @@ export function createCliAdaptersFeature(options: {
             && !registry.inheritsHistoryFromMessages(config.adapterId)
             ? (formatForkHistoryPrompt(turnInput.priorMessages, userPrompt) ?? userPrompt)
             : userPrompt
-          const prompt = [formatCredentialUsageNotice(credentialResolution), effectiveUserPrompt]
+          const pendingRole = config.roleSlug && config.roleInstructionsDelivered !== true && context.services.agentRoles !== undefined
+            ? (context.services.agentRoles.getCached(config.roleSlug) ?? await context.services.agentRoles.get(config.roleSlug))
+            : null
+          const formattedRoleInstructions = pendingRole !== null && pendingRole.instructions.trim() !== ''
+            ? formatRoleInstructions(pendingRole)
+            : undefined
+          const usesDeveloperInstructions = config.adapterId === 'codex'
+          const shouldPrependRolePrompt = formattedRoleInstructions !== undefined
+            && !usesDeveloperInstructions
+            && !hasBoundProviderSession
+            && !externalTurn
+            && !turnInput.peerInput
+            && !turnInput.stepContinuation
+          if (pendingRole !== null && (shouldPrependRolePrompt || usesDeveloperInstructions)) {
+            const snapshot = config.roleSnapshot ?? createRoleSnapshot(pendingRole)
+            config = registry.setSession(sessionId, {
+              ...config,
+              roleSlug: pendingRole.slug,
+              roleSnapshot: snapshot,
+              ...(shouldPrependRolePrompt ? { roleInstructionsDelivered: true } : {}),
+            }, { rememberPreference: false })
+          }
+          const prompt = [
+            shouldPrependRolePrompt ? formattedRoleInstructions : '',
+            formatCredentialUsageNotice(credentialResolution),
+            effectiveUserPrompt,
+          ]
             .filter((part) => part.trim() !== '')
             .join('\n\n')
           // 权限状态必须与 DSH 会话当前生效值同源。驱动不能自行假设“完全权限”，
@@ -1028,6 +1085,7 @@ export function createCliAdaptersFeature(options: {
             ...(config.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: config.antigravityOrchestrator }),
             ...(config.providerSessionId ? { providerSessionId: config.providerSessionId } : {}),
             ...(config.rawStoreRef ? { rawStoreRef: config.rawStoreRef } : {}),
+            ...(usesDeveloperInstructions && formattedRoleInstructions !== undefined ? { roleInstructions: formattedRoleInstructions } : {}),
             ...(cwd === undefined ? {} : { cwd }),
             ...(requestSignal === undefined ? {} : { signal: requestSignal }),
             ...((registry.supportsSegmentedTurns(config.adapterId) || registry.supportsToolStepSplitting(config.adapterId))
@@ -1145,9 +1203,10 @@ export function createCliAdaptersFeature(options: {
           try {
             if (isDelegation) checkDelegation()
             if (hasCarrier) {
-              const catalog = await registry.catalogForUse(delegationAdapterIds(messages))
+              const resolveRole = (slug: string) => context.services.agentRoles?.getCached(slug)
+              const catalog = await registry.catalogForUse(delegationAdapterIds(messages, resolveRole))
               checkDelegation()
-              const delegation = rewriteDelegationMessages(messages, catalog, delegationLocale())
+              const delegation = rewriteDelegationMessages(messages, catalog, delegationLocale(), resolveRole)
               if (delegation.kind === 'error') {
                 yield* delegationErrorStream(`${delegation.error.code}: ${delegation.error.message}`)
                 return
@@ -1255,6 +1314,7 @@ function registerDelegationAgentHooks(
   readRouteSession: (sessionId: string) => CodingNsCliSessionConfig,
   nativeSessions?: CodingNsHostServices['nativeSessions'],
   teamInputs?: TeamInputTracker,
+  agentRoles?: CodingNsHostServices['agentRoles'],
 ): void {
   if (dshContext === undefined || typeof dshContext.on !== 'function') return
   const disposers: Array<() => void> = []
@@ -1364,10 +1424,11 @@ function registerDelegationAgentHooks(
       if (hasCarrier) {
         // Use accepted content and retain any attachment or metadata added by another pre-step hook.
         const claimed = decision.messages.filter((_message, index) => positions[index]! >= 0)
-        const catalog = await registry.catalogForUse(delegationAdapterIds(claimed))
+        const resolveRole = (slug: string) => agentRoles?.getCached(slug)
+        const catalog = await registry.catalogForUse(delegationAdapterIds(claimed, resolveRole))
         if (stale()) return { kind: 'reject' }
         if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
-        delegation = rewriteDelegationMessages(claimed, catalog, delegationLocale())
+        delegation = rewriteDelegationMessages(claimed, catalog, delegationLocale(), resolveRole)
         // Keep the carrier intact so llm/stream can report the delegation error.
         if (delegation.kind === 'error') return decision
         const rewritten = delegation.kind === 'rewritten' ? delegation.value.messages : claimed
@@ -1726,10 +1787,12 @@ function readSessionId(value: unknown): string {
 }
 
 /** `/委派` 请求：父会话、目标适配器与自包含任务描述。 */
-function readDelegateRequest(value: unknown): { sessionId: string; adapterId: string; prompt: string; modelId?: string } {
+function readDelegateRequest(value: unknown): { sessionId: string; adapterId: string; prompt: string; modelId?: string; roleSlug?: string } {
   const record = asRecord(value)
   const sessionId = readSessionId(value)
-  const adapterId = readAdapterId(value)
+  const roleSlug = typeof record?.roleSlug === 'string' && isValidRoleSlug(record.roleSlug.trim()) ? record.roleSlug.trim() : undefined
+  const rawAdapter = typeof record?.adapterId === 'string' ? record.adapterId.trim() : ''
+  const adapterId = rawAdapter !== '' ? rawAdapter : (roleSlug !== undefined ? '' : readAdapterId(value))
   // 这里不能复用 readPrompt：旧 Client 可能仍传入空 prompt，空串要交给派发内核返回
   // 结构化空任务错误；不得读取历史消息补齐任务。
   const rawPrompt = record?.prompt
@@ -1740,6 +1803,7 @@ function readDelegateRequest(value: unknown): { sessionId: string; adapterId: st
     adapterId,
     prompt,
     ...(typeof record?.modelId === 'string' && record.modelId.trim() !== '' ? { modelId: record.modelId.trim() } : {}),
+    ...(roleSlug === undefined ? {} : { roleSlug }),
   }
 }
 
@@ -1751,6 +1815,11 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
   }
   const antigravityOrchestrator = adapterId === 'antigravity'
     ? readAntigravityOrchestratorSelection(record?.antigravityOrchestrator) : undefined
+  const rawRoleSlug = record?.roleSlug
+  const roleSlug = rawRoleSlug === ''
+    ? ''
+    : (typeof rawRoleSlug === 'string' && isValidRoleSlug(rawRoleSlug.trim()) ? rawRoleSlug.trim() : undefined)
+  const roleSnapshot = roleSlug === '' ? undefined : parseSessionRoleSnapshot(record?.roleSnapshot)
   return {
     adapterId,
     ...(isNativeApprovalMode(adapterId, record?.nativeApprovalMode) ? { nativeApprovalMode: record.nativeApprovalMode } : {}),
@@ -1765,6 +1834,8 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
     ...(typeof record?.providerSessionId === 'string' && record.providerSessionId.trim() ? { providerSessionId: record.providerSessionId.trim() } : {}),
     ...(typeof record?.rawStoreRef === 'string' && record.rawStoreRef.trim() ? { rawStoreRef: record.rawStoreRef.trim() } : {}),
     ...(Array.isArray(record?.credentialRefs) ? { credentialRefs: record.credentialRefs.filter(isCredentialReference) } : {}),
+    ...(roleSlug === undefined ? {} : { roleSlug }),
+    ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
   }
 }
 

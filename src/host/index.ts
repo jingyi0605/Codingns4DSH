@@ -41,6 +41,11 @@ import { createCredentialBrokerTool } from './credentials/tool.js'
 import type { BrowserEntryUrl } from '../dsh-capabilities/host/browser-entry-url-adapter.js'
 import { hostConnectionServices } from '../dsh-capabilities/host/connection-peer-adapter.js'
 import { CLOUD_COMPUTER_FRAME_STREAM_PATH } from '../shared/contracts/cloud-computer.js'
+import { ROLE_AVATAR_HTTP_PATH } from '../shared/contracts/agent-role.js'
+import { createNativeLlmTextAdapter } from '../dsh-capabilities/host/llm-text-adapter.js'
+import { resolveHostPushLocale } from './browser-text.js'
+import { getAdapterRegistry } from './cli-adapters/registry-holder.js'
+import { AgentRoleService } from './roles/service.js'
 
 export async function apply(ctx?: Context): Promise<void> {
   if (ctx === undefined) return
@@ -268,6 +273,17 @@ export async function apply(ctx?: Context): Promise<void> {
         methods: ['GET'],
         requestBody: 'buffered',
         fetch: handler,
+      }),
+      registerRoleAvatarRoute: (handler) => hostCtx.connection.fetch.register({
+        path: ROLE_AVATAR_HTTP_PATH,
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        fetch: handler,
+      }),
+      agentRoles: new AgentRoleService({
+        llmText: () => createNativeLlmTextAdapter(hostCtx, dshVersion),
+        avatarAdapterRunner: () => getAdapterRegistry(),
+        locale: () => resolveHostPushLocale(settingsContext.settings),
       }),
     }
     const debug = new DebugWorkspaceService({

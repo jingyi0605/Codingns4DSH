@@ -1,4 +1,5 @@
 import type { CodingNsCliAdapterDescriptor, CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
+import type { AgentRole } from '../../shared/contracts/agent-role.js'
 import type { NativeAttachment } from '../../shared/attachments.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
 import { buildDelegationInstruction, DELEGATION_ATTACHMENT_NOTICE } from '../../shared/delegation-instruction.js'
@@ -11,7 +12,15 @@ export interface DelegationRewriteTarget {
   readonly capabilities: readonly string[]
   /** carrier v2 中用户明确选择的模型；旧 v1 carrier 不带此字段。 */
   readonly modelId?: string
+  /** Custom CodingNS role slug selected via v3 role carrier. */
+  readonly roleSlug?: string
+  /** Concise role description injected into parent delegation instructions. */
+  readonly roleDescription?: string
+  readonly effortId?: string
+  readonly serviceTierId?: string
 }
+
+export type DelegationRoleResolver = (slug: string) => AgentRole | undefined
 
 export interface DelegationRewriteResult {
   readonly messages: readonly CodingNsCliMessage[]
@@ -39,9 +48,20 @@ export function containsDelegationCarrier(messages: readonly CodingNsCliMessage[
 }
 
 /** 首轮检测尚未完成时，只等待本次委派明确选择的适配器。 */
-export function delegationAdapterIds(messages: readonly CodingNsCliMessage[]): string[] {
+export function delegationAdapterIds(
+  messages: readonly CodingNsCliMessage[],
+  resolveRole?: DelegationRoleResolver,
+): string[] {
   const message = messages[findLatestHumanMessage(messages)]
-  return message === undefined ? [] : parseDelegationCarriers(extractText(message.content)).carriers.map((carrier) => carrier.adapterId)
+  if (message === undefined) return []
+  const ids: string[] = []
+  for (const carrier of parseDelegationCarriers(extractText(message.content)).carriers) {
+    const adapterId = carrier.roleSlug !== undefined
+      ? resolveRole?.(carrier.roleSlug)?.adapterId
+      : carrier.adapterId
+    if (adapterId && !ids.includes(adapterId)) ids.push(adapterId)
+  }
+  return ids
 }
 
 /** 在普通对话进入当前 Agent 前消费 carrier；不使用历史消息填充空任务。 */
@@ -49,6 +69,7 @@ export function rewriteDelegationMessages(
   messages: readonly CodingNsCliMessage[],
   catalog: readonly CodingNsCliAdapterDescriptor[],
   locale: HostLocale = 'en',
+  resolveRole?: DelegationRoleResolver,
 ): DelegationRewriteOutcome {
   const index = findLatestHumanMessage(messages)
   if (index < 0) return { kind: 'none', messages }
@@ -63,6 +84,31 @@ export function rewriteDelegationMessages(
   const unavailable: string[] = []
   const targets: DelegationRewriteTarget[] = []
   for (const carrier of parsed.carriers) {
+    if (carrier.roleSlug !== undefined) {
+      const role = resolveRole?.(carrier.roleSlug)
+      if (role === undefined) {
+        unavailable.push(`role:${carrier.roleSlug}`)
+        continue
+      }
+      const descriptor = role.adapterId === 'dsh'
+        ? { id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, capabilities: ['continuable', 'reasoning'] as const }
+        : catalog.find((item) => item.id === role.adapterId)
+      if (descriptor === undefined || !descriptor.installed || !descriptor.enabled) {
+        unavailable.push(`${role.slug} (${role.adapterId})`)
+        continue
+      }
+      targets.push({
+        adapterId: descriptor.id,
+        label: role.name || carrier.label || descriptor.name,
+        capabilities: descriptor.capabilities ?? [],
+        roleSlug: role.slug,
+        ...(role.description.trim() === '' ? {} : { roleDescription: role.description.trim() }),
+        ...(role.modelId === undefined ? {} : { modelId: role.modelId }),
+        ...(role.effortId === undefined ? {} : { effortId: role.effortId }),
+        ...(role.serviceTierId === undefined ? {} : { serviceTierId: role.serviceTierId }),
+      })
+      continue
+    }
     const descriptor = carrier.adapterId === 'dsh'
       ? { id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, capabilities: ['continuable', 'reasoning'] as const }
       : catalog.find((item) => item.id === carrier.adapterId)

@@ -13,6 +13,7 @@ import type {
 } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsSettings } from '../../shared/contracts/config.js'
 import { isCredentialReference, type CredentialReference } from '../../shared/contracts/credentials.js'
+import { isValidRoleSlug, parseSessionRoleSnapshot, sameRoleSnapshot, type SessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { inspectLegacySessionAdapter, type LegacySessionAdapterEvidence } from './legacy-session-adapter.js'
 import { readLegacyImportedSessionRecords } from './legacy-session-settings.js'
 
@@ -50,6 +51,9 @@ export interface CodingNsCliSessionPatch {
   readonly teamMemberId?: string
   readonly credentialRefs?: readonly CredentialReference[]
   readonly delegatedTargets?: readonly CodingNsDelegatedTarget[]
+  readonly roleSlug?: string
+  readonly roleSnapshot?: SessionRoleSnapshot
+  readonly roleInstructionsDelivered?: boolean
   readonly title?: string
   readonly cwd?: string
   readonly status?: CodingNsCliSessionStatus
@@ -120,11 +124,12 @@ export class CodingNsCliSessionStore {
       .map((record) => ({ ...record }))
   }
 
-  /** 浏览器会话行只需要这两个字段，Host-only 恢复信息不得跨过 RPC 边界。 */
+  /** 浏览器会话行只需要脱敏后的适配器与不可变角色快照，Host-only 恢复信息不得跨过 RPC 边界。 */
   adapterBindings(): CodingNsSessionAdapterBinding[] {
     return [...this.records.values()].map((record) => ({
       sessionId: record.dshSessionId,
       adapterId: record.adapterId,
+      ...(record.roleSnapshot === undefined ? {} : { roleSnapshot: record.roleSnapshot }),
     }))
   }
 
@@ -218,6 +223,19 @@ export class CodingNsCliSessionStore {
     const providerIdentityChanged = providerSessionId !== undefined
       && providerSessionId !== base?.providerSessionId
     const providerBase = providerIdentityChanged ? undefined : base
+    const roleCleared = patch.roleSlug === ''
+    const nextRoleSlug = roleCleared
+      ? undefined
+      : (isValidRoleSlug(patch.roleSlug?.trim()) ? patch.roleSlug!.trim() : base?.roleSlug)
+    const sameRole = nextRoleSlug !== undefined && nextRoleSlug === base?.roleSlug
+    const nextRoleSnapshot = roleCleared
+      ? undefined
+      : (parseSessionRoleSnapshot(patch.roleSnapshot) ?? (sameRole ? base?.roleSnapshot : undefined))
+    const nextRoleInstructionsDelivered = roleCleared
+      ? undefined
+      : (patch.roleInstructionsDelivered === true
+        ? true
+        : (sameRole && !providerIdentityChanged && base?.roleInstructionsDelivered === true ? true : undefined))
     const record: CodingNsCliSessionRecord = {
       dshSessionId: sessionId,
       adapterId,
@@ -239,6 +257,9 @@ export class CodingNsCliSessionStore {
       ...(stringValue(patch.teamMemberId) ? { teamMemberId: stringValue(patch.teamMemberId)! } : base?.teamMemberId ? { teamMemberId: base.teamMemberId } : {}),
       ...(patch.credentialRefs !== undefined ? { credentialRefs: normalizeCredentialRefs(patch.credentialRefs) } : base?.credentialRefs === undefined ? {} : { credentialRefs: base.credentialRefs }),
       ...(delegatedTargets !== undefined && delegatedTargets.length > 0 ? { delegatedTargets } : {}),
+      ...(nextRoleSlug === undefined ? {} : { roleSlug: nextRoleSlug }),
+      ...(nextRoleSnapshot === undefined ? {} : { roleSnapshot: nextRoleSnapshot }),
+      ...(nextRoleInstructionsDelivered === true ? { roleInstructionsDelivered: true } : {}),
       ...(title === undefined ? {} : { title }),
       ...(patch.cwd?.trim() ? { cwd: patch.cwd.trim() } : base?.cwd ? { cwd: base.cwd } : {}),
       ...(patch.lastError?.trim() ? { lastError: patch.lastError.trim() } : {}),
@@ -317,6 +338,9 @@ export class CodingNsCliSessionStore {
       ? readAntigravityOrchestratorSelection(value.antigravityOrchestrator) : undefined
     const title = normalizeSessionTitle(value.title)
     const delegatedTargets = Array.isArray(value.delegatedTargets) ? normalizeDelegatedTargets(value.delegatedTargets) : []
+    const roleSlug = isValidRoleSlug(stringValue(value.roleSlug)) ? stringValue(value.roleSlug)! : undefined
+    const roleSnapshot = parseSessionRoleSnapshot(value.roleSnapshot)
+    const roleInstructionsDelivered = value.roleInstructionsDelivered === true ? true : undefined
     this.records.set(value.dshSessionId, {
       dshSessionId: value.dshSessionId,
       adapterId: normalizeAdapterId(value.adapterId),
@@ -337,6 +361,9 @@ export class CodingNsCliSessionStore {
       ...(stringValue(value.teamMemberId) ? { teamMemberId: stringValue(value.teamMemberId)! } : {}),
       ...(Array.isArray(value.credentialRefs) ? { credentialRefs: normalizeCredentialRefs(value.credentialRefs) } : {}),
       ...(delegatedTargets.length > 0 ? { delegatedTargets } : {}),
+      ...(roleSlug === undefined ? {} : { roleSlug }),
+      ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
+      ...(roleInstructionsDelivered === true ? { roleInstructionsDelivered: true } : {}),
       ...(title === undefined ? {} : { title }),
       ...(stringValue(value.cwd) ? { cwd: stringValue(value.cwd)! } : {}),
       ...(stringValue(value.lastError) ? { lastError: stringValue(value.lastError)! } : {}),
@@ -392,6 +419,10 @@ function sameRecord(left: CodingNsCliSessionRecord, right: CodingNsCliSessionRec
       if (!sameDelegatedTargets(left.delegatedTargets, right.delegatedTargets)) return false
       continue
     }
+    if (key === 'roleSnapshot') {
+      if (!sameRoleSnapshot(left.roleSnapshot, right.roleSnapshot)) return false
+      continue
+    }
     if (left[key as keyof CodingNsCliSessionRecord] !== right[key as keyof CodingNsCliSessionRecord]) return false
   }
   return true
@@ -445,18 +476,22 @@ function normalizeCredentialRefs(value: readonly CredentialReference[]): readonl
 }
 
 function normalizeDelegatedTargets(value: readonly unknown[]): readonly CodingNsDelegatedTarget[] {
-  const byAdapter = new Map<string, string | undefined>()
+  const byKey = new Map<string, CodingNsDelegatedTarget>()
   for (const item of value) {
     if (!isRecord(item)) continue
     const rawAdapter = stringValue(item.adapterId)?.trim()
     if (!rawAdapter) continue
     const adapterId = normalizeAdapterId(rawAdapter)
     const modelId = stringValue(item.modelId)?.trim() || undefined
-    byAdapter.set(adapterId, modelId)
+    const roleSlug = isValidRoleSlug(stringValue(item.roleSlug)?.trim()) ? stringValue(item.roleSlug)!.trim() : undefined
+    const key = roleSlug === undefined ? `adapter:${adapterId}` : `role:${roleSlug}`
+    byKey.set(key, {
+      adapterId,
+      ...(modelId === undefined ? {} : { modelId }),
+      ...(roleSlug === undefined ? {} : { roleSlug }),
+    })
   }
-  return [...byAdapter.entries()].map(([adapterId, modelId]) => (
-    modelId === undefined ? { adapterId } : { adapterId, modelId }
-  ))
+  return [...byKey.values()]
 }
 
 function sameDelegatedTargets(
@@ -466,6 +501,8 @@ function sameDelegatedTargets(
   if (left === right) return true
   if (left === undefined || right === undefined || left.length !== right.length) return false
   return left.every((item, index) => (
-    item.adapterId === right[index]?.adapterId && item.modelId === right[index]?.modelId
+    item.adapterId === right[index]?.adapterId
+    && item.modelId === right[index]?.modelId
+    && item.roleSlug === right[index]?.roleSlug
   ))
 }

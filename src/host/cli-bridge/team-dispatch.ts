@@ -1,6 +1,8 @@
 import { TEAM_LEAD_ACTIONS, type CodingNsTeamAction, type CodingNsTeamIdentity } from '../../shared/contracts/agent-team.js'
+import { createRoleSnapshot, type SessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import type { CodingNsCliModelCatalog } from '../../shared/contracts/cli-adapter.js'
 import { type DshAgentTeamAdapter, type TeamAgent, sessionIdOf, teamError } from '../../dsh-capabilities/host/agent-team-adapter.js'
+import type { AgentRoleService } from '../roles/service.js'
 import type { CodingNsCliAdapterRegistry } from '../cli-adapters/registry.js'
 import { getNativeSubagents } from '../cli-adapters/native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, externalTeamProvider } from '../cli-adapters/native-team-subagent.js'
@@ -16,12 +18,18 @@ export interface TeamBridgeResult {
 }
 
 export class CodingNsTeamDispatcher {
-  private readonly nativeCreations = new Map<string, { name: string; route: { provider: string; model: string; reasoningEffort?: string } }>()
+  private readonly nativeCreations = new Map<string, {
+    name: string
+    route: { provider: string; model: string; reasoningEffort?: string }
+    roleSlug?: string
+    roleSnapshot?: SessionRoleSnapshot
+  }>()
 
   constructor(private readonly options: {
     readonly adapter: () => DshAgentTeamAdapter | undefined
     readonly registry: CodingNsCliAdapterRegistry
     readonly enabled: () => boolean
+    readonly agentRoles?: AgentRoleService | undefined
   }) {}
 
   identity(sessionId: string): CodingNsTeamIdentity | undefined {
@@ -76,6 +84,8 @@ export class CodingNsTeamDispatcher {
     this.options.registry.setSession(sessionIdOf(agent), {
       adapterId: 'dsh', providerId: pending.route.provider, modelId: pending.route.model,
       ...(pending.route.reasoningEffort ? { effortId: pending.route.reasoningEffort } : {}),
+      ...(pending.roleSlug ? { roleSlug: pending.roleSlug } : {}),
+      ...(pending.roleSnapshot ? { roleSnapshot: pending.roleSnapshot } : {}),
       origin: 'subagent', parentSessionId: identity.teamId, teamId: identity.teamId, teamMemberId: agent.id,
     }, { rememberPreference: false, inheritSelection: false })
   }
@@ -134,21 +144,32 @@ export class CodingNsTeamDispatcher {
   }
 
   private async spawn(adapter: DshAgentTeamAdapter, agent: TeamAgent, identity: CodingNsTeamIdentity, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-    const adapterId = requiredText(input, 'agent', 64)
+    const requestedRoleSlug = optionalText(input, 'role')
+    const resolvedRole = requestedRoleSlug === undefined
+      ? undefined
+      : (this.options.agentRoles?.getCached(requestedRoleSlug) ?? await this.options.agentRoles?.get(requestedRoleSlug) ?? undefined)
+    if (requestedRoleSlug !== undefined && resolvedRole === undefined) {
+      throw teamError('ROLE_NOT_FOUND', `Custom role "${requestedRoleSlug}" was not found.`)
+    }
+    const roleSnapshot = resolvedRole === undefined ? undefined : createRoleSnapshot(resolvedRole)
+    const adapterId = optionalText(input, 'agent') ?? resolvedRole?.adapterId ?? requiredText(input, 'agent', 64)
     const name = requiredText(input, 'name', 64)
     const prompt = requiredText(input, 'prompt', 60_000)
-    const description = requiredText(input, 'description', 200)
+    const description = optionalText(input, 'description') ?? resolvedRole?.description?.slice(0, 200) ?? requiredText(input, 'description', 200)
     if (input.context !== undefined && input.context !== 'fresh') throw teamError('TEAM_FORK_UNSUPPORTED', 'External Team children require fresh history.')
     if (!teamAdapterSupport(adapterId).member) throw teamError('TEAM_ADAPTER_UNSUPPORTED', 'This adapter has no verified Team tool transport.')
-    const modelId = optionalText(input, 'model')
-    const effortId = optionalText(input, 'effort')
+    const sameRoleAdapter = resolvedRole !== undefined && resolvedRole.adapterId === adapterId
+    const modelId = optionalText(input, 'model') ?? (sameRoleAdapter ? resolvedRole?.modelId : undefined)
+    const effortId = optionalText(input, 'effort') ?? (sameRoleAdapter ? resolvedRole?.effortId : undefined)
+    const serviceTierId = sameRoleAdapter ? resolvedRole?.serviceTierId : undefined
+    const providerOverride = optionalText(input, 'provider') ?? (adapterId === 'dsh' && sameRoleAdapter ? resolvedRole?.providerId : undefined)
     if (adapterId === 'mcode' && effortId && effortId !== 'default') throw teamError('TEAM_EFFORT_UNSUPPORTED', 'MiniMax Team sessions require the default ACP effort.')
     const provider = externalTeamProvider(adapterId)
     const native = getNativeSubagents()
     if (!native || native.getProvider?.(provider) === undefined && native.getProvider !== undefined) throw teamError('TEAM_PROVIDER_UNAVAILABLE', 'The requested continuable provider is not registered.')
     let nativeRoute: { provider: string; model: string; reasoningEffort?: string } | undefined
     if (adapterId === 'dsh') {
-      nativeRoute = await adapter.nativeRoute(modelId, effortId, optionalText(input, 'provider'))
+      nativeRoute = await adapter.nativeRoute(modelId, effortId, providerOverride)
     } else {
       const descriptor = (await this.options.registry.catalogForUse([adapterId])).find(item => item.id === adapterId)
       if (!descriptor?.installed || !descriptor.enabled) throw teamError('TEAM_ADAPTER_UNAVAILABLE', 'The requested adapter is not installed and enabled.')
@@ -157,7 +178,14 @@ export class CodingNsTeamDispatcher {
     }
     signal.throwIfAborted()
     return enqueueTeamSubagentSelection(identity.sessionId, adapterId, modelId, async () => {
-      if (nativeRoute) this.nativeCreations.set(identity.teamId, { name, route: nativeRoute })
+      if (nativeRoute) {
+        this.nativeCreations.set(identity.teamId, {
+          name,
+          route: nativeRoute,
+          ...(resolvedRole === undefined ? {} : { roleSlug: resolvedRole.slug }),
+          ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
+        })
+      }
       try {
         const result = await adapter.invoke(agent, 'spawn', {
           name,
@@ -179,11 +207,17 @@ export class CodingNsTeamDispatcher {
         await this.options.registry.flushSessionBindings()
         return result
       } finally { if (nativeRoute) this.nativeCreations.delete(identity.teamId) }
-    }, { ...(effortId ? { effortId } : {}), teamId: identity.teamId })
+    }, {
+      ...(effortId ? { effortId } : {}),
+      ...(serviceTierId ? { serviceTierId } : {}),
+      teamId: identity.teamId,
+      ...(resolvedRole === undefined ? {} : { roleSlug: resolvedRole.slug }),
+      ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
+    })
   }
 }
 
-const FIELDS = new Set(['action', 'name', 'description', 'prompt', 'agent', 'provider', 'model', 'effort', 'context', 'target', 'message', 'taskId', 'subject', 'blockedBy', 'writeScopes', 'expectedRevision', 'taskAction', 'owner', 'timeout_ms'])
+const FIELDS = new Set(['action', 'name', 'description', 'prompt', 'agent', 'role', 'provider', 'model', 'effort', 'context', 'target', 'message', 'taskId', 'subject', 'blockedBy', 'writeScopes', 'expectedRevision', 'taskAction', 'owner', 'timeout_ms'])
 export function validateTeamInput(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw teamError('TEAM_INVALID_INPUT', 'Team input must be an object.')
   const input = raw as Record<string, unknown>

@@ -1,3 +1,5 @@
+import { createRoleSnapshot, formatRoleInstructions } from '../../shared/contracts/agent-role.js'
+import type { AgentRoleService } from '../roles/service.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { hostBrowserText, type HostLocale } from '../browser-text.js'
 import { subagentBridgeActive } from '../cli-bridge/injections.js'
@@ -16,6 +18,7 @@ export interface DelegateAgentRegistry {
 export interface DelegateDispatchDeps {
   readonly agents?: DelegateAgentRegistry | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge | undefined
+  readonly agentRoles?: AgentRoleService | undefined
   readonly resolveParentAdapter?: (sessionId: string) => string
   readonly locale?: HostLocale
 }
@@ -30,6 +33,7 @@ export interface DelegateDispatchRequest {
   readonly adapterId: string
   readonly prompt: string
   readonly modelId?: string | undefined
+  readonly roleSlug?: string | undefined
 }
 
 export interface DelegateDispatchResult {
@@ -100,7 +104,15 @@ export async function dispatchDelegateSubagent(
   request: DelegateDispatchRequest,
   deps: DelegateDispatchDeps,
 ): Promise<DelegateDispatchResult> {
-  const adapterId = request.adapterId.trim()
+  const requestedRoleSlug = request.roleSlug?.trim() || undefined
+  const resolvedRole = requestedRoleSlug === undefined
+    ? undefined
+    : (deps.agentRoles?.getCached(requestedRoleSlug) ?? await deps.agentRoles?.get(requestedRoleSlug) ?? undefined)
+  if (requestedRoleSlug !== undefined && resolvedRole === undefined) {
+    return { ok: false, adapterId: request.adapterId.trim(), status: 'failed', error: `ROLE_NOT_FOUND: custom role "${requestedRoleSlug}" was not found.` }
+  }
+  const roleSnapshot = resolvedRole === undefined ? undefined : createRoleSnapshot(resolvedRole)
+  const adapterId = request.adapterId.trim() || resolvedRole?.adapterId || ''
   if (!EXTERNAL_SUBAGENT_IDS.includes(adapterId as typeof EXTERNAL_SUBAGENT_IDS[number])) {
     return { ok: false, adapterId, status: 'failed', error: `不支持的外部 Agent: ${adapterId === '' ? '(未指定)' : adapterId}` }
   }
@@ -136,11 +148,19 @@ export async function dispatchDelegateSubagent(
     if (turnWatcher.signal.aborted || !isDelegationTargetAllowed(parentId, adapterId)) {
       return { ok: false, adapterId, status: 'failed', error: `DELEGATE_TARGET_NOT_ALLOWED: 当前对话未授权使用 ${adapterId}` }
     }
-    const modelId = getDelegationModel(parentId, adapterId) ?? (request.modelId?.trim() || undefined)
+    const sameRoleAdapter = resolvedRole !== undefined && resolvedRole.adapterId === adapterId
+    const modelId = getDelegationModel(parentId, adapterId)
+      ?? (request.modelId?.trim() || undefined)
+      ?? (sameRoleAdapter ? resolvedRole?.modelId : undefined)
+    const effortId = sameRoleAdapter ? resolvedRole?.effortId : undefined
+    const serviceTierId = sameRoleAdapter ? resolvedRole?.serviceTierId : undefined
     const delegation = getDelegationAttachmentContext(parentId, adapterId)
+    const effectivePrompt = adapterId === 'dsh' && resolvedRole !== undefined && resolvedRole.instructions.trim() !== ''
+      ? `${formatRoleInstructions(resolvedRole)}\n\n${prompt}`
+      : prompt
     const result = await dispatchNativeSubagent(native, sessions, {
       adapterId,
-      prompt,
+      prompt: effectivePrompt,
       parentAgent,
       parentId,
       turnWatcher,
@@ -152,8 +172,26 @@ export async function dispatchDelegateSubagent(
         const currentCapability = delegateCapability({ ...deps, sessionId: request.sessionId })
         if (!currentCapability.supported) throw new Error(currentCapability.message)
         return action()
+      }, {
+        ...(effortId === undefined ? {} : { effortId }),
+        ...(serviceTierId === undefined ? {} : { serviceTierId }),
+        ...(resolvedRole === undefined ? {} : { roleSlug: resolvedRole.slug }),
+        ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
       }),
     })
+    if (result.ok && adapterId === 'dsh' && resolvedRole !== undefined && result.childSessionId) {
+      getAdapterRegistry()?.setSession(result.childSessionId, {
+        adapterId: 'dsh',
+        parentSessionId: parentId,
+        origin: 'subagent',
+        ...(sameRoleAdapter && resolvedRole.providerId ? { providerId: resolvedRole.providerId } : {}),
+        ...(modelId ? { modelId } : {}),
+        ...(effortId ? { effortId } : {}),
+        roleSlug: resolvedRole.slug,
+        ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
+        roleInstructionsDelivered: true,
+      }, { rememberPreference: false, inheritSelection: false })
+    }
     return { ok: result.ok, adapterId, childSessionId: result.childSessionId, completed: result.completed, status: result.status }
   } catch (error) {
     return { ok: false, adapterId, status: 'failed', error: error instanceof Error ? error.message : String(error) }

@@ -2278,6 +2278,7 @@ function codexThreadParams(input: CodingNsCliTurnInput): Record<string, unknown>
     CODEX_QUESTION_DEVELOPER_INSTRUCTIONS,
     CODEX_PERMISSION_DEVELOPER_INSTRUCTIONS,
     bridgeInstructions,
+    input.roleInstructions?.trim() || undefined,
   ].filter((instructions) => instructions !== undefined).join('\n\n')
   const serviceTier = codexServiceTier(input.serviceTierId)
   return {

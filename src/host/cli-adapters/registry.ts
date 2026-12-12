@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { hasNativeStepNoticeInput } from './native-step-input.js'
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import type { CodingNsBackgroundTurn } from './background-turn.js'
@@ -390,6 +391,47 @@ export class CodingNsCliAdapterRegistry {
     return Object.fromEntries(this.enabled.entries())
   }
 
+  getAdapterDisplayName(adapterId: CodingNsCliAdapterId): string | undefined {
+    return this.drivers.get(adapterId)?.descriptor.name
+  }
+
+  /**
+   * Execute a one-shot, non-persisted headless turn on an installed and enabled external driver.
+   * Used for auxiliary Host tasks such as AI role avatar generation without polluting session history.
+   */
+  async *executeEphemeralTurn(
+    adapterId: CodingNsCliAdapterId,
+    input: Omit<CodingNsCliTurnInput, 'sessionId'> & { readonly sessionId?: string },
+  ): AsyncGenerator<CodingNsAgentEvent> {
+    if (this.disposed) {
+      throw new CodingNsRpcError('CODINGNS_CLI_UNAVAILABLE', 'The Agent registry is stopped.')
+    }
+    const driver = this.requireEnabledDriver(adapterId)
+    const detection = await this.readDetection(driver)
+    if (!detection.installed) {
+      throw new CodingNsRpcError(
+        'CODINGNS_CLI_NOT_INSTALLED',
+        `${driver.descriptor.name} is not installed or unavailable on this host.`,
+      )
+    }
+    const sessionId = input.sessionId?.trim() || `codingns-ephemeral-${randomUUID()}`
+    let completed = false
+    try {
+      for await (const event of driver.executeTurn({ ...input, sessionId })) {
+        yield event
+      }
+      completed = true
+    } finally {
+      if (!completed) {
+        try {
+          await driver.interrupt?.(sessionId)
+        } catch {
+          // Best-effort cleanup for early exit or timeout.
+        }
+      }
+    }
+  }
+
   /**
    * DSH 0.2 的 Team 必须由原生 TeamService 创建 continuable child、mailbox
    * 和 task board。当前外部 CLI 仍是独立进程，不能伪装成原生成员；统一返回
@@ -500,10 +542,38 @@ export class CodingNsCliAdapterRegistry {
           && (previous?.delegatedTargets ?? this.delegatedTargets.get(sessionId))!.length > 0
           ? { delegatedTargets: (previous?.delegatedTargets ?? this.delegatedTargets.get(sessionId))! }
           : {}),
+      ...(config.roleSlug === ''
+        ? {}
+        : config.roleSlug !== undefined
+          ? {
+              roleSlug: config.roleSlug,
+              ...(config.roleSnapshot !== undefined
+                ? { roleSnapshot: config.roleSnapshot }
+                : previous?.roleSlug === config.roleSlug && previous.roleSnapshot !== undefined
+                  ? { roleSnapshot: previous.roleSnapshot }
+                  : {}),
+              ...(config.roleInstructionsDelivered === true
+                ? { roleInstructionsDelivered: true }
+                : previous?.roleSlug === config.roleSlug && !providerIdentityChanged && previous.roleInstructionsDelivered === true
+                  ? { roleInstructionsDelivered: true }
+                  : {}),
+            }
+          : sameAdapter && previous?.roleSlug !== undefined
+            ? {
+                roleSlug: previous.roleSlug,
+                ...(previous.roleSnapshot !== undefined ? { roleSnapshot: previous.roleSnapshot } : {}),
+                ...(config.roleInstructionsDelivered === true || (!providerIdentityChanged && previous.roleInstructionsDelivered === true)
+                  ? { roleInstructionsDelivered: true }
+                  : {}),
+              }
+            : {}),
     }
     this.sessions.set(sessionId, normalized)
-    this.sessionStore?.upsert(sessionId, normalized)
-    if (options.rememberPreference !== false && normalized.teamId === undefined && normalized.parentSessionId === undefined && normalized.origin !== 'subagent') {
+    this.sessionStore?.upsert(sessionId, {
+      ...normalized,
+      ...(config.roleSlug === '' ? { roleSlug: '' } : {}),
+    })
+    if (options.rememberPreference !== false && normalized.teamId === undefined && normalized.parentSessionId === undefined && normalized.origin !== 'subagent' && normalized.roleSlug === undefined) {
       const modeSelected = config.nativeApprovalMode !== undefined && (!sameAdapter || config.nativeApprovalMode !== previous?.nativeApprovalMode)
       this.rememberPreference(config.adapterId, normalized, config.adapterId !== 'antigravity' || modeSelected)
     }
