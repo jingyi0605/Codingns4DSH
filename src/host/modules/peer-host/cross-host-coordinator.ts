@@ -1,0 +1,472 @@
+import { randomUUID } from 'node:crypto'
+import {
+  CROSS_HOST_CAPABILITY_ID,
+  CROSS_HOST_ERROR_CODES,
+  isPeerWorkspaceToolName,
+  type CrossHostAgentHostOption,
+  type CrossHostEndpointId,
+  type CrossHostRelayMode,
+  type CrossHostSessionBinding,
+  type CrossHostWorkspacePlatform,
+  type PeerWorkspaceToolName,
+  type PeerWorkspaceToolRelayCall,
+  type PeerWorkspaceToolResult,
+} from '../../../shared/contracts/cross-host-agent.js'
+import { createVirtualSessionId, type HostScope, type PeerHostRecord } from '../../../shared/contracts/peer-host.js'
+import { CodingNsRpcError } from '../../rpc-table.js'
+import type { PeerHostHttpProxyService } from './host-api-proxy-service.js'
+import type { DshNativeDispatch } from './peer-host-native-dispatch.js'
+import { readNativeRpcEnvelope } from './peer-host-native-transport.js'
+import type { PeerHostStore } from './peer-host-store.js'
+import type { CrossHostBindingStore } from './cross-host-binding-store.js'
+import type { CrossHostAgentRuntime } from './cross-host-agent-runtime.js'
+import type { WorkspaceAnchorStore, EnsureWorkspaceAnchorResult } from './workspace-anchor-store.js'
+import type { PeerWorkspaceToolExecutor } from './peer-workspace-tool-executor.js'
+import { HubToolRelayManager } from './hub-tool-relay-manager.js'
+
+export interface CrossHostCoordinatorOptions {
+  readonly localHostId: string
+  readonly localDshVersion?: string
+  readonly localHostLabel?: string
+  readonly store: PeerHostStore
+  readonly httpProxy: Pick<PeerHostHttpProxyService, 'request'>
+  readonly bindingStore: CrossHostBindingStore
+  readonly anchorStore: WorkspaceAnchorStore
+  readonly agentRuntime: CrossHostAgentRuntime
+  readonly toolExecutor: PeerWorkspaceToolExecutor
+  readonly resolveLocalWorkspaceRoot: (workspaceId: string) => string | null | undefined
+  readonly dshNativeDispatch?: DshNativeDispatch
+  readonly now?: () => number
+  readonly relayPullWaitMs?: number
+  readonly relayBackoffDelaysMs?: readonly number[]
+}
+
+/**
+ * Orchestrates N-to-M Cross-Host Agent Invocation across Hub, Workspace Host W, and Agent Host A.
+ */
+export class CrossHostCoordinator {
+  readonly relayManager: HubToolRelayManager
+  private readonly now: () => number
+
+  constructor(private readonly options: CrossHostCoordinatorOptions) {
+    this.now = options.now ?? Date.now
+
+    // Wire `hub-direct` local agent execution directly to Workspace Host W.
+    this.options.agentRuntime.setDirectExecutor(async (meta, toolName, args, signal) => {
+      const binding = await this.options.bindingStore.getByBindingId(meta.bindingId)
+      if (binding === null) {
+        return {
+          ok: false,
+          errorCode: CROSS_HOST_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+          message: 'Cross-host session binding no longer exists.',
+        }
+      }
+      return this.executeOnWorkspaceHost(binding, toolName, args, signal)
+    })
+
+    this.relayManager = new HubToolRelayManager({
+      bindingStore: options.bindingStore,
+      pullFromAgentHost: (agentHostId, bindingIds, waitMs, signal) =>
+        this.callPeerHostRpc<readonly PeerWorkspaceToolRelayCall[]>(
+          agentHostId,
+          'peerHost/toolRelayPull',
+          { bindingIds, waitMs },
+          signal,
+        ).then((res) => {
+          const calls = asRecord(res)?.calls
+          return Array.isArray(calls) ? calls as readonly PeerWorkspaceToolRelayCall[] : []
+        }),
+      replyToAgentHost: async (agentHostId, callId, bindingId, result, signal) => {
+        await this.callPeerHostRpc(
+          agentHostId,
+          'peerHost/toolRelayReply',
+          { callId, bindingId, result },
+          signal,
+        )
+      },
+      executeOnWorkspaceHost: (binding, toolName, args, signal) =>
+        this.executeOnWorkspaceHost(binding, toolName, args, signal),
+      ...(options.relayPullWaitMs === undefined ? {} : { pullWaitMs: options.relayPullWaitMs }),
+      ...(options.relayBackoffDelaysMs === undefined ? {} : { backoffDelaysMs: options.relayBackoffDelaysMs }),
+    })
+  }
+
+  async initialize(): Promise<void> {
+    await Promise.all([
+      this.options.bindingStore.load(),
+      this.options.anchorStore.load(),
+      this.options.agentRuntime.load(),
+    ])
+    this.relayManager.reconcile()
+  }
+
+  dispose(): void {
+    this.relayManager.dispose()
+    this.options.agentRuntime.setDirectExecutor(undefined)
+    this.options.agentRuntime.dispose()
+  }
+
+  async listBindings(): Promise<readonly CrossHostSessionBinding[]> {
+    return this.options.bindingStore.list()
+  }
+
+  async listAgentHosts(): Promise<readonly CrossHostAgentHostOption[]> {
+    const records = await this.options.store.list()
+    const localOption: CrossHostAgentHostOption = {
+      hostId: 'local',
+      displayName: this.options.localHostLabel ?? 'Local Host',
+      color: null,
+      status: 'ready',
+      supportsCrossHost: true,
+      ...(this.options.localDshVersion === undefined ? {} : { dshVersion: this.options.localDshVersion }),
+    }
+    const peerOptions: CrossHostAgentHostOption[] = records
+      .filter((record) => record.status !== 'disabled')
+      .map((record) => ({
+        hostId: record.id,
+        displayName: record.displayName,
+        color: record.color ?? null,
+        status: record.status,
+        supportsCrossHost: supportsCrossHostCapability(record),
+        dshVersion: record.dshVersion,
+      }))
+    return [localOption, ...peerOptions]
+  }
+
+  async createCrossHostSession(input: {
+    readonly workspaceHostId: CrossHostEndpointId
+    readonly workspaceId: string
+    readonly agentHostId: CrossHostEndpointId
+    readonly discardBlankSessionId?: string
+    readonly existingAgentSessionId?: string
+    readonly signal?: AbortSignal
+  }): Promise<CrossHostSessionBinding> {
+    const workspaceHostId = normalizeHostId(input.workspaceHostId)
+    const agentHostId = normalizeHostId(input.agentHostId)
+    const workspaceId = input.workspaceId.trim()
+    if (workspaceId === '') throw new CodingNsRpcError('CODINGNS_RPC_INVALID', 'workspaceId cannot be empty')
+    if (workspaceHostId === agentHostId) {
+      throw new CodingNsRpcError('CODINGNS_RPC_INVALID', 'Cross-host session requires agentHostId to differ from workspaceHostId')
+    }
+
+    const workspaceHostRecord = workspaceHostId === 'local' ? null : await this.requireCrossHostPeer(workspaceHostId)
+    if (agentHostId !== 'local') await this.requireCrossHostPeer(agentHostId)
+
+    // 1. Ensure anchor session and authoritative workspace metadata on Workspace Host W.
+    const anchor = workspaceHostId === 'local'
+      ? await this.handleEnsureWorkspaceAnchor({ workspaceId, ...(input.signal === undefined ? {} : { signal: input.signal }) })
+      : await this.callPeerHostRpc<EnsureWorkspaceAnchorResult>(
+          workspaceHostId,
+          'peerHost/ensureWorkspaceAnchor',
+          { workspaceId },
+          input.signal,
+        )
+
+    const bindingId = randomUUID()
+    const workspaceHostLabel = workspaceHostRecord?.displayName ?? this.options.localHostLabel ?? 'Local Host'
+    const relayMode: CrossHostRelayMode = agentHostId === 'local' ? 'hub-direct' : 'hub-relay'
+
+    // 2. Register isolated cross-host session on Agent Host A.
+    const registered = agentHostId === 'local'
+      ? await this.handleRegisterCrossHostSession({
+          bindingId,
+          workspaceHostId,
+          workspaceHostLabel,
+          workspaceId: anchor.workspaceId,
+          workspacePath: anchor.workspacePath,
+          workspacePlatform: anchor.platform,
+          relayMode,
+          ...(input.existingAgentSessionId === undefined ? {} : { existingSessionId: input.existingAgentSessionId }),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        })
+      : await this.callPeerHostRpc<{
+          readonly agentSessionId: string
+          readonly scratchWorkspaceId: string
+          readonly scratchCwd: string
+        }>(
+          agentHostId,
+          'peerHost/registerCrossHostSession',
+          {
+            bindingId,
+            workspaceHostId,
+            workspaceHostLabel,
+            workspaceId: anchor.workspaceId,
+            workspacePath: anchor.workspacePath,
+            workspacePlatform: anchor.platform,
+            relayMode,
+            ...(input.existingAgentSessionId === undefined ? {} : { existingSessionId: input.existingAgentSessionId }),
+          },
+          input.signal,
+        )
+
+    const uiSessionId = agentHostId === 'local'
+      ? registered.agentSessionId
+      : createVirtualSessionId(agentHostId, registered.agentSessionId)
+
+    const now = this.now()
+    const binding: CrossHostSessionBinding = {
+      bindingId,
+      agentHostId,
+      agentSessionId: registered.agentSessionId,
+      agentScratchWorkspaceId: registered.scratchWorkspaceId,
+      agentScratchCwd: registered.scratchCwd,
+      uiSessionId,
+      workspaceHostId,
+      workspaceId: anchor.workspaceId,
+      workspacePath: anchor.workspacePath,
+      workspacePlatform: anchor.platform,
+      workspaceAnchorSessionId: anchor.workspaceAnchorSessionId,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await this.options.bindingStore.put(binding)
+
+    if (input.discardBlankSessionId !== undefined && input.discardBlankSessionId.trim() !== '') {
+      await this.discardBlankSessionBestEffort(workspaceHostId, anchor.workspaceId, input.discardBlankSessionId.trim(), input.signal)
+    }
+
+    return binding
+  }
+
+  async deleteCrossHostBinding(input: {
+    readonly bindingId?: string
+    readonly uiSessionId?: string
+  }): Promise<{ readonly removed: boolean }> {
+    const removed = input.bindingId
+      ? await this.options.bindingStore.removeByBindingId(input.bindingId)
+      : input.uiSessionId
+        ? await this.options.bindingStore.removeByUiSessionId(input.uiSessionId)
+        : null
+    if (removed === null) return { removed: false }
+
+    if (removed.agentHostId === 'local') {
+      await this.options.agentRuntime.unregisterSession({ bindingId: removed.bindingId, sessionId: removed.agentSessionId })
+    } else {
+      await this.callPeerHostRpc(
+        removed.agentHostId,
+        'peerHost/unregisterCrossHostSession',
+        { bindingId: removed.bindingId, sessionId: removed.agentSessionId },
+      ).catch(() => undefined)
+    }
+    return { removed: true }
+  }
+
+  async handlePeerHostRemovedOrDisabled(peerHostId: string): Promise<void> {
+    this.relayManager.stopHost(peerHostId)
+    const removed = await this.options.bindingStore.removeByHost(peerHostId)
+    for (const binding of removed) {
+      if (binding.agentHostId === 'local') {
+        await this.options.agentRuntime.unregisterSession({ bindingId: binding.bindingId, sessionId: binding.agentSessionId }).catch(() => undefined)
+      }
+    }
+  }
+
+  async executeOnWorkspaceHost(
+    binding: CrossHostSessionBinding,
+    toolName: PeerWorkspaceToolName,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<PeerWorkspaceToolResult> {
+    if (binding.workspaceHostId === 'local') {
+      return this.options.toolExecutor.execute({
+        workspaceId: binding.workspaceId,
+        toolName,
+        args,
+        ...(signal === undefined ? {} : { signal }),
+      })
+    }
+    try {
+      const response = await this.callPeerHostRpc<PeerWorkspaceToolResult>(
+        binding.workspaceHostId,
+        'peerHost/workspaceTool',
+        { workspaceId: binding.workspaceId, toolName, args },
+        signal,
+      )
+      if (typeof response?.ok === 'boolean') return response
+      return {
+        ok: false,
+        errorCode: CROSS_HOST_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+        message: 'Workspace Host returned an invalid tool response.',
+      }
+    } catch (error) {
+      const code = (error as { code?: unknown }).code
+      return {
+        ok: false,
+        errorCode: typeof code === 'string' && code !== '' ? code : CROSS_HOST_ERROR_CODES.TOOL_BRIDGE_UNAVAILABLE,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  // --- Host-local endpoint handlers (callable both locally and via PeerHost HTTP proxy) ---
+
+  async handleEnsureWorkspaceAnchor(input: {
+    readonly workspaceId: string
+    readonly signal?: AbortSignal
+  }): Promise<EnsureWorkspaceAnchorResult> {
+    return this.options.anchorStore.ensureAnchor({
+      workspaceId: input.workspaceId,
+      resolveWorkspaceRoot: this.options.resolveLocalWorkspaceRoot,
+      nativeDispatch: this.options.dshNativeDispatch,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+  }
+
+  async handleWorkspaceTool(input: {
+    readonly workspaceId: string
+    readonly toolName: string
+    readonly args: Record<string, unknown>
+    readonly signal?: AbortSignal
+  }): Promise<PeerWorkspaceToolResult> {
+    if (!isPeerWorkspaceToolName(input.toolName)) {
+      return { ok: false, errorCode: 'CODINGNS_RPC_INVALID', message: `Unsupported workspace tool: ${input.toolName}` }
+    }
+    return this.options.toolExecutor.execute(input)
+  }
+
+  async handleRegisterCrossHostSession(input: {
+    readonly bindingId: string
+    readonly workspaceHostId: string
+    readonly workspaceHostLabel: string
+    readonly workspaceId: string
+    readonly workspacePath: string
+    readonly workspacePlatform: CrossHostWorkspacePlatform
+    readonly relayMode: CrossHostRelayMode
+    readonly existingSessionId?: string
+    readonly signal?: AbortSignal
+  }): Promise<{
+    readonly agentSessionId: string
+    readonly scratchWorkspaceId: string
+    readonly scratchCwd: string
+  }> {
+    const meta = await this.options.agentRuntime.registerSession({
+      ...input,
+      ...(this.options.dshNativeDispatch === undefined ? {} : { nativeDispatch: this.options.dshNativeDispatch }),
+    })
+    return {
+      agentSessionId: meta.sessionId,
+      scratchWorkspaceId: meta.scratchWorkspaceId,
+      scratchCwd: meta.scratchCwd,
+    }
+  }
+
+  async handleUnregisterCrossHostSession(input: {
+    readonly bindingId?: string
+    readonly sessionId?: string
+  }): Promise<{ readonly unregistered: boolean }> {
+    const unregistered = await this.options.agentRuntime.unregisterSession(input)
+    return { unregistered }
+  }
+
+  async handleToolRelayPull(input: {
+    readonly bindingIds: readonly string[]
+    readonly waitMs?: number
+    readonly signal?: AbortSignal
+  }): Promise<{ readonly calls: readonly PeerWorkspaceToolRelayCall[] }> {
+    const calls = await this.options.agentRuntime.broker.pull(input.bindingIds, input.waitMs, input.signal)
+    return { calls }
+  }
+
+  handleToolRelayReply(input: {
+    readonly callId: string
+    readonly bindingId: string
+    readonly result: PeerWorkspaceToolResult
+  }): { readonly delivered: boolean } {
+    const delivered = this.options.agentRuntime.broker.deliverReply(input.callId, input.bindingId, input.result)
+    return { delivered }
+  }
+
+  private async requireCrossHostPeer(peerHostId: string): Promise<PeerHostRecord> {
+    const record = await this.options.store.get(peerHostId)
+    if (record === null) {
+      throw new CodingNsRpcError('PEER_HOST_NOT_FOUND', `PeerHost not found: ${peerHostId}`)
+    }
+    if (record.status === 'disabled') {
+      throw new CodingNsRpcError('PEER_HOST_NOT_READY', `PeerHost is disabled: ${record.displayName}`)
+    }
+    if (!supportsCrossHostCapability(record)) {
+      throw new CodingNsRpcError(
+        CROSS_HOST_ERROR_CODES.UNSUPPORTED,
+        `PeerHost "${record.displayName}" does not advertise ${CROSS_HOST_CAPABILITY_ID}. Please upgrade Codingns4DSH on that host.`,
+      )
+    }
+    return record
+  }
+
+  private async callPeerHostRpc<T>(
+    peerHostId: string,
+    method: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const scope: HostScope = {
+      hostId: this.options.localHostId,
+      targetHostId: peerHostId,
+      workspaceId: '__cross_host__',
+      sessionId: null,
+      scopeGeneration: 0,
+    }
+    const response = await this.options.httpProxy.request(peerHostId, {
+      scope,
+      path: `/api/codingns/${method}`,
+      method: 'POST',
+      body: JSON.stringify({ rpcId: `cross-host-${randomUUID()}`, method, payload }),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return readNativeRpcEnvelope(response.body) as T
+  }
+
+  private async discardBlankSessionBestEffort(
+    workspaceHostId: CrossHostEndpointId,
+    workspaceId: string,
+    blankSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      if (workspaceHostId === 'local') {
+        await this.options.dshNativeDispatch?.rpc('workspace/archiveSession', {
+          args: { request: { workspaceId, sessionId: blankSessionId } },
+        }, signal)
+      } else {
+        const scope: HostScope = {
+          hostId: this.options.localHostId,
+          targetHostId: workspaceHostId,
+          workspaceId,
+          sessionId: blankSessionId,
+          scopeGeneration: 0,
+        }
+        await this.options.httpProxy.request(workspaceHostId, {
+          scope,
+          path: '/api/codingns/peerHost/nativeLocal',
+          method: 'POST',
+          body: JSON.stringify({
+            rpcId: `discard-blank-${randomUUID()}`,
+            method: 'peerHost/nativeLocal',
+            payload: {
+              method: 'workspace/archiveSession',
+              scope,
+              payload: { args: { request: { workspaceId, sessionId: blankSessionId } } },
+            },
+          }),
+          ...(signal === undefined ? {} : { signal }),
+        })
+      }
+    } catch {
+      // Discarding the previous empty session is best-effort.
+    }
+  }
+}
+
+export function supportsCrossHostCapability(record: PeerHostRecord): boolean {
+  return Array.isArray(record.capabilities) && record.capabilities.includes(CROSS_HOST_CAPABILITY_ID)
+}
+
+function normalizeHostId(value: string): CrossHostEndpointId {
+  const trimmed = value.trim()
+  if (trimmed === '') throw new CodingNsRpcError('CODINGNS_RPC_INVALID', 'Host ID cannot be empty')
+  return trimmed === 'local' ? 'local' : trimmed
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
+}

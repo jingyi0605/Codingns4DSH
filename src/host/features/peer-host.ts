@@ -38,6 +38,14 @@ import { callPeerCliRpc, callPeerNativeRpc, openPeerNativeStream, readNativeRpcE
 import { createAggregateHostSource } from '../modules/peer-host/peer-host-aggregate-service.js'
 import { encodeNativeResponseBytes, isDshNativeRemoteMethod, rewriteNativeRequestIds, rewriteNativeResponseIds, type VirtualIdResolver } from '../modules/peer-host/peer-host-native-protocol.js'
 import { resolveCodingNsDebugLevel } from '../../shared/debug.js'
+import { CrossHostBindingStore } from '../modules/peer-host/cross-host-binding-store.js'
+import { WorkspaceAnchorStore } from '../modules/peer-host/workspace-anchor-store.js'
+import { CrossHostAgentRuntime } from '../modules/peer-host/cross-host-agent-runtime.js'
+import { PeerWorkspaceToolExecutor } from '../modules/peer-host/peer-workspace-tool-executor.js'
+import { CrossHostCoordinator } from '../modules/peer-host/cross-host-coordinator.js'
+import { installCrossHostNativeTools } from '../modules/peer-host/cross-host-native-tools.js'
+import { setPeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import type { CrossHostRelayMode, CrossHostWorkspacePlatform, PeerWorkspaceToolResult } from '../../shared/contracts/cross-host-agent.js'
 
 export interface PeerHostFeatureOptions {
   readonly stateDirectory?: string
@@ -118,7 +126,55 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
         ? relayConnector(record, accessToken, scope)
         : lanConnector(record, accessToken, scope)
       const localHostId = process.env.CODINGNS4DSH_HOST_ID?.trim() || ownerUserId
-      const localSummarySource = createDshNativeSummarySource(context.services.dshContext, context.services.nativeSessions)
+      const crossHostBindingStore = new CrossHostBindingStore(join(stateDirectory, 'peer-host-cross-host-bindings.json'))
+      const workspaceAnchorStore = new WorkspaceAnchorStore(join(stateDirectory, 'peer-host-workspace-anchors.json'))
+      const crossHostAgentRuntime = new CrossHostAgentRuntime(stateDirectory)
+      const resolveLocalWorkspaceRoot = (workspaceId: string): string | null =>
+        context.services.resolveManagedWorkspaceRoot?.(workspaceId)
+        ?? context.services.resolveWorkspaceRoot?.(workspaceId)
+        ?? null
+      const peerWorkspaceToolExecutor = new PeerWorkspaceToolExecutor({
+        resolveWorkspaceRoot: resolveLocalWorkspaceRoot,
+        hostLabel: hostname().trim() || 'Local Host',
+      })
+      const crossHostCoordinator = new CrossHostCoordinator({
+        localHostId,
+        ...(context.services.dshVersion === undefined ? {} : { localDshVersion: context.services.dshVersion }),
+        localHostLabel: hostname().trim() || 'Local Host',
+        store,
+        httpProxy,
+        bindingStore: crossHostBindingStore,
+        anchorStore: workspaceAnchorStore,
+        agentRuntime: crossHostAgentRuntime,
+        toolExecutor: peerWorkspaceToolExecutor,
+        resolveLocalWorkspaceRoot,
+        ...(dshNativeDispatch === undefined ? {} : { dshNativeDispatch }),
+      })
+      await crossHostCoordinator.initialize()
+      const disposeCrossHostNativeTools = installCrossHostNativeTools(context.services.dshContext, crossHostAgentRuntime)
+      setPeerWorkspaceBridge({
+        getSessionMeta: (sessionId) => crossHostAgentRuntime.getBySessionId(sessionId),
+        execute: (req) => crossHostAgentRuntime.executeToolForSession({
+          sessionId: req.sessionId,
+          toolName: req.toolName,
+          args: req.args,
+          ...(req.signal === undefined ? {} : { signal: req.signal }),
+        }),
+        getTouchedPaths: (bindingId) => crossHostAgentRuntime.getTouchedPaths(bindingId),
+      })
+      context.resources.add(() => {
+        disposeCrossHostNativeTools()
+        setPeerWorkspaceBridge(undefined)
+        crossHostCoordinator.dispose()
+      })
+      const localSummarySource = createDshNativeSummarySource(
+        context.services.dshContext,
+        context.services.nativeSessions,
+        {
+          isHiddenSession: (sessionId) => workspaceAnchorStore.isAnchorSession(sessionId),
+          isHiddenWorkspace: (workspaceId) => crossHostAgentRuntime.isScratchWorkspace(workspaceId),
+        },
+      )
       /**
        * 聚合前确保目标 Host 已完成握手和认证；握手状态若只是临时断线结果，
        * 则交给真实数据面重新验证，避免已有消息/终端连接被旧状态染灰。
@@ -298,7 +354,7 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
           configProfile: process.env.CODINGNS4DSH_PROFILE_NAME?.trim() || null,
           apiCompatibility: 'peer-host-v1',
           fingerprint: process.env.CODINGNS4DSH_HOST_FINGERPRINT?.trim() || null,
-          capabilities: ['peer-host.store', 'peer-host.handshake', 'peer-host.http-proxy', 'peer-host.ws-proxy', 'peer-host.aggregate', 'peer-host.aggregated-transport'],
+          capabilities: ['peer-host.store', 'peer-host.handshake', 'peer-host.http-proxy', 'peer-host.ws-proxy', 'peer-host.aggregate', 'peer-host.aggregated-transport', 'peer-host.cross-host-agent'],
         }))
         context.resources.add(unregisterHandshake)
       }
@@ -348,9 +404,18 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
             ...(input.color === undefined ? {} : { color: parseColor(input.color) }),
           }))
           case 'update': return await updatePeerHost(input)
-          case 'remove': await store.remove(requiredString(input.peerHostId, 'peerHostId')); return { removed: true }
+          case 'remove': {
+            const peerHostId = requiredString(input.peerHostId, 'peerHostId')
+            await crossHostCoordinator.handlePeerHostRemovedOrDisabled(peerHostId)
+            await store.remove(peerHostId)
+            return { removed: true }
+          }
           case 'enable': return toPeerHostClientRecord(await store.updateStatus(requiredString(input.peerHostId, 'peerHostId'), 'configured', null))
-          case 'disable': return toPeerHostClientRecord(await store.updateStatus(requiredString(input.peerHostId, 'peerHostId'), 'disabled', null))
+          case 'disable': {
+            const peerHostId = requiredString(input.peerHostId, 'peerHostId')
+            await crossHostCoordinator.handlePeerHostRemovedOrDisabled(peerHostId)
+            return toPeerHostClientRecord(await store.updateStatus(peerHostId, 'disabled', null))
+          }
           case 'check': return handshake.check(requiredString(input.peerHostId, 'peerHostId')).then(toPeerHostClientRecord)
           case 'reconnect': {
             const peerHostId = requiredString(input.peerHostId, 'peerHostId')
@@ -502,6 +567,98 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
             const value = await aggregatedTransport.rpc({ scope, method, payload: rewritten, ...(signal === undefined ? {} : { signal }) })
             const virtualHostId = scope.targetHostId ?? scope.hostId
             return encodeNativeResponseBytes(rewriteNativeResponseIds(value, (id) => createVirtualWorkspaceId(virtualHostId, id), (id) => createVirtualSessionId(virtualHostId, id), method))
+          }
+          case 'listCrossHostBindings':
+            return { bindings: await crossHostCoordinator.listBindings() }
+          case 'agentHosts':
+            return { hosts: await crossHostCoordinator.listAgentHosts() }
+          case 'createCrossHostSession': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            const binding = await crossHostCoordinator.createCrossHostSession({
+              workspaceHostId: requiredString(input.workspaceHostId, 'workspaceHostId'),
+              workspaceId: requiredString(input.workspaceId, 'workspaceId'),
+              agentHostId: requiredString(input.agentHostId, 'agentHostId'),
+              ...(typeof input.discardBlankSessionId === 'string' && input.discardBlankSessionId.trim() !== ''
+                ? { discardBlankSessionId: input.discardBlankSessionId.trim() }
+                : {}),
+              ...(typeof input.existingAgentSessionId === 'string' && input.existingAgentSessionId.trim() !== ''
+                ? { existingAgentSessionId: input.existingAgentSessionId.trim() }
+                : {}),
+              ...(signal === undefined ? {} : { signal }),
+            })
+            return { binding }
+          }
+          case 'deleteCrossHostBinding':
+            return await crossHostCoordinator.deleteCrossHostBinding({
+              ...(typeof input.bindingId === 'string' && input.bindingId.trim() !== '' ? { bindingId: input.bindingId.trim() } : {}),
+              ...(typeof input.uiSessionId === 'string' && input.uiSessionId.trim() !== '' ? { uiSessionId: input.uiSessionId.trim() } : {}),
+            })
+          case 'ensureWorkspaceAnchor': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            return await crossHostCoordinator.handleEnsureWorkspaceAnchor({
+              workspaceId: requiredString(input.workspaceId, 'workspaceId'),
+              ...(signal === undefined ? {} : { signal }),
+            })
+          }
+          case 'workspaceTool': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            return await crossHostCoordinator.handleWorkspaceTool({
+              workspaceId: requiredString(input.workspaceId, 'workspaceId'),
+              toolName: requiredString(input.toolName, 'toolName'),
+              args: isRecordValue(input.args) ? input.args : {},
+              ...(signal === undefined ? {} : { signal }),
+            })
+          }
+          case 'registerCrossHostSession': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            const relayMode: CrossHostRelayMode = input.relayMode === 'hub-direct' ? 'hub-direct' : 'hub-relay'
+            const platform: CrossHostWorkspacePlatform = input.workspacePlatform === 'darwin'
+              || input.workspacePlatform === 'linux'
+              || input.workspacePlatform === 'win32'
+              ? input.workspacePlatform
+              : 'unknown'
+            return await crossHostCoordinator.handleRegisterCrossHostSession({
+              bindingId: requiredString(input.bindingId, 'bindingId'),
+              workspaceHostId: requiredString(input.workspaceHostId, 'workspaceHostId'),
+              workspaceHostLabel: requiredString(input.workspaceHostLabel, 'workspaceHostLabel'),
+              workspaceId: requiredString(input.workspaceId, 'workspaceId'),
+              workspacePath: requiredString(input.workspacePath, 'workspacePath'),
+              workspacePlatform: platform,
+              relayMode,
+              ...(typeof input.existingSessionId === 'string' && input.existingSessionId.trim() !== ''
+                ? { existingSessionId: input.existingSessionId.trim() }
+                : {}),
+              ...(signal === undefined ? {} : { signal }),
+            })
+          }
+          case 'unregisterCrossHostSession':
+            return await crossHostCoordinator.handleUnregisterCrossHostSession({
+              ...(typeof input.bindingId === 'string' && input.bindingId.trim() !== '' ? { bindingId: input.bindingId.trim() } : {}),
+              ...(typeof input.sessionId === 'string' && input.sessionId.trim() !== '' ? { sessionId: input.sessionId.trim() } : {}),
+            })
+          case 'toolRelayPull': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            const bindingIds = Array.isArray(input.bindingIds)
+              ? input.bindingIds.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+              : []
+            const waitMs = typeof input.waitMs === 'number' && Number.isFinite(input.waitMs) ? input.waitMs : 20_000
+            return await crossHostCoordinator.handleToolRelayPull({
+              bindingIds,
+              waitMs,
+              ...(signal === undefined ? {} : { signal }),
+            })
+          }
+          case 'toolRelayReply': {
+            const callId = requiredString(input.callId, 'callId')
+            const bindingId = requiredString(input.bindingId, 'bindingId')
+            const resultObj = record(input.result)
+            const result: PeerWorkspaceToolResult = {
+              ok: resultObj.ok === true,
+              ...(isRecordValue(resultObj.data) ? { data: resultObj.data } : {}),
+              ...(typeof resultObj.errorCode === 'string' ? { errorCode: resultObj.errorCode } : {}),
+              ...(typeof resultObj.message === 'string' ? { message: resultObj.message } : {}),
+            }
+            return crossHostCoordinator.handleToolRelayReply({ callId, bindingId, result })
           }
           default: throw new CodingNsRpcError('CODINGNS_RPC_NOT_FOUND', `未知 PeerHost RPC: peerHost/${action}`)
         }

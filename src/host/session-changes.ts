@@ -23,6 +23,7 @@ const MUTATING_TOOL_NAMES = new Set([
   'delete', 'delete_file', 'file_delete', 'remove', 'remove_file',
   'rename', 'rename_file', 'file_rename', 'move', 'move_file', 'file_move',
   'copy', 'copy_file', 'file_copy', 'mkdir', 'make_directory', 'create_directory',
+  'peer_workspace_write', 'peer_workspace_edit',
 ])
 
 interface ToolCallRecord {

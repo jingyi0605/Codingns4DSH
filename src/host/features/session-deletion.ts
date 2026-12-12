@@ -64,6 +64,12 @@ export function createSessionDeletionFeature(
           } catch {
             // Never fail deletion completion if optional adapter index update rejects.
           }
+          try {
+            const target = context.services.rpc.resolve('peerHost/deleteCrossHostBinding')
+            if (target !== null) await target.handler(target.action, { uiSessionId: sessionId })
+          } catch {
+            // PeerHost module may be disabled or session may not be cross-host bound.
+          }
         },
         emitNativeRemoved: (sessionId) => {
           try {
