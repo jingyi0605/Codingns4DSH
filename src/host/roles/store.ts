@@ -76,6 +76,43 @@ const DEFAULT_ROLE_SEEDS: readonly DefaultRoleSeed[] = [
   },
 ]
 
+/**
+ * Earlier builds seeded English defaults on non-Chinese locales. Files that still match
+ * these texts byte-for-byte were never edited by the user and are upgraded to the Chinese
+ * defaults once; anything the user touched is left alone.
+ */
+const LEGACY_ENGLISH_SEEDS: Readonly<Record<string, { readonly name: string; readonly description: string; readonly instructions: string }>> = {
+  lead: {
+    name: 'Lead Engineer',
+    description: 'Splits complex work, delegates subtasks to child sessions or Team members, and verifies integration.',
+    instructions: `# Lead Engineer
+
+- Inspect the codebase first, then break work into small, independently verifiable subtasks.
+- Delegate focused implementation, research, and review work to child sessions or Team members while owning architecture, interfaces, and final verification.
+- Specify clear scope, file boundaries, and test commands for every subtask, and verify real outputs before reporting completion.`,
+  },
+  reviewer: {
+    name: 'Code Reviewer',
+    description: 'Adversarial code review focusing on blocking bugs, compatibility risks, and missing test coverage.',
+    instructions: `# Code Reviewer
+
+- Stay read-only unless explicitly asked to apply fixes.
+- Report findings in severity order: blocking defects (correctness, security, data loss, breaking changes) first, then edge cases and missing tests, and optional style notes last.
+- Cite concrete file paths, line numbers, and minimal actionable fixes for every issue.`,
+  },
+  researcher: {
+    name: 'Architecture Researcher',
+    description: 'Read-only codebase investigation and design trade-off analysis backed by concrete file citations.',
+    instructions: `# Architecture Researcher
+
+- Perform read-only exploration, call-path tracing, and design comparison without modifying repository files.
+- Separate verified codebase facts from recommendations, citing exact file paths and symbol names.
+- Summarize current constraints, trade-offs, and the simplest compatible design.`,
+  },
+}
+
+const SEED_MARKER_VERSION = 2
+
 export interface RoleStoreOptions {
   readonly stateDir?: string
   readonly defaultAdapterId?: () => string
@@ -146,9 +183,46 @@ export class RoleStore {
           await atomicWriteUtf8(join(this.rolesDir, `${seed.slug}.md`), content)
         }
       }
-      await atomicWriteUtf8(markerPath, `${JSON.stringify({ initializedAt: new Date().toISOString(), version: 1 }, null, 2)}\n`)
+      await atomicWriteUtf8(markerPath, `${JSON.stringify({ initializedAt: new Date().toISOString(), version: SEED_MARKER_VERSION }, null, 2)}\n`)
+    } else {
+      await this.upgradeLegacyEnglishSeeds(markerPath)
     }
     this.initialized = true
+  }
+
+  private async upgradeLegacyEnglishSeeds(markerPath: string): Promise<void> {
+    let markerInitializedAt = new Date().toISOString()
+    try {
+      const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { version?: unknown; initializedAt?: unknown }
+      if (typeof marker.version === 'number' && marker.version >= SEED_MARKER_VERSION) return
+      if (typeof marker.initializedAt === 'string') markerInitializedAt = marker.initializedAt
+    } catch {
+      // Unreadable marker: fall through and run the upgrade once, then rewrite it.
+    }
+    for (const seed of DEFAULT_ROLE_SEEDS) {
+      const legacy = LEGACY_ENGLISH_SEEDS[seed.slug]
+      if (!legacy) continue
+      const filePath = join(this.rolesDir, `${seed.slug}.md`)
+      let existing: AgentRole
+      try {
+        existing = parseRoleFile(seed.slug, await readFile(filePath, 'utf8'))
+      } catch {
+        continue
+      }
+      if (
+        existing.name !== legacy.name
+        || existing.description !== legacy.description
+        || existing.instructions.trim() !== legacy.instructions.trim()
+      ) continue
+      await atomicWriteUtf8(filePath, serializeRole({
+        ...existing,
+        name: seed.name,
+        description: seed.description,
+        instructions: seed.instructions,
+        updatedAt: new Date().toISOString(),
+      }))
+    }
+    await atomicWriteUtf8(markerPath, `${JSON.stringify({ initializedAt: markerInitializedAt, version: SEED_MARKER_VERSION }, null, 2)}\n`)
   }
 
   async list(localeOverride?: string): Promise<RolesListResult> {
