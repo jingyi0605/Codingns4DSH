@@ -149,9 +149,16 @@ export function createAuthFeature(): FeatureModule<CodingNsHostServices> {
             return currentDeviceId === undefined ? listed : { ...listed, currentDeviceId }
           })
         },
-        'dsh/device/start': async () => { await startDsh(requireSession()); return dshRuntime?.device ?? null },
+        'dsh/device/start': async () => {
+          const target = requireSession()
+          // 运行时已存在但信令断开时，用户点“重新连接”应立即重连，而不是等后台退避。
+          if (dshRuntime) await dshRuntime.runtime.reconnectNow()
+          else await startDsh(target)
+          return dshRuntime?.device ?? null
+        },
         'dsh/device/stop': async () => { await dshRuntime?.stop(); dshRuntime = null; return { stopped: true } },
-        'dsh/device/status': () => dshRuntime ? { device: dshRuntime.device, online: true } : { device: null, online: false },
+        // 运行时对象还在不代表本机在线：信令断开到重连成功之间必须如实报离线。
+        'dsh/device/status': () => dshRuntime ? { device: dshRuntime.device, online: dshRuntime.runtime.online } : { device: null, online: false },
         'dsh/relayTicket': async (payload) => {
           const loginProtectionToken = isRecord(payload) && typeof payload.loginProtectionToken === 'string' ? payload.loginProtectionToken : undefined
           if (!await verifyLoginProtectionSession(loginProtectionStore, loginProtectionToken, 'relay')) {
@@ -163,11 +170,17 @@ export function createAuthFeature(): FeatureModule<CodingNsHostServices> {
           const input = isRecord(payload) && typeof payload.dshDeviceId === 'string' ? payload.dshDeviceId.trim() : ''
           if (!input || input !== dshRuntime.credential.deviceId) throw new CodingNsRpcError('DSH_DEVICE_NOT_FOUND', '请求的 DSH 设备不是当前 Host')
           if (!target.getAccessToken()) throw new CodingNsRpcError('CODINGNS_RPC_UNAUTHENTICATED', 'Codingns4DSH 尚未登录')
+          // 信令已断开时发出的票据找不到本机，客户端只会干等到超时。先跳过退避立刻
+          // 重连一次，仍失败就明确告诉客户端稍后重试。
+          const current = dshRuntime
+          if (!await current.runtime.reconnectNow() || dshRuntime !== current) {
+            throw new CodingNsRpcError('DSH_DEVICE_OFFLINE', '本机与中转服务的连接正在恢复，请稍后重试')
+          }
           const request: DshRelayTicketRequest = {
-            dshDeviceId: dshRuntime.credential.deviceId,
-            deviceCredential: dshRuntime.credential.deviceCredential,
-            hostDtlsFingerprint: dshRuntime.runtime.identity.fingerprint,
-            credentialVersion: dshRuntime.credential.credentialVersion,
+            dshDeviceId: current.credential.deviceId,
+            deviceCredential: current.credential.deviceCredential,
+            hostDtlsFingerprint: current.runtime.identity.fingerprint,
+            credentialVersion: current.credential.credentialVersion,
             role: 'client',
           }
           return target.withAccessToken((accessToken) => target.getControlClient().createDshRelayTicket(accessToken, request))

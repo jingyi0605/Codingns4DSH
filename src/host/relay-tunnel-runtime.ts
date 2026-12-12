@@ -123,6 +123,10 @@ export interface HostRelayRuntimeOptions {
   readonly generation?: string
   readonly hostId?: string
   readonly ticketRenewSkewMs?: number
+  /** 信令断开后的首次重连延迟，之后按 2 倍退避，默认 1 秒。 */
+  readonly reconnectInitialDelayMs?: number
+  /** 信令重连退避上限，默认 30 秒。 */
+  readonly reconnectMaxDelayMs?: number
 }
 
 export interface HostRelayRuntime {
@@ -130,6 +134,13 @@ export interface HostRelayRuntime {
   readonly ticket: RelaySignalingTicketResponse
   readonly acceptor: WebRtcHostAcceptor
   readonly sessions: ReadonlyMap<string, WebRtcHostSession>
+  /** 信令仍与中转服务保持连接时为 true；断开后到重连成功前为 false。 */
+  readonly online: boolean
+  /**
+   * 信令已断开时跳过退避等待，立刻换票重连一次；已在线时直接返回 true。
+   * 用于客户端申请票据前确认本机确实能被中转服务找到。
+   */
+  reconnectNow(): Promise<boolean>
   close(): Promise<void>
 }
 
@@ -159,13 +170,30 @@ export async function startHostRelayRuntime(options: HostRelayRuntimeOptions): P
   let ticket = await requestTicket()
   let closed = false
   let renewTimer: ReturnType<typeof setTimeout> | null = null
-  let renewalInFlight = false
+  let renewal: Promise<void> | null = null
   let renewalResourceRegistered = false
+  let reconnectAttempts = 0
+  let detachSignalingWatch: (() => void) | null = null
+  const reconnectInitialDelayMs = Math.max(10, options.reconnectInitialDelayMs ?? 1_000)
+  const reconnectMaxDelayMs = Math.max(reconnectInitialDelayMs, options.reconnectMaxDelayMs ?? 30_000)
   let acceptor = await createAcceptor(ticket)
   const gateways = new Map<string, DshGateway>()
 
-  const scheduleRenewal = (): void => {
+  const setRenewTimer = (delay: number): void => {
     if (renewTimer !== null) clearTimeout(renewTimer)
+    renewTimer = setTimeout(() => {
+      renewTimer = null
+      void renew()
+    }, delay)
+    if (options.resources && !renewalResourceRegistered) {
+      renewalResourceRegistered = true
+      options.resources.add(() => {
+        if (renewTimer !== null) clearTimeout(renewTimer)
+        renewTimer = null
+      })
+    }
+  }
+  const scheduleRenewal = (): void => {
     if (closed) return
     const expiresAt = Date.parse(ticket.expiresAt)
     const skew = options.ticketRenewSkewMs ?? 30_000
@@ -176,37 +204,68 @@ export async function startHostRelayRuntime(options: HostRelayRuntimeOptions): P
     const delay = signalingOpen
       ? Math.min(2_147_000_000, Math.max(30_000, untilExpiry - skew))
       : Math.max(1_000, Math.min(30_000, untilExpiry - skew))
-    renewTimer = setTimeout(() => { void renew() }, delay)
-    if (options.resources && !renewalResourceRegistered) {
-      renewalResourceRegistered = true
-      options.resources.add(() => {
-        if (renewTimer !== null) clearTimeout(renewTimer)
-        renewTimer = null
-      })
-    }
+    setRenewTimer(delay)
   }
-  const renew = async (): Promise<void> => {
-    if (closed || renewalInFlight) return
+  // 信令断开后不能等到换票时间点才发现：那可能是几十分钟后，期间本机对中转
+  // 服务完全不可见。这里按 1s、2s、4s… 退避立刻换票重连，成功后清零。
+  const scheduleReconnect = (): void => {
+    if (closed) return
+    setRenewTimer(Math.min(reconnectMaxDelayMs, reconnectInitialDelayMs * 2 ** Math.min(reconnectAttempts, 16)))
+  }
+  const watchSignaling = (current: WebRtcHostAcceptor): void => {
+    detachSignalingWatch?.()
+    const onLost = (): void => {
+      // 换票时主动关闭旧信令也会触发 close，只处理当前仍在使用的那一条。
+      if (closed || acceptor !== current) return
+      debug.log('signaling.lost', { attempts: reconnectAttempts })
+      scheduleReconnect()
+    }
+    current.signaling.addEventListener('close', onLost)
+    detachSignalingWatch = () => { current.signaling.removeEventListener('close', onLost) }
+  }
+  const renew = (): Promise<void> => {
+    if (closed) return Promise.resolve()
+    if (renewal !== null) return renewal
     if (isSignalingOpen(acceptor.signaling)) {
+      reconnectAttempts = 0
       scheduleRenewal()
-      return
+      return Promise.resolve()
     }
-    renewalInFlight = true
-    try {
-      const nextTicket = await requestTicket()
-      const previous = acceptor
-      ticket = nextTicket
-      acceptor = await createAcceptor(nextTicket)
-      await previous.close()
-      scheduleRenewal()
-    } catch {
-      if (!closed) {
-        renewTimer = setTimeout(() => { void renew() }, 5_000)
+    renewal = (async () => {
+      try {
+        const nextTicket = await requestTicket()
+        if (closed) return
+        const nextAcceptor = await createAcceptor(nextTicket)
+        if (closed) {
+          await nextAcceptor.close()
+          return
+        }
+        const previous = acceptor
+        ticket = nextTicket
+        acceptor = nextAcceptor
+        watchSignaling(nextAcceptor)
+        reconnectAttempts = 0
+        debug.log('signaling.reconnected', {})
+        await previous.close()
+        scheduleRenewal()
+      } catch {
+        if (closed) return
+        reconnectAttempts += 1
+        debug.log('signaling.reconnect-failed', { attempts: reconnectAttempts })
+        scheduleReconnect()
       }
-    } finally {
-      renewalInFlight = false
-    }
+    })().finally(() => { renewal = null })
+    return renewal
   }
+  const reconnectNow = async (): Promise<boolean> => {
+    if (closed) return false
+    if (isSignalingOpen(acceptor.signaling)) return true
+    if (renewTimer !== null) clearTimeout(renewTimer)
+    renewTimer = null
+    await renew()
+    return !closed && isSignalingOpen(acceptor.signaling)
+  }
+  watchSignaling(acceptor)
   scheduleRenewal()
   options.resources?.add(() => runtimeClose())
 
@@ -255,6 +314,8 @@ export async function startHostRelayRuntime(options: HostRelayRuntimeOptions): P
     if (runtimeKey !== null && activeRelayRuntimes.get(runtimeKey) === registration) activeRelayRuntimes.delete(runtimeKey)
     if (renewTimer !== null) clearTimeout(renewTimer)
     renewTimer = null
+    detachSignalingWatch?.()
+    detachSignalingWatch = null
     await acceptor.close()
     for (const gateway of gateways.values()) await gateway.close()
     gateways.clear()
@@ -268,6 +329,8 @@ export async function startHostRelayRuntime(options: HostRelayRuntimeOptions): P
     get ticket() { return ticket },
     get acceptor() { return acceptor },
     get sessions() { return acceptor.sessions },
+    get online() { return !closed && isSignalingOpen(acceptor.signaling) },
+    reconnectNow,
     close: runtimeClose,
   }
 }
