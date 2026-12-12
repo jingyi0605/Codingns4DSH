@@ -323,6 +323,8 @@ const CODINGNS_RPC_ENDPOINTS = [
   'cloudComputer/desktop/act', 'cloudComputer/desktop/clipboard', 'cloudComputer/desktop/openApp',
   'cloudComputer/snapshots/list', 'cloudComputer/snapshots/create', 'cloudComputer/snapshots/jump', 'cloudComputer/snapshots/delete',
   'cloudComputer/local/env', 'cloudComputer/local/install', 'cloudComputer/local/installStatus', 'cloudComputer/local/action',
+  'roles/list', 'roles/get', 'roles/save', 'roles/delete', 'roles/avatar/upload', 'roles/avatar/generate', 'roles/instructions/generate',
+  'roles/approval/pending', 'roles/approval/watch', 'roles/approval/resolve',
 ] as const
 
 /**

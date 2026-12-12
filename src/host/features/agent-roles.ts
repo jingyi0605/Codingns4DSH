@@ -1,19 +1,28 @@
 import type { FeatureModule } from '../../shared/contracts/feature.js'
+import { isCodingNsOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
 import { createNativeLlmTextAdapter } from '../../dsh-capabilities/host/llm-text-adapter.js'
 import type {
   RoleAvatarGenerateRequest,
   RoleAvatarUploadRequest,
   RoleInstructionsGenerateRequest,
+  RoleUpdateApprovalResolveRequest,
   SaveAgentRoleInput,
 } from '../../shared/contracts/agent-role.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
+import { setAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
 import { CodingNsRpcError } from '../rpc-table.js'
+import {
+  AgentRoleToolExecutor,
+  RoleUpdateApprovalCoordinator,
+  createNativeAgentRoleTools,
+} from '../roles/agent-tools.js'
 import { createRoleAvatarHandler } from '../roles/avatar-assets.js'
 import { AgentRoleService } from '../roles/service.js'
 import type { CodingNsHostServices } from './types.js'
 
 export interface AgentRolesFeatureOptions {
   readonly service?: AgentRoleService
+  readonly approvalTimeoutMs?: number
 }
 
 export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}): FeatureModule<CodingNsHostServices> {
@@ -51,7 +60,78 @@ export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}):
         context.resources.add(disposeRoute)
       }
 
-      const unregister = context.services.rpc.register('roles', async (action, payload) => {
+      const approvals = new RoleUpdateApprovalCoordinator(service, {
+        ...(options.approvalTimeoutMs === undefined ? {} : { timeoutMs: options.approvalTimeoutMs }),
+        onChanged: (event) => {
+          context.services.events?.emit?.('codingns/role-approval-changed', event)
+        },
+      })
+      context.resources.add(() => approvals.dispose())
+
+      const toolExecutor = new AgentRoleToolExecutor(service, approvals)
+      setAgentRoleBridge(toolExecutor)
+      context.resources.add(() => {
+        setAgentRoleBridge(undefined)
+      })
+
+      const dshContext = context.services.dshContext as
+        | {
+            readonly connection?: unknown
+            readonly inject?: (
+              services: readonly string[],
+              callback: (scoped: {
+                readonly get?: (name: string) => unknown
+                readonly tools?: { register(definition: Record<string, unknown>): unknown }
+                readonly effect?: (fn: () => unknown, label?: string) => unknown
+              }) => unknown,
+            ) => { dispose?: () => void } | undefined
+          }
+        | undefined
+      if (dshContext && typeof dshContext.inject === 'function') {
+        const directDisposers: Array<() => void> = []
+        let effectBound = false
+        const toolsScope = dshContext.inject(['tools'], (scoped) => {
+          const tools = (scoped.tools ?? scoped.get?.('tools')) as
+            | { register(definition: Record<string, unknown>): unknown }
+            | undefined
+          if (!tools || typeof tools.register !== 'function') return
+          const registered: Array<() => void> = []
+          for (const tool of createNativeAgentRoleTools(toolExecutor)) {
+            const dispose = tools.register(tool)
+            if (typeof dispose === 'function') {
+              registered.push(dispose as () => void)
+              directDisposers.push(dispose as () => void)
+            }
+          }
+          if (typeof scoped.effect === 'function') {
+            effectBound = true
+            scoped.effect(() => () => {
+              for (const dispose of registered.splice(0).reverse()) dispose()
+            }, 'CodingNS Agent Roles native tools')
+          }
+        })
+        context.resources.add(() => {
+          if (toolsScope && typeof toolsScope.dispose === 'function') {
+            toolsScope.dispose()
+          }
+          if (!effectBound) {
+            for (const dispose of directDisposers.splice(0).reverse()) dispose()
+          }
+        })
+      }
+
+      const connection = dshContext?.connection
+      const requireOwner = (rpcContext: unknown): void => {
+        const peer = isRecord(rpcContext) ? rpcContext.peer : undefined
+        if (connection !== undefined && !isCodingNsOwnerPeer(connection, peer)) {
+          throw new CodingNsRpcError(
+            'CODINGNS_RPC_FORBIDDEN',
+            'Role update approval requires the Host owner.',
+          )
+        }
+      }
+
+      const unregister = context.services.rpc.register('roles', async (action, payload, rpcContext) => {
         const record = isRecord(payload) ? payload : {}
         switch (action) {
           case 'list':
@@ -72,6 +152,22 @@ export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}):
             return service.generateAvatar(record as unknown as RoleAvatarGenerateRequest, lifetime.signal)
           case 'instructions/generate':
             return service.generateInstructions(record as unknown as RoleInstructionsGenerateRequest, lifetime.signal)
+          case 'approval/pending':
+            return { requests: approvals.listPending(), revision: approvals.currentRevision }
+          case 'approval/watch': {
+            const signal = isRecord(rpcContext) && rpcContext.signal instanceof AbortSignal ? rpcContext.signal : undefined
+            const sinceRevision = typeof record.sinceRevision === 'number' ? record.sinceRevision : undefined
+            const waitMs = typeof record.waitMs === 'number' ? record.waitMs : undefined
+            return approvals.waitForChange({
+              ...(sinceRevision === undefined ? {} : { sinceRevision }),
+              ...(waitMs === undefined ? {} : { waitMs }),
+              ...(signal === undefined ? {} : { signal: AbortSignal.any([lifetime.signal, signal]) }),
+            })
+          }
+          case 'approval/resolve': {
+            requireOwner(rpcContext)
+            return approvals.resolve(record as unknown as RoleUpdateApprovalResolveRequest)
+          }
           default:
             throw new CodingNsRpcError('ROLE_UNKNOWN_ACTION', `Unknown roles RPC action: ${action}`)
         }

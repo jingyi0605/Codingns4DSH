@@ -65,6 +65,119 @@ export const ROLE_NAME_MAX_CHARS = 80
 export const ROLE_DESCRIPTION_MAX_CHARS = 500
 export const ROLE_INSTRUCTIONS_MAX_CHARS = 100_000
 export const ROLE_MODEL_MAX_CHARS = 512
+export const ROLE_UPDATE_REASON_MAX_CHARS = 500
+export const ROLE_UPDATE_APPROVAL_TIMEOUT_MS = 240_000
+
+export const AGENT_ROLE_TOOL_NAMES = {
+  LIST: 'agent_role_list',
+  GET: 'agent_role_get',
+  UPDATE: 'agent_role_update',
+} as const
+
+export type AgentRoleToolName = typeof AGENT_ROLE_TOOL_NAMES[keyof typeof AGENT_ROLE_TOOL_NAMES]
+
+export const ALL_AGENT_ROLE_TOOL_NAMES: readonly AgentRoleToolName[] = [
+  AGENT_ROLE_TOOL_NAMES.LIST,
+  AGENT_ROLE_TOOL_NAMES.GET,
+  AGENT_ROLE_TOOL_NAMES.UPDATE,
+] as const
+
+export function isAgentRoleToolName(value: unknown): value is AgentRoleToolName {
+  return typeof value === 'string' && (ALL_AGENT_ROLE_TOOL_NAMES as readonly string[]).includes(value)
+}
+
+export interface AgentRoleToolSchema {
+  readonly name: AgentRoleToolName
+  readonly description: string
+  readonly parameters: Readonly<Record<string, unknown>>
+}
+
+export const AGENT_ROLE_TOOL_SCHEMAS: readonly AgentRoleToolSchema[] = [
+  {
+    name: AGENT_ROLE_TOOL_NAMES.LIST,
+    description: 'List all configured Codingns4DSH custom Agent roles (slug, name, description, avatar, accentColor, adapter/model presets, updatedAt). Read-only.',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: AGENT_ROLE_TOOL_NAMES.GET,
+    description: 'Read the full configuration and Markdown instructions of one Codingns4DSH custom Agent role by slug. Always inspect the current role before calling agent_role_update.',
+    parameters: {
+      type: 'object',
+      properties: {
+        slug: {
+          type: 'string',
+          description: 'Existing role slug (e.g. "lead", "reviewer", "researcher").',
+        },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: AGENT_ROLE_TOOL_NAMES.UPDATE,
+    description: 'Propose an update to an existing Codingns4DSH custom Agent role by slug. Only supply fields that should change (pass empty string "" on optional model fields to clear them). Every update opens a confirmation popup for the user to inspect the diff and explicitly approve or reject before saving. If rejected or cancelled, stop and report back without retrying.',
+    parameters: {
+      type: 'object',
+      properties: {
+        slug: {
+          type: 'string',
+          description: 'Existing role slug to update.',
+        },
+        name: {
+          type: 'string',
+          description: 'Updated display name.',
+        },
+        description: {
+          type: 'string',
+          description: 'Updated short description shown on role cards and @Role delegation summaries.',
+        },
+        avatar: {
+          type: 'string',
+          description: 'Updated avatar identifier ("builtin:<id>" or "custom:<filename>").',
+        },
+        accentColor: {
+          type: 'string',
+          enum: [...ROLE_ACCENT_COLORS],
+          description: 'Updated badge accent color.',
+        },
+        adapterId: {
+          type: 'string',
+          description: 'Updated default adapter ID (e.g. "dsh", "codex", "claude-code").',
+        },
+        providerId: {
+          type: 'string',
+          description: 'Updated default provider ID, or empty string "" to clear.',
+        },
+        modelId: {
+          type: 'string',
+          description: 'Updated default model ID, or empty string "" to clear.',
+        },
+        effortId: {
+          type: 'string',
+          description: 'Updated reasoning effort ID, or empty string "" to clear.',
+        },
+        serviceTierId: {
+          type: 'string',
+          description: 'Updated service tier ID, or empty string "" to clear.',
+        },
+        instructions: {
+          type: 'string',
+          description: 'Updated full Markdown role instructions body (without YAML frontmatter).',
+        },
+        reason: {
+          type: 'string',
+          description: 'Short explanation shown in the user confirmation popup describing why this role is being updated.',
+        },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    },
+  },
+] as const
 
 export const ROLE_AVATAR_HTTP_PATH = '/api/codingns/roles/avatar'
 
@@ -199,6 +312,104 @@ export interface RoleInstructionsGenerateRequest {
 export interface RoleInstructionsGenerateResult {
   readonly instructions: string
   readonly model: NativeLlmModel
+}
+
+export type RoleUpdateFieldName =
+  | 'name'
+  | 'description'
+  | 'avatar'
+  | 'accentColor'
+  | 'adapterId'
+  | 'providerId'
+  | 'modelId'
+  | 'effortId'
+  | 'serviceTierId'
+  | 'instructions'
+
+export interface RoleUpdateFieldDiff {
+  readonly field: RoleUpdateFieldName
+  readonly before: string
+  readonly after: string
+}
+
+export interface RoleUpdateApprovalRequest {
+  readonly requestId: string
+  readonly slug: string
+  readonly sessionId?: string
+  readonly adapterId?: string
+  readonly reason?: string
+  readonly before: AgentRole
+  readonly after: AgentRole
+  readonly changes: readonly RoleUpdateFieldDiff[]
+  readonly createdAt: string
+  readonly expiresAt: string
+}
+
+export type RoleUpdateApprovalDecision = 'approve' | 'reject'
+
+export interface RoleUpdateApprovalPendingResult {
+  readonly requests: readonly RoleUpdateApprovalRequest[]
+  readonly revision: number
+}
+
+export interface RoleUpdateApprovalWatchRequest {
+  readonly sinceRevision?: number
+  readonly waitMs?: number
+}
+
+export interface RoleUpdateApprovalResolveRequest {
+  readonly requestId: string
+  readonly decision: RoleUpdateApprovalDecision
+  readonly note?: string
+}
+
+export interface RoleUpdateApprovalResolveResult {
+  readonly resolved: boolean
+  readonly status: 'approved' | 'rejected' | 'not_found'
+  readonly role?: AgentRole
+}
+
+export interface RoleApprovalChangedEvent {
+  readonly type: 'requested' | 'resolved'
+  readonly requestId: string
+  readonly request?: RoleUpdateApprovalRequest
+  readonly outcome?: 'approved' | 'rejected' | 'cancelled' | 'expired'
+}
+
+export interface AgentRoleToolResult {
+  readonly ok: boolean
+  readonly errorCode?: string
+  readonly message?: string
+  readonly [key: string]: unknown
+}
+
+const ROLE_DIFF_FIELDS: readonly RoleUpdateFieldName[] = [
+  'name',
+  'description',
+  'avatar',
+  'accentColor',
+  'adapterId',
+  'providerId',
+  'modelId',
+  'effortId',
+  'serviceTierId',
+  'instructions',
+] as const
+
+/** Compute field-level diffs between the current role and a validated candidate update. */
+export function computeRoleUpdateChanges(
+  before: AgentRole,
+  after: AgentRole,
+): readonly RoleUpdateFieldDiff[] {
+  const diffs: RoleUpdateFieldDiff[] = []
+  for (const field of ROLE_DIFF_FIELDS) {
+    const prev = before[field] ?? ''
+    const next = after[field] ?? ''
+    if (prev !== next) {
+      diffs.push({ field, before: prev, after: next })
+    }
+  }
+  return diffs
 }
 
 export function isValidRoleSlug(value: unknown): value is string {

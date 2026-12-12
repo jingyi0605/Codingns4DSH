@@ -393,7 +393,7 @@ export class RoleStore {
   }
 }
 
-function validateRoleInput(slug: string, input: SaveAgentRoleInput): AgentRole {
+export function validateRoleInput(slug: string, input: SaveAgentRoleInput): AgentRole {
   if (!isValidRoleSlug(slug)) {
     throw new Error(`Invalid role slug "${slug}". Use lowercase letters, numbers, and hyphens.`)
   }
