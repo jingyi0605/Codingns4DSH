@@ -1,8 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AggregateWorkspaceSource, PeerHostWorkspaceSessionSummarySource } from './peer-host-aggregate-service.js'
 
+export interface DshNativeSummaryFilter {
+  readonly isHiddenSession?: (sessionId: string) => boolean
+  readonly isHiddenWorkspace?: (workspaceId: string) => boolean
+}
+
 /** 从 DSH 原生服务结构探测 workspace/session 摘要；不依赖 DSH 私有 TypeScript 类型。 */
-export function createDshNativeSummarySource(ctx: Context | undefined, sessions: { listRemote(signal?: AbortSignal): Promise<readonly unknown[]>; list(): readonly unknown[] } | undefined): PeerHostWorkspaceSessionSummarySource {
+export function createDshNativeSummarySource(
+  ctx: Context | undefined,
+  sessions: { listRemote(signal?: AbortSignal): Promise<readonly unknown[]>; list(): readonly unknown[] } | undefined,
+  filter?: DshNativeSummaryFilter,
+): PeerHostWorkspaceSessionSummarySource {
   const workspaceRegistry = readService(ctx, 'workspaceRegistry')
   const sessionList = sessions?.listRemote !== undefined ? sessions.listRemote.bind(sessions) : undefined
   const available = workspaceRegistry !== undefined || sessionList !== undefined
@@ -19,24 +28,25 @@ export function createDshNativeSummarySource(ctx: Context | undefined, sessions:
     available: true,
     async load(signal) {
       const sessionsValue = sessionList === undefined ? sessions?.list() ?? [] : await sessionList(signal)
-      return buildSummary(readList(workspaceRegistry), sessionsValue)
+      return buildSummary(readList(workspaceRegistry), sessionsValue, filter)
     },
   }
 }
 
-function buildSummary(workspaces: readonly unknown[], sessions: readonly unknown[]): readonly AggregateWorkspaceSource[] {
+function buildSummary(workspaces: readonly unknown[], sessions: readonly unknown[], filter?: DshNativeSummaryFilter): readonly AggregateWorkspaceSource[] {
   const entries = new Map<string, { name: string; path: string; sessions: unknown[] }>()
   for (const raw of workspaces) {
     const value = asRecord(raw)
     const id = readText(value, ['id', 'workspaceId', 'key'])
-    if (id === null) continue
+    if (id === null || filter?.isHiddenWorkspace?.(id) === true) continue
     entries.set(id, { name: readText(value, ['displayName', 'name', 'title']) ?? id, path: readText(value, ['path', 'cwd']) ?? id, sessions: [] })
   }
   for (const raw of sessions) {
     const value = asRecord(raw)
     const id = readText(value, ['id', 'sessionId', 'key'])
-    if (id === null) continue
+    if (id === null || filter?.isHiddenSession?.(id) === true) continue
     const workspaceId = readText(value, ['workspaceId']) ?? readNestedText(value, ['workspace', 'id']) ?? 'default'
+    if (filter?.isHiddenWorkspace?.(workspaceId) === true) continue
     const entry = entries.get(workspaceId) ?? { name: workspaceId === 'default' ? '默认工作区' : workspaceId, path: readText(value, ['cwd']) ?? workspaceId, sessions: [] }
     entry.sessions.push(value)
     entries.set(workspaceId, entry)

@@ -40,6 +40,8 @@ export interface PeerHostRecord {
   readonly configProfile?: string | null
   readonly apiCompatibility: string | null
   readonly fingerprint: string | null
+  /** 远端握手声明的能力集合（如 `peer-host.cross-host-agent`）；旧记录缺省。 */
+  readonly capabilities?: readonly string[]
   readonly lastCheckedAt: number | null
   readonly lastErrorCode: PeerHostErrorCode | null
   /**

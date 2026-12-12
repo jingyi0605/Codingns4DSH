@@ -10,6 +10,13 @@ export const PEER_HOST_HTTP_PROXY_RULES = [
   { prefix: '/api/codingns/peerHost/nativeStreamOpen', methods: ['POST'] },
   { prefix: '/api/codingns/peerHost/nativeStreamNext', methods: ['POST'] },
   { prefix: '/api/codingns/peerHost/nativeStreamClose', methods: ['POST'] },
+  // Spec024: 跨 Host 调用 Agent 所需的受控工作区执行、锚点、会话注册与反向工具中转端点。
+  { prefix: '/api/codingns/peerHost/ensureWorkspaceAnchor', methods: ['POST'] },
+  { prefix: '/api/codingns/peerHost/workspaceTool', methods: ['POST'] },
+  { prefix: '/api/codingns/peerHost/registerCrossHostSession', methods: ['POST'] },
+  { prefix: '/api/codingns/peerHost/unregisterCrossHostSession', methods: ['POST'] },
+  { prefix: '/api/codingns/peerHost/toolRelayPull', methods: ['POST'] },
+  { prefix: '/api/codingns/peerHost/toolRelayReply', methods: ['POST'] },
   // 工作区内的插件 RPC 和 Shell 状态都必须使用目标 Host 的登录态。
   { prefix: '/api/codingns/cli', methods: ['POST'] },
   { prefix: '/api/codingns/git', methods: ['POST'] },

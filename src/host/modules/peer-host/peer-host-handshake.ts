@@ -88,6 +88,7 @@ export class PeerHostHandshakeService {
       configProfile: payload.configProfile ?? null,
       apiCompatibility: payload.apiCompatibility,
       fingerprint: payload.fingerprint,
+      capabilities: [...payload.capabilities],
       lastCheckedAt: this.now(),
       lastErrorCode: null,
     } as const
@@ -116,6 +117,7 @@ export class PeerHostHandshakeService {
       configProfile: current.configProfile ?? null,
       apiCompatibility: current.apiCompatibility,
       fingerprint: current.fingerprint,
+      ...(current.capabilities === undefined ? {} : { capabilities: [...current.capabilities] }),
       lastCheckedAt: this.now(),
       lastErrorCode: null,
     }

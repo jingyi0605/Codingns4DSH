@@ -54,6 +54,7 @@ export interface PeerHostHandshakeUpdate {
   readonly configProfile?: string | null
   readonly apiCompatibility: string | null
   readonly fingerprint: string | null
+  readonly capabilities?: readonly string[]
   readonly lastCheckedAt: number
   readonly lastErrorCode: PeerHostErrorCode | null
 }
@@ -404,10 +405,13 @@ function normalizeStoredRecord(record: PeerHostRecord): PeerHostRecord {
     visibleWorkspaceIds: Array.isArray(record.visibleWorkspaceIds)
       ? record.visibleWorkspaceIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
       : [],
+    ...(Array.isArray(record.capabilities)
+      ? { capabilities: record.capabilities.filter((item): item is string => typeof item === 'string' && item.trim() !== '') }
+      : {}),
   }
 }
 
-function resetHandshake(record: PeerHostRecord): Pick<PeerHostRecord, 'status' | 'pluginId' | 'pluginVersion' | 'dshVersion' | 'hostname' | 'configProfile' | 'apiCompatibility' | 'fingerprint' | 'lastCheckedAt' | 'lastErrorCode'> {
+function resetHandshake(record: PeerHostRecord): Pick<PeerHostRecord, 'status' | 'pluginId' | 'pluginVersion' | 'dshVersion' | 'hostname' | 'configProfile' | 'apiCompatibility' | 'fingerprint' | 'capabilities' | 'lastCheckedAt' | 'lastErrorCode'> {
   return {
     status: 'configured',
     pluginId: null,
@@ -417,6 +421,7 @@ function resetHandshake(record: PeerHostRecord): Pick<PeerHostRecord, 'status' |
     configProfile: null,
     apiCompatibility: null,
     fingerprint: null,
+    capabilities: [],
     lastCheckedAt: null,
     lastErrorCode: null,
   }
@@ -439,6 +444,7 @@ function cloneRecord(record: PeerHostRecord): PeerHostRecord {
     route: record.route.kind === 'lan' ? { ...record.route } : { ...record.route },
     // 数组字段必须复制：调用方拿到的是快照，不能通过引用改到 store 内部状态。
     ...(record.visibleWorkspaceIds === undefined ? {} : { visibleWorkspaceIds: [...record.visibleWorkspaceIds] }),
+    ...(record.capabilities === undefined ? {} : { capabilities: [...record.capabilities] }),
   }
 }
 
