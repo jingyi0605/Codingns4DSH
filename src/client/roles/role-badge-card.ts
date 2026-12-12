@@ -44,8 +44,11 @@ export interface RoleBadgeCardProps {
 }
 
 /**
- * Elevated studio role card with dual-stop accent banner, soft ambient corner glow,
- * framed avatar + Agent brand corner badge, concise 2-line summary, and compact action bar.
+ * 角色卡片：紧凑的两行列表项——头像 + 名称/运行环境 + 一行简介。
+ *
+ * 外观对齐 DSH 设置页的模块卡片：无描边、无阴影、浅灰填充，悬停只加深底色。
+ * 编辑 / 复制 / 删除平时隐藏，悬停或键盘聚焦卡片时出现（触屏设备常显）。
+ * 角色主题色只用名称前的小圆点表达。
  */
 export function RoleBadgeCard(props: RoleBadgeCardProps): ReactElement {
   const { role, labels, preview = false } = props
@@ -53,233 +56,135 @@ export function RoleBadgeCard(props: RoleBadgeCardProps): ReactElement {
   const avatarSrc = roleAvatarUrl(role.avatar)
   const providerLogo = providerIconUrl(role.adapterId)
   const adapterName = role.adapterLabel || role.adapterId
-  const runtimeLabel = role.modelId
-    ? `${role.modelId}${role.effortId ? ` · ${role.effortId}` : ''}`
-    : adapterName
+  const runtimeTitle = [adapterName, role.modelId, role.modelId ? role.effortId : undefined].filter(Boolean).join(' · ')
+  // 有 Agent 图标时，图标已经说明是哪个 Agent，这一行只写模型，避免在卡片宽度内被截断。
+  const runtimeLabel = providerLogo && role.modelId
+    ? [role.modelId, role.effortId].filter(Boolean).join(' · ')
+    : runtimeTitle
   const isFast = role.serviceTierId === 'priority'
+  const interactive = !preview && props.onEdit !== undefined
+  const showActions = !preview && Boolean(props.onEdit || props.onDuplicate || props.onDelete)
+  const description = role.description.trim()
 
   const stopAnd = (handler?: () => void) => (event: MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation()
     handler?.()
   }
 
+  const action = (
+    key: string,
+    label: string | undefined,
+    handler: (() => void) | undefined,
+    icon: ReactElement,
+    danger = false,
+  ): ReactElement | null => (handler && label
+    ? createElement('button', {
+        key,
+        type: 'button',
+        className: 'codingns-role-icon-btn',
+        'data-size': 'sm',
+        ...(danger ? { 'data-tone': 'danger' } : {}),
+        title: label,
+        'aria-label': label,
+        onClick: stopAnd(handler),
+      }, icon)
+    : null)
+
   return createElement('article', {
     className: preview ? 'codingns-role-card codingns-role-card-preview' : 'codingns-role-card',
     'data-codingns-role-card': role.slug || 'draft',
-    onClick: !preview ? props.onEdit : undefined,
-    style: {
-      position: 'relative',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 11,
-      padding: '18px 15px 13px',
-      borderRadius: 15,
-      border: `1px solid color-mix(in srgb, ${palette.accent} 22%, ${dshThemeColor.border})`,
-      background: dshThemeColor.menuBackground,
-      color: dshThemeColor.labelPrimary,
-      minWidth: 0,
-      boxSizing: 'border-box',
-      overflow: 'hidden',
-      boxShadow: preview
-        ? '0 6px 18px rgba(15,23,42,0.06)'
-        : '0 2px 8px rgba(15,23,42,0.04)',
-      cursor: !preview && props.onEdit ? 'pointer' : 'default',
-      transition: 'transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease',
-    },
+    ...(interactive ? { 'data-interactive': '' } : {}),
+    onClick: interactive ? props.onEdit : undefined,
   },
-    // Clean solid top accent bar
-    createElement('div', {
-      'aria-hidden': true,
+    createElement('img', {
+      src: avatarSrc,
+      alt: role.name.trim() || labels.avatarAlt,
       style: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        height: 3.5,
-        background: palette.accent,
+        width: 40,
+        height: 40,
+        flex: '0 0 40px',
+        borderRadius: 'var(--dsw-radius-sm, 8px)',
+        objectFit: 'cover',
+        display: 'block',
+        background: dshThemeColor.cardBackground,
       },
     }),
 
-    // Header: elevated avatar (with Agent corner brand ring) + role title
-    createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 } },
-      createElement('div', { style: { position: 'relative', width: 50, height: 50, flex: '0 0 50px' } },
-        createElement('div', {
-          style: {
-            width: 50,
-            height: 50,
-            borderRadius: 14,
-            overflow: 'hidden',
-            border: `1.5px solid color-mix(in srgb, ${palette.accent} 28%, ${dshThemeColor.border})`,
-            background: dshThemeColor.surfaceSubtle,
-            boxShadow: '0 2px 8px rgba(15,23,42,0.07)',
-          },
-        }, createElement('img', {
-          src: avatarSrc,
-          alt: role.name.trim() || labels.avatarAlt,
-          style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
-        })),
-        providerLogo
-          ? createElement('span', {
-              title: adapterName,
-              style: {
-                position: 'absolute',
-                right: -4,
-                bottom: -4,
-                width: 21,
-                height: 21,
-                borderRadius: '50%',
-                background: dshThemeColor.menuBackground,
-                border: `1.5px solid color-mix(in srgb, ${palette.accent} 32%, ${dshThemeColor.border})`,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 2px 6px rgba(15,23,42,0.16)',
-              },
-            }, createElement('img', {
-              src: providerLogo,
-              alt: '',
-              'aria-hidden': true,
-              style: { width: 13, height: 13, objectFit: 'contain', display: 'block' },
-            }))
-          : null,
-      ),
-      createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: '1 1 auto' } },
+    createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: '1 1 auto' } },
+      // 第一行：主题色圆点 + 名称 + 运行环境；空间不够时先截断运行环境，名称尽量完整。
+      createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+        createElement('span', {
+          'aria-hidden': true,
+          style: { width: 7, height: 7, flex: '0 0 7px', borderRadius: '50%', background: palette.accent },
+        }),
         createElement('strong', {
           title: role.slug ? `${role.name.trim() || labels.untitled} (@${role.slug})` : undefined,
           style: {
-            fontSize: uiFontSize(15),
-            lineHeight: '21px',
-            fontWeight: 650,
-            letterSpacing: '-0.01em',
+            flex: '0 1 auto',
+            minWidth: 0,
+            fontSize: uiFontSize(14),
+            lineHeight: '20px',
+            fontWeight: 600,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           },
         }, role.name.trim() || labels.untitled),
         createElement('span', {
+          title: runtimeTitle,
           style: {
-            width: 24,
-            height: 2.5,
-            borderRadius: 999,
-            background: palette.accent,
-            opacity: 0.72,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            flex: '0 100 auto',
+            minWidth: 0,
+            marginLeft: 4,
+            fontSize: uiFontSize(12),
+            lineHeight: '18px',
+            color: dshThemeColor.labelTertiary,
           },
-        }),
-      ),
-    ),
-
-    // Description (clean 2-line clamp)
-    createElement('p', {
-      style: {
-        margin: 0,
-        fontSize: uiFontSize(12.2),
-        lineHeight: '18px',
-        color: dshThemeColor.labelSecondary,
-        minHeight: 36,
-        display: '-webkit-box',
-        WebkitLineClamp: 2,
-        WebkitBoxOrient: 'vertical',
-        overflow: 'hidden',
-      },
-    }, role.description.trim() || labels.emptyDescription),
-
-    // Single-row compact footer: luminous tinted runtime pill on left, sleek icon actions on right
-    createElement('div', {
-      style: {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 8,
-        paddingTop: 10,
-        borderTop: `1px solid color-mix(in srgb, ${palette.accent} 14%, ${dshThemeColor.border})`,
-        minWidth: 0,
-      },
-    },
-      createElement('span', {
-        title: `${adapterName}${role.modelId ? ` · ${role.modelId}` : ''}`,
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 5,
-          minWidth: 0,
-          maxWidth: '100%',
-          padding: '3px 9px 3px 6px',
-          borderRadius: 999,
-          fontSize: uiFontSize(11.2),
-          fontWeight: 600,
-          background: `color-mix(in srgb, ${palette.accent} 12%, transparent)`,
-          border: `1px solid color-mix(in srgb, ${palette.accent} 24%, transparent)`,
-          color: `color-mix(in srgb, ${palette.accent} 86%, ${dshThemeColor.labelPrimary})`,
         },
-      },
-        providerLogo
-          ? createElement('img', {
-              src: providerLogo,
-              alt: '',
-              'aria-hidden': true,
-              style: { width: 13.5, height: 13.5, flex: '0 0 13.5px', objectFit: 'contain', display: 'block' },
-            })
-          : null,
-        createElement('span', {
-          style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
-        }, runtimeLabel),
-        isFast
-          ? createElement('span', {
-              title: labels.fastShort,
-              style: { display: 'inline-flex', alignItems: 'center', flex: 'none' },
-            }, createElement(BoltIcon, { size: 11 }))
-          : null,
+          providerLogo
+            ? createElement('img', {
+                src: providerLogo,
+                alt: '',
+                'aria-hidden': true,
+                style: { width: 12, height: 12, flex: '0 0 12px', objectFit: 'contain', display: 'block' },
+              })
+            : null,
+          createElement('span', {
+            style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+          }, runtimeLabel),
+          isFast
+            ? createElement('span', {
+                title: labels.fastShort,
+                'aria-label': labels.fastShort,
+                style: { display: 'inline-flex', alignItems: 'center', flex: 'none' },
+              }, createElement(BoltIcon, { size: 11 }))
+            : null,
+        ),
       ),
-
-      !preview && (props.onEdit || props.onDuplicate || props.onDelete)
-        ? createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none' } },
-            props.onEdit && labels.edit
-              ? createElement('button', {
-                  type: 'button',
-                  className: 'codingns-role-icon-btn',
-                  title: labels.edit,
-                  'aria-label': labels.edit,
-                  onClick: stopAnd(props.onEdit),
-                  style: cardIconBtnStyle,
-                }, createElement(EditIcon, { size: 13.5 }))
-              : null,
-            props.onDuplicate && labels.duplicate
-              ? createElement('button', {
-                  type: 'button',
-                  className: 'codingns-role-icon-btn',
-                  title: labels.duplicate,
-                  'aria-label': labels.duplicate,
-                  onClick: stopAnd(props.onDuplicate),
-                  style: cardIconBtnStyle,
-                }, createElement(CopyIcon, { size: 13.5 }))
-              : null,
-            props.onDelete && labels.delete
-              ? createElement('button', {
-                  type: 'button',
-                  className: 'codingns-role-icon-btn codingns-role-icon-btn-danger',
-                  title: labels.delete,
-                  'aria-label': labels.delete,
-                  onClick: stopAnd(props.onDelete),
-                  style: cardIconBtnStyle,
-                }, createElement(TrashIcon, { size: 13.5 }))
-              : null,
-          )
-        : null,
+      // 第二行：简介只显示一行，超出截断，完整内容放在悬停提示里。
+      createElement('p', {
+        title: description || undefined,
+        style: {
+          margin: 0,
+          fontSize: uiFontSize(13),
+          lineHeight: '20px',
+          color: description ? dshThemeColor.labelSecondary : dshThemeColor.labelTertiary,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        },
+      }, description || labels.emptyDescription),
     ),
+
+    showActions
+      ? createElement('div', { className: 'codingns-role-card-actions' },
+          action('edit', labels.edit, props.onEdit, createElement(EditIcon, { size: 14 })),
+          action('duplicate', labels.duplicate, props.onDuplicate, createElement(CopyIcon, { size: 14 })),
+          action('delete', labels.delete, props.onDelete, createElement(TrashIcon, { size: 14 }), true),
+        )
+      : null,
   )
 }
-
-const cardIconBtnStyle = {
-  width: 28,
-  height: 28,
-  padding: 0,
-  borderRadius: 8,
-  border: 'none',
-  background: 'transparent',
-  color: dshThemeColor.labelSecondary,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-  transition: 'background 140ms ease, color 140ms ease, transform 140ms ease',
-} as const

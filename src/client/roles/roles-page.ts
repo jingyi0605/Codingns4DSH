@@ -12,46 +12,19 @@ import { useCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator } f
 import * as agentRolesDictionary from '../locales/agentRoles.js'
 import { providerIconUrl } from '../provider-icons.js'
 import {
+  dshSettingsHeaderStyle,
   dshSettingsPageStyle,
-  dshSettingsPrimaryButtonStyle,
+  dshSettingsSubtitleStyle,
   dshSettingsTitleStyle,
   dshThemeColor,
 } from '../theme.js'
 import { uiFontSize } from '../font-scale.js'
 import { deleteRoleRpc, saveRoleRpc } from './api.js'
-import { FolderIcon, PlusIcon, RefreshIcon, RoleBadgeNavIcon, SearchIcon, SparklesIcon } from './icons.js'
+import { FolderIcon, PlusIcon, RefreshIcon, SearchIcon, SparklesIcon } from './icons.js'
 import { RoleBadgeCard } from './role-badge-card.js'
 import { RoleEditorDrawer } from './role-editor-drawer.js'
+import { ensureRolesStyles } from './roles-styles.js'
 import { refreshAgentRoles, useAgentRoles } from './store.js'
-
-const ROLES_STYLE_ID = 'codingns4dsh-roles-style'
-
-function ensureRolesStyles(): void {
-  if (typeof document === 'undefined') return
-  const existing = document.querySelector(`style[data-plugin-css="${ROLES_STYLE_ID}"]`)
-  const css = [
-    '.codingns-role-card:not(.codingns-role-card-preview):hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(15,23,42,.10)!important}',
-    '.codingns-role-icon-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(99,102,241,.10))!important;color:var(--dsw-alias-label-primary,inherit)!important}',
-    '.codingns-role-icon-btn-danger:hover:not(:disabled){background:color-mix(in srgb,#e11d48 12%,transparent)!important;color:#e11d48!important}',
-    '.codingns-role-avatar-tile{transition:transform 140ms ease,box-shadow 140ms ease,border-color 140ms ease}',
-    '.codingns-role-avatar-tile:hover{transform:translateY(-1px) scale(1.04)}',
-    '.codingns-role-swatch{transition:transform 140ms ease,box-shadow 140ms ease}',
-    '.codingns-role-swatch:hover{transform:scale(1.12)}',
-    '.codingns-role-input:focus,.codingns-role-input:focus-within{outline:none;border-color:#4f46e5!important;box-shadow:0 0 0 3px color-mix(in srgb,#4f46e5 16%,transparent)!important}',
-    '.codingns-role-primary-btn{transition:transform 140ms ease,box-shadow 140ms ease,filter 140ms ease}',
-    '.codingns-role-primary-btn:hover:not(:disabled){filter:brightness(1.05);transform:translateY(-1px)}',
-    '.codingns-role-primary-btn:disabled{opacity:.52;cursor:not-allowed}',
-  ].join('')
-  if (existing !== null) {
-    existing.textContent = css
-    return
-  }
-  const style = document.createElement('style')
-  style.dataset.plugin = 'codingns4dsh'
-  style.dataset.pluginCss = ROLES_STYLE_ID
-  style.textContent = css
-  document.head.appendChild(style)
-}
 
 export interface RolesPageProps {
   readonly rpc: CodingNsRpcClient
@@ -160,116 +133,46 @@ export function RolesPage(props: RolesPageProps): ReactElement {
     }
   }
 
+  const iconButton = (key: string, label: string, onClick: () => void, icon: ReactElement): ReactElement => createElement('button', {
+    key,
+    type: 'button',
+    className: 'codingns-role-icon-btn',
+    disabled: !enabled,
+    title: label,
+    'aria-label': label,
+    onClick,
+  }, icon)
+
   return createElement('section', {
     'data-codingns-roles-page': '',
-    style: { ...dshSettingsPageStyle, display: 'flex', flexDirection: 'column', gap: 16 },
+    style: { ...dshSettingsPageStyle, gap: 16 },
   },
-    // Clean Studio Header Card (solid surface + solid jewel accent)
-    createElement('header', {
-      style: {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 14,
-        padding: '15px 18px',
-        borderRadius: 16,
-        border: `1px solid ${dshThemeColor.border}`,
-        background: dshThemeColor.menuBackground,
-        boxShadow: '0 2px 10px rgba(15,23,42,0.04)',
-      },
-    },
-      createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 } },
-        createElement('span', {
-          'aria-hidden': true,
-          style: {
-            width: 38,
-            height: 38,
-            borderRadius: 11,
-            flex: '0 0 38px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: '#4f46e5',
-            color: '#ffffff',
-            boxShadow: '0 2px 8px rgba(79,70,229,0.24)',
-          },
-        }, createElement(RoleBadgeNavIcon, { size: 19 })),
-        createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
-          createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-            createElement('h1', { style: { ...dshSettingsTitleStyle, margin: 0, letterSpacing: '-0.015em' } }, t('roles.pageTitle')),
-            createElement('span', {
-              style: {
-                padding: '2px 8px',
-                borderRadius: 999,
-                fontSize: uiFontSize(11),
-                fontWeight: 650,
-                background: 'color-mix(in srgb, #4f46e5 14%, transparent)',
-                border: '1px solid color-mix(in srgb, #4f46e5 26%, transparent)',
-                color: `color-mix(in srgb, #4f46e5 85%, ${dshThemeColor.labelPrimary})`,
-              },
-            }, String(state.roles.length)),
-          ),
-          createElement('span', {
-            style: {
-              fontSize: uiFontSize(12.2),
-              color: dshThemeColor.labelSecondary,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            },
-          }, t('roles.pageSubtitleCompact')),
-        ),
+    // 页头：与凭据管理等设置页一致，标题 + 说明在左，操作在右，下方一条细分隔线。
+    createElement('header', { style: headerStyle },
+      createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
+        createElement('h1', { style: dshSettingsTitleStyle }, t('roles.pageTitle')),
+        createElement('p', { style: { ...dshSettingsSubtitleStyle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          t('roles.pageSubtitleCompact')),
       ),
-
-      createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, flex: 'none' } },
+      createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' } },
         state.directory
-          ? createElement('button', {
-              type: 'button',
-              className: 'codingns-role-icon-btn',
-              disabled: !enabled,
-              title: t('roles.directoryCopyTitle', { path: state.directory }),
-              'aria-label': t('roles.directoryCopyTitle', { path: state.directory }),
-              onClick: () => { void copyText(state.directory, t('roles.directoryCopied')) },
-              style: toolbarIconBtnStyle,
-            }, createElement(FolderIcon, { size: 15 }))
+          ? iconButton('folder', t('roles.directoryCopyTitle', { path: state.directory }),
+              () => { void copyText(state.directory, t('roles.directoryCopied')) },
+              createElement(FolderIcon, { size: 16 }))
           : null,
+        iconButton('ai', t('roles.copyAiCreatePrompt'),
+          () => { void copyText(buildAiCreateRolePrompt(state.directory, localeCode, t), t('roles.aiPromptCopied')) },
+          createElement(SparklesIcon, { size: 16 })),
+        iconButton('refresh', t('roles.refresh'),
+          () => { void refreshAgentRoles(props.rpc, { force: true, locale: localeCode }) },
+          createElement(RefreshIcon, { size: 16 })),
         createElement('button', {
           type: 'button',
-          className: 'codingns-role-icon-btn',
-          disabled: !enabled,
-          title: t('roles.copyAiCreatePrompt'),
-          'aria-label': t('roles.copyAiCreatePrompt'),
-          onClick: () => { void copyText(buildAiCreateRolePrompt(state.directory, localeCode, t), t('roles.aiPromptCopied')) },
-          style: toolbarIconBtnStyle,
-        }, createElement(SparklesIcon, { size: 15 })),
-        createElement('button', {
-          type: 'button',
-          className: 'codingns-role-icon-btn',
-          disabled: !enabled,
-          title: t('roles.refresh'),
-          'aria-label': t('roles.refresh'),
-          onClick: () => { void refreshAgentRoles(props.rpc, { force: true, locale: localeCode }) },
-          style: toolbarIconBtnStyle,
-        }, createElement(RefreshIcon, { size: 15 })),
-        createElement('button', {
-          type: 'button',
-          className: 'codingns-role-primary-btn',
+          className: 'codingns-role-btn',
+          'data-variant': 'primary',
           disabled: !enabled,
           onClick: () => setEditingRole(null),
-          style: {
-            ...dshSettingsPrimaryButtonStyle,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            padding: '7px 14px',
-            borderRadius: 10,
-            border: 'none',
-            background: '#4f46e5',
-            color: '#ffffff',
-            fontWeight: 600,
-            boxShadow: '0 2px 8px rgba(79,70,229,0.24)',
-            whiteSpace: 'nowrap',
-          },
+          style: { marginLeft: 8 },
         },
           createElement(PlusIcon, { size: 14 }),
           createElement('span', null, t('roles.newRoleShort')),
@@ -277,48 +180,39 @@ export function RolesPage(props: RolesPageProps): ReactElement {
       ),
     ),
 
-    // Disabled state
     !enabled
-      ? createElement('div', {
-          role: 'status',
-          style: {
-            padding: 20,
-            borderRadius: 10,
-            border: `1px solid ${dshThemeColor.border}`,
-            fontSize: uiFontSize(13),
-            color: dshThemeColor.labelSecondary,
-          },
-        }, t('roles.disabledHint'))
+      ? createElement('div', { role: 'status', className: 'codingns-role-note' }, t('roles.disabledHint'))
       : null,
 
-    // Sleek search + Provider-logo filter toolbar
+    // 工具条：搜索 + 按 Agent 筛选
     enabled
       ? createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' } },
-          createElement('div', { className: 'codingns-role-input', style: searchBoxStyle },
-            createElement('span', { style: { color: dshThemeColor.labelTertiary, display: 'inline-flex', flex: 'none' } },
-              createElement(SearchIcon, { size: 14 })),
+          createElement('label', { className: 'codingns-role-search' },
+            createElement(SearchIcon, { size: 14 }),
             createElement('input', {
               type: 'search',
               value: query,
               placeholder: t('roles.searchPlaceholder'),
+              'aria-label': t('roles.searchPlaceholder'),
               onChange: (event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value),
-              style: searchInputStyle,
             }),
           ),
           usedAdapters.length > 1
-            ? createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+            ? createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4 } },
                 createElement('button', {
                   type: 'button',
+                  className: 'codingns-role-pill',
+                  'aria-pressed': adapterFilter === 'all',
                   onClick: () => setAdapterFilter('all'),
-                  style: filterPillStyle(adapterFilter === 'all'),
                 }, t('roles.filterAll')),
                 ...usedAdapters.map((id) => {
                   const logo = providerIconUrl(id)
                   return createElement('button', {
                     key: id,
                     type: 'button',
+                    className: 'codingns-role-pill',
+                    'aria-pressed': adapterFilter === id,
                     onClick: () => setAdapterFilter(id),
-                    style: filterPillStyle(adapterFilter === id),
                   },
                     logo
                       ? createElement('img', {
@@ -333,60 +227,59 @@ export function RolesPage(props: RolesPageProps): ReactElement {
                 }),
               )
             : null,
+          state.loaded && state.roles.length > 0
+            ? createElement('span', { className: 'codingns-role-hint', style: { marginLeft: 'auto' } },
+                filteredRoles.length === state.roles.length
+                  ? t('roles.countTotal', { total: state.roles.length })
+                  : t('roles.countFiltered', { count: filteredRoles.length, total: state.roles.length }))
+            : null,
         )
       : null,
 
-    // Compact Diagnostics / Error / Status banner
     enabled && state.diagnostics.length > 0
-      ? createElement('div', {
-          role: 'alert',
-          style: {
-            padding: '7px 11px',
-            borderRadius: 8,
-            border: `1px solid ${dshThemeColor.error}`,
-            fontSize: uiFontSize(12),
-            color: dshThemeColor.error,
-          },
-        }, t('roles.diagnosticsWarning', {
-          count: state.diagnostics.length,
-          details: state.diagnostics.map((item) => `${item.file}: ${item.reason}`).join('; '),
-        }))
+      ? createElement('div', { role: 'alert', className: 'codingns-role-note', 'data-tone': 'error' },
+          t('roles.diagnosticsWarning', {
+            count: state.diagnostics.length,
+            details: state.diagnostics.map((item) => `${item.file}: ${item.reason}`).join('; '),
+          }))
       : null,
     enabled && state.error
-      ? createElement('div', { role: 'alert', style: { fontSize: uiFontSize(12.5), color: dshThemeColor.error } },
+      ? createElement('div', { role: 'alert', className: 'codingns-role-note', 'data-tone': 'error' },
           t('roles.loadFailed', { error: state.error }))
       : null,
     enabled && notice
       ? createElement('div', {
           role: notice.kind === 'error' ? 'alert' : 'status',
-          style: {
-            padding: '7px 11px',
-            borderRadius: 8,
-            border: `1px solid ${notice.kind === 'error' ? dshThemeColor.error : dshThemeColor.success}`,
-            fontSize: uiFontSize(12),
-            color: notice.kind === 'error' ? dshThemeColor.error : dshThemeColor.labelPrimary,
-          },
+          className: 'codingns-role-note',
+          'data-tone': notice.kind === 'error' ? 'error' : 'success',
         }, notice.text)
       : null,
 
-    // Gallery Grid
+    // 角色卡片网格
     enabled
       ? (!state.loaded
-          ? createElement('div', { role: 'status', style: emptyContainerStyle }, t('roles.loading'))
+          ? createElement('div', { role: 'status', className: 'codingns-role-empty' },
+              createElement('span', { className: 'codingns-role-hint' }, t('roles.loading')))
           : filteredRoles.length === 0
-            ? createElement('div', { style: emptyContainerStyle },
-                createElement('strong', { style: { fontSize: uiFontSize(14), color: dshThemeColor.labelPrimary } },
+            ? createElement('div', { className: 'codingns-role-empty' },
+                createElement('strong', { style: { fontSize: uiFontSize(14), fontWeight: 500, color: dshThemeColor.labelPrimary } },
                   state.roles.length === 0 ? t('roles.emptyTitle') : t('roles.emptySearchTitle')),
-                createElement('span', { style: { fontSize: uiFontSize(12), color: dshThemeColor.labelSecondary } },
+                createElement('span', { style: { fontSize: uiFontSize(13), color: dshThemeColor.labelSecondary } },
                   state.roles.length === 0 ? t('roles.emptyHint') : t('roles.emptySearchHint')),
+                state.roles.length === 0
+                  ? createElement('button', {
+                      type: 'button',
+                      className: 'codingns-role-btn',
+                      'data-variant': 'outline',
+                      onClick: () => setEditingRole(null),
+                      style: { marginTop: 10 },
+                    },
+                      createElement(PlusIcon, { size: 14 }),
+                      createElement('span', null, t('roles.newRoleShort')),
+                    )
+                  : null,
               )
-            : createElement('div', {
-                style: {
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(248px, 1fr))',
-                  gap: 12,
-                },
-              },
+            : createElement('div', { className: 'codingns-role-grid' },
                 ...filteredRoles.map((role) => createElement(RoleBadgeCard, {
                   key: role.slug,
                   role: {
@@ -431,74 +324,14 @@ export function RolesPage(props: RolesPageProps): ReactElement {
   )
 }
 
-const toolbarIconBtnStyle = {
-  width: 32,
-  height: 32,
-  padding: 0,
-  borderRadius: 9,
-  border: `1px solid color-mix(in srgb, #4f46e5 14%, ${dshThemeColor.border})`,
-  background: dshThemeColor.menuBackground,
-  color: dshThemeColor.labelSecondary,
-  display: 'inline-flex',
+const headerStyle = {
+  ...dshSettingsHeaderStyle,
+  flexDirection: 'row' as const,
   alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-  transition: 'background 140ms ease, color 140ms ease, border-color 140ms ease',
-} as const
-
-const searchBoxStyle = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  flex: '1 1 220px',
-  maxWidth: 340,
-  height: 35,
-  padding: '0 12px',
-  borderRadius: 11,
-  border: `1px solid ${dshThemeColor.border}`,
-  background: dshThemeColor.menuBackground,
-  boxSizing: 'border-box' as const,
-  transition: 'border-color 140ms ease, box-shadow 140ms ease',
-}
-
-const searchInputStyle = {
-  flex: '1 1 auto',
-  minWidth: 0,
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  color: dshThemeColor.labelPrimary,
-  fontSize: uiFontSize(12.5),
-  padding: 0,
-}
-
-function filterPillStyle(active: boolean) {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 5,
-    padding: '5px 11px',
-    borderRadius: 999,
-    border: `1px solid ${active ? 'color-mix(in srgb, #4f46e5 44%, transparent)' : dshThemeColor.border}`,
-    background: active ? 'color-mix(in srgb, #4f46e5 12%, transparent)' : dshThemeColor.menuBackground,
-    color: active ? `color-mix(in srgb, #4f46e5 88%, ${dshThemeColor.labelPrimary})` : dshThemeColor.labelSecondary,
-    fontSize: uiFontSize(12),
-    fontWeight: active ? 600 : 500,
-    cursor: 'pointer',
-    transition: 'background 140ms ease, border-color 140ms ease, color 140ms ease',
-  } as const
-}
-
-const emptyContainerStyle = {
-  padding: 28,
-  borderRadius: 12,
-  border: `1px dashed ${dshThemeColor.border}`,
-  textAlign: 'center' as const,
-  display: 'flex',
-  flexDirection: 'column' as const,
-  gap: 6,
-  alignItems: 'center',
-  color: dshThemeColor.labelSecondary,
+  justifyContent: 'space-between',
+  gap: 16,
+  paddingBottom: 16,
+  borderBottom: `0.5px solid var(--dsw-alias-border-l2, ${dshThemeColor.border})`,
 }
 
 function translatePrompt(
