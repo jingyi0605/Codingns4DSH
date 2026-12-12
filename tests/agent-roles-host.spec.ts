@@ -249,7 +249,7 @@ test('all 36 built-in avatars inline as data URIs and adapter image generator ca
 
   const dir = await mkdtemp(join(tmpdir(), 'codingns-roles-adapter-img-'))
   try {
-    const store = new RoleStore({ directory: dir })
+    const store = new RoleStore({ stateDir: dir })
     let receivedPrompt = ''
     const fakeRunner = {
       getAdapterDisplayName: (adapterId: string) => (adapterId === 'doubao' ? 'Doubao App' : adapterId),
