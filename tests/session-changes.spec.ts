@@ -143,6 +143,30 @@ test('原生事件没有文件路径时回退读取会话 JSONL', async () => {
   }
 })
 
+test('原生事件没有文件路径时不会翻进 Session 内部的 Context 代理', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codingns-session-context-'))
+  try {
+    // 模拟 cordis Context：读取未注入的属性直接抛错。
+    const context = new Proxy(new (class FakeContext {})(), {
+      get: (target, prop) => {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop)
+        throw new Error(`cannot get property "${String(prop)}" without inject`)
+      },
+    })
+    class FakeSession {
+      ctx = context
+      meta = { nested: { owner: context } }
+      snapshotEvents() { return [] }
+    }
+    const result = await readSessionChangedFiles({
+      nativeSessions: { get: () => new FakeSession() },
+    }, 'session-with-context', root)
+    assert.deepEqual(result.paths, [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('Session changes recover persisted Grok display titles without counting reads or failed edits', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codingns-session-grok-titles-'))
   try {

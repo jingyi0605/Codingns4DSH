@@ -540,17 +540,48 @@ function addPath(value: string, workspaceRoot: string | null, paths: Set<string>
   paths.add(normalized)
 }
 
+/**
+ * 在会话对象里找 JSONL 日志路径。
+ *
+ * 顶层可能是 DSH 的 Session 类实例，只读它自己的几个字段；往下递归只进普通数据对象。
+ * Session 内部挂着 cordis Context 代理，读取未注入的属性会直接抛
+ * `cannot get property "x" without inject`，所以类实例、代理一律不往里翻。
+ */
 function findJsonlReference(value: unknown, depth = 0): string | undefined {
   if (depth > 5 || !isRecord(value)) return undefined
+  if (depth > 0 && !isPlainObject(value)) return undefined
   for (const key of ['rawStoreRef', 'jsonlPath', 'sessionPath', 'filePath']) {
-    const candidate = value[key]
+    const candidate = safeRead(value, key)
     if (typeof candidate === 'string' && /\.jsonl(?:\.zstd)?$/u.test(candidate.trim())) return candidate.trim()
   }
-  for (const nested of Object.values(value)) {
+  let nestedValues: unknown[]
+  try {
+    nestedValues = Object.values(value)
+  } catch {
+    return undefined
+  }
+  for (const nested of nestedValues) {
     const result = findJsonlReference(nested, depth + 1)
     if (result !== undefined) return result
   }
   return undefined
+}
+
+function isPlainObject(value: Record<string, unknown>): boolean {
+  try {
+    const prototype: unknown = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+  } catch {
+    return false
+  }
+}
+
+function safeRead(value: Record<string, unknown>, key: string): unknown {
+  try {
+    return value[key]
+  } catch {
+    return undefined
+  }
 }
 
 function sessionIdentity(value: unknown): string | undefined {
