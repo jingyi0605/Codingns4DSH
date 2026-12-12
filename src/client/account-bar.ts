@@ -209,6 +209,8 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
     anchor.style.order = wide ? '1' : '2'
   }
 
+  let mountedButton: HTMLButtonElement | null = null
+
   const renderAll = (): void => {
     if (disposed || rendering) return
     rendering = true
@@ -216,6 +218,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
     try {
       scan()
       const button = root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
+      mountedButton = button
       if (button !== null) renderButton(button)
     } finally {
       rendering = false
@@ -225,7 +228,10 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
 
   const observerCallback = (): void => {
     if (disposed || rendering || renderQueued) return
-    const button = root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
+    const button = mountedButton !== null && mountedButton.isConnected
+      ? mountedButton
+      : root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
+    mountedButton = button
     if (button !== null && button.parentElement !== null && matchForAccountContainer(button.parentElement) !== null) return
     renderQueued = true
     queueMicrotask(() => {

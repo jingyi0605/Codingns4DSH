@@ -27,6 +27,18 @@ export function startPeerHostConnectionButton(options: PeerHostConnectionButtonO
   const t = resolveCodingNsTranslator(options.locale)
   let disposed = false
   let observer: MutationObserver | undefined
+  let mountedButton: HTMLButtonElement | null = null
+  let mountedAnchor: Element | null = null
+  let mountedParent: Element | null = null
+  let scanFrame: number | undefined
+  let scanQueued = false
+  const clearScheduledScan = (): void => {
+    if (scanFrame !== undefined) {
+      dom.defaultView?.cancelAnimationFrame?.(scanFrame)
+      scanFrame = undefined
+    }
+    scanQueued = false
+  }
   const scan = (): void => {
     if (disposed) return
     const account = dom.querySelector<HTMLButtonElement>('button[data-codingns-account-button]')
@@ -35,7 +47,12 @@ export function startPeerHostConnectionButton(options: PeerHostConnectionButtonO
     const match = resolveSettingsAnchor((selector) => dom.querySelector<HTMLElement>(selector))
     const anchor = account ?? (match === null ? null : match.node)
     const parent = account?.parentElement ?? (match === null ? null : settingsAnchorContainer(match))
-    if (parent === null || parent === undefined) return
+    if (parent === null || parent === undefined) {
+      mountedButton = null
+      mountedAnchor = null
+      mountedParent = null
+      return
+    }
     let button = parent.querySelector<HTMLButtonElement>(`button[${PEER_HOST_BUTTON_ATTRIBUTE}]`)
     if (button === null) {
       button = createPeerHostButton(dom, t)
@@ -47,15 +64,47 @@ export function startPeerHostConnectionButton(options: PeerHostConnectionButtonO
       })
       parent.insertBefore(button, anchor?.nextSibling ?? null)
     }
+    mountedButton = button
+    mountedAnchor = anchor
+    mountedParent = parent
   }
-  observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(scan)
+  const scheduleScan = (): void => {
+    if (disposed || scanFrame !== undefined || scanQueued) return
+    if (
+      mountedButton !== null
+      && mountedButton.isConnected
+      && mountedParent !== null
+      && mountedButton.parentElement === mountedParent
+      && (mountedAnchor === null || mountedAnchor.isConnected)
+    ) {
+      return
+    }
+    const requestFrame = dom.defaultView?.requestAnimationFrame
+    if (typeof requestFrame === 'function') {
+      scanFrame = requestFrame(() => {
+        scanFrame = undefined
+        scan()
+      })
+      return
+    }
+    scanQueued = true
+    queueMicrotask(() => {
+      scanQueued = false
+      scan()
+    })
+  }
+  observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(scheduleScan)
   observer?.observe(dom.documentElement, { childList: true, subtree: true })
   scan()
   return {
     dispose() {
       if (disposed) return
       disposed = true
+      clearScheduledScan()
       observer?.disconnect()
+      mountedButton = null
+      mountedAnchor = null
+      mountedParent = null
       dom.querySelectorAll<HTMLElement>(`button[${PEER_HOST_BUTTON_ATTRIBUTE}]`).forEach((node) => node.remove())
     },
   }
