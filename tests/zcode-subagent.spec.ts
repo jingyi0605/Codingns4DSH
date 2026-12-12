@@ -197,6 +197,60 @@ test('状态归一化不把未知取值当成成功', () => {
   assert.equal(normalizeSubagentStatus(''), 'unknown')
 })
 
+test('按父会话和调用 ID 关联工作流图，用实际节点归组，不为未启动的参与者借用结果', () => {
+  const { path, db } = fixture()
+  try {
+    db.exec(`ALTER TABLE dwf_run ADD COLUMN tool_call_id TEXT;
+      UPDATE dwf_run SET tool_call_id='mine', status='running';
+      INSERT INTO dwf_actor(run_id,site_id,ordinal,name,time_created,time_updated) VALUES('dwfrun-1','actor#4',1,'等待分配',1,1);
+      INSERT INTO dwf_node VALUES(4,'dwfrun-1','ask#3',1,'ask','actor#1',1,1,'{}','running',NULL,NULL,71,72);`)
+    const add = db.prepare('INSERT INTO part VALUES(?,?,?,?,?,?)')
+    for (const [id, call, title, parent] of [['a', 'other', '别的运行', PARENT], ['b', 'mine', '别的会话', 'other'], ['c', 'mine', '当前运行', PARENT]] as const) {
+      const causalityGraph = {
+        phases: [{ id: 'first', name: title }, { id: 'second', name: '收尾' }],
+        steps: [{ id: 'ask#1', phase: 'first' }, { id: 'ask#2', phase: 'first' }, { id: 'ask#3', phase: 'second' }, { id: 'report#1', phase: 'second' }],
+      }
+      add.run(id, 'parent-msg', parent, 40, 40, JSON.stringify({ type: 'tool', callID: call, state: { metadata: { display: { causalityGraph } } } }))
+    }
+    const header = readZcodeSubagents(path, [PARENT], 'header')
+    const workflow = header.runs[0]!
+    assert.deepEqual(workflow.phases.map(p => p.name), ['当前运行', '收尾'])
+    assert.deepEqual(workflow.agents.map(a => a.phase), ['second', 'first', 'second', 'actor#4'])
+    assert.deepEqual(workflow.phases.map(p => [p.status, p.done, p.total]), [['failed', 0, 1], ['running', 1, 2]])
+    const unstarted = readZcodeSubagentDetail(path, [PARENT], workflow.agents[3]!.id)
+    assert.equal(unstarted.agent.status, 'unknown')
+    assert.equal(unstarted.agent.result, '')
+    assert.equal(unstarted.agent.prompt, '')
+    assert.equal(workflow.artifacts.length, 0)
+    assert.ok(!JSON.stringify(header).includes('SUBAGENT-OK-42'))
+    const menu = readZcodeSubagents(path, [PARENT], 'catalog')
+    assert.equal(menu.runs[0]?.artifacts[0]?.name, 'workflow-report.md')
+    assert.deepEqual(menu.runs[0]?.phases, workflow.phases)
+    const first = workflow.agents[0]!
+    const detail = readZcodeSubagentDetail(path, [PARENT], first.id)
+    assert.equal(detail.agent.phase, 'second')
+    assert.equal(detail.entries.length, 4)
+    db.exec("UPDATE dwf_run SET status='cancelled'; UPDATE session SET last_outcome=NULL WHERE id='sess_wf_1'")
+    assert.equal(readZcodeSubagentDetail(path, [PARENT], first.id).agent.status, 'cancelled')
+    db.exec("UPDATE session SET last_outcome='interrupted' WHERE id='sess_wf_1'")
+    assert.equal(readZcodeSubagentDetail(path, [PARENT], first.id).agent.status, 'interrupted')
+    db.exec("UPDATE session SET parent_id='unrelated' WHERE id='sess_wf_1'")
+    assert.throws(() => readZcodeSubagentDetail(path, [PARENT], first.id), /does not belong/u)
+  } finally { db.close() }
+})
+
+test('工作流参与者没有明确完成的节点时保留真实状态', () => {
+  const { path, db } = fixture()
+  try {
+    db.exec("UPDATE dwf_run SET status='running'")
+    for (const [source, expected] of [['queued', 'pending'], ['unrecognized', 'unknown'], ['canceled', 'cancelled'], ['error', 'failed'], ['interrupted', 'interrupted'], ['success', 'completed']]) {
+      db.prepare('UPDATE dwf_node SET status=? WHERE id=1').run(source!)
+      const run = readZcodeSubagents(path, [PARENT]).runs.find(item => item.kind === 'workflow')
+      assert.equal(run?.agents[0]?.status, expected)
+    }
+  } finally { db.close() }
+})
+
 test('普通子代理未结算且仍有更新显示运行中，旧记录保持未知', () => {
   const { path, db } = fixture()
   try {

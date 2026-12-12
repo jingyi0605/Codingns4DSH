@@ -21,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { ZCODE_WORKFLOW_ACTIVE_STATUSES } from '../../shared/contracts/zcode-workflow.js'
 import {
   normalizeSubagentStatus,
+  subagentIsTerminal,
   type ZcodeSubagentArtifact,
   type ZcodeSubagentCursor,
   type ZcodeSubagentDetail,
@@ -219,61 +220,92 @@ function readDwfNodes(db: DatabaseSync, runId: string): DwfNodeRow[] {
   }))
 }
 
-/** 参与者的节点集合：先按 actor 精确匹配，再退回同站点，最后退回整轮节点。 */
+/** Never assign the rest of a run's results to an actor that has not started. */
 function nodesForActor(nodes: readonly DwfNodeRow[], siteId: string, ordinal: number): DwfNodeRow[] {
   const exact = nodes.filter(node => node.actorSiteId === siteId && node.actorOrdinal === ordinal)
-  if (exact.length > 0) return exact
-  const sameSite = nodes.filter(node => node.siteId === siteId)
-  if (sameSite.length > 0) return sameSite
-  return [...nodes]
+  return exact.length ? exact : nodes.filter(node => !node.actorSiteId && node.siteId === siteId && node.ordinal === ordinal)
 }
 
-/** 阶段：优先工作流图的阶段表，否则按节点 siteId 顺序分组（界面只用来分行）。 */
-function readRunPhases(db: DatabaseSync, runId: string, nodes: readonly DwfNodeRow[]): ZcodeSubagentRun['phases'] {
-  const graph = readRunGraph(db, runId)
-  const phases = Array.isArray(graph.phases) ? graph.phases.map(object) : []
-  if (phases.length > 0) {
-    const steps = Array.isArray(graph.steps) ? graph.steps.map(object) : []
-    return phases.map((phase, index) => {
-      const id = text(phase.id, 160) || `phase-${String(index)}`
-      const total = steps.filter(step => text(step.phase, 160) === id).length
-      return { id, name: text(phase.name, 300) || id, status: 'completed', done: total, total }
-    })
+/** A parent can launch many unrelated workflows. Correlate each graph by its tool call,
+ * scanning the parent's parts once. Older databases without call IDs use their own nodes. */
+function readRunGraphs(db: DatabaseSync, runs: readonly Row[]): Map<string, Row> {
+  const graphs = new Map<string, Row>()
+  const calls = new Map<string, Map<string, string>>()
+  for (const run of runs) {
+    const parent = text(run.parent_session_id, 200), call = text(run.tool_call_id, 400)
+    if (!parent || !call) continue
+    const byCall = calls.get(parent) ?? new Map<string, string>()
+    byCall.set(call, text(run.id, 200))
+    calls.set(parent, byCall)
   }
-  const grouped = new Map<string, DwfNodeRow[]>()
-  for (const node of nodes) grouped.set(node.siteId, [...grouped.get(node.siteId) ?? [], node])
-  return [...grouped.entries()].slice(0, 60).map(([siteId, owned]) => {
-    const failed = owned.some(node => node.status === 'failed')
-    const running = owned.some(node => node.status === 'running')
-    return {
-      id: siteId,
-      name: owned.find(node => node.label !== '')?.label ?? siteId,
-      status: failed ? 'failed' : running ? 'running' : 'completed',
-      done: owned.filter(node => node.status === 'completed').length,
-      total: owned.length,
+  for (const [parent, byCall] of calls) {
+    const rows = db.prepare(`SELECT json_extract(data,'$.callID') AS call_id,
+        substr(json_extract(data,'$.state.metadata.display.causalityGraph'),1,262144) AS graph
+      FROM part WHERE session_id=? AND instr(data,'causalityGraph')>0 AND json_valid(data)
+        AND json_extract(data,'$.type')='tool' AND json_extract(data,'$.callID') IN (${[...byCall].map(() => '?').join(',')})
+      ORDER BY time_created DESC LIMIT 80`).all(parent, ...byCall.keys())
+    for (const row of rows) {
+      const id = byCall.get(text(row.call_id, 400))
+      if (id && !graphs.has(id) && row.graph) graphs.set(id, json(row.graph))
     }
-  })
+  }
+  return graphs
 }
 
-/** 原生工作流阶段图存在发起工具的部件里；缺失时返回空图而不是报错。 */
-function readRunGraph(db: DatabaseSync, runId: string): Row {
-  try {
-    const row = db.prepare(`SELECT json_extract(p.data,'$.state.metadata.display.causalityGraph') AS graph
-      FROM part p WHERE p.session_id IN (SELECT parent_session_id FROM dwf_run WHERE id=?)
-        AND json_valid(p.data) AND p.data LIKE '%causalityGraph%' LIMIT 1`).get(runId)
-    return json(row?.graph)
-  } catch { return {} }
+type AgentStatus = ZcodeSubagentSummary['status']
+function combinedStatus(states: readonly AgentStatus[]): AgentStatus {
+  if (!states.length) return 'unknown'
+  return (['running', 'pending', 'failed', 'interrupted', 'cancelled', 'unknown'] as const)
+    .find(state => states.includes(state)) ?? 'completed'
+}
+
+function runLayout(graph: Row, nodes: readonly DwfNodeRow[]) {
+  const phases = new Map<string, string>()
+  const stepPhase = new Map<string, string>(), lanePhase = new Map<string, string>()
+  for (const phase of Array.isArray(graph.phases) ? graph.phases.map(object) : []) {
+    const id = text(phase.id, 160)
+    if (id) phases.set(id, text(phase.name, 300) || id)
+  }
+  for (const step of Array.isArray(graph.steps) ? graph.steps.map(object) : []) {
+    const id = text(step.id, 200), lane = text(step.lane, 200), phase = text(step.phase, 160)
+    if (!phases.has(phase)) continue
+    if (id) stepPhase.set(id, phase)
+    if (lane && !lanePhase.has(lane)) lanePhase.set(lane, phase)
+  }
+  if (!phases.size) for (const node of nodes) {
+    if (!phases.has(node.siteId) && phases.size < 60) phases.set(node.siteId, node.label || node.siteId)
+    stepPhase.set(node.siteId, node.siteId)
+  }
+  return {
+    // Actors may be reused across phases. Show one row in the running phase, otherwise its first phase.
+    phase(site: string, owned: readonly DwfNodeRow[]): string {
+      const active = owned.find(node => normalizeSubagentStatus(node.status) === 'running' && stepPhase.has(node.siteId))
+      const first = active ?? owned.find(node => stepPhase.has(node.siteId))
+      return first ? stepPhase.get(first.siteId)! : lanePhase.get(site) ?? site
+    },
+    groups(agents: readonly ZcodeSubagentSummary[]): ZcodeSubagentRun['phases'] {
+      return [...phases].map(([id, name]) => {
+        const states = agents.filter(agent => agent.phase === id).map(agent => agent.status)
+        return { id, name, status: combinedStatus(states), done: states.filter(s => s === 'completed').length, total: states.length }
+      })
+    },
+  }
 }
 
 function dwfActorSummary(
   actor: Row, nodes: readonly DwfNodeRow[], session: SessionRow | undefined, tokens: number | null,
-  artifacts: ZcodeSubagentArtifact[], agentId: string, runId: string,
+  artifacts: ZcodeSubagentArtifact[], agentId: string, runId: string, runStatus: string, phase: string,
 ): ZcodeSubagentSummary {
-  const statusText = nodes.some(node => node.status === 'running')
-    ? 'running'
-    : nodes.some(node => node.status === 'failed') ? 'failed' : nodes.length > 0 ? 'completed' : text(actor.status, 40)
+  const states = nodes.map(node => normalizeSubagentStatus(node.status))
+  let status = states.length ? combinedStatus(states) : normalizeSubagentStatus(session?.outcome ?? '')
+  const parent = normalizeSubagentStatus(runStatus)
+  // A cancelled run can leave its last native node marked running forever.
+  if ((status === 'running' || status === 'pending') && subagentIsTerminal(parent)) {
+    const child = normalizeSubagentStatus(session?.outcome ?? '')
+    status = subagentIsTerminal(child) ? child : parent === 'completed' ? 'unknown' : parent
+  }
   const created = number(actor.time_created) || session?.createdAt || 0
-  const updated = number(actor.time_updated) || session?.updatedAt || created
+  const updated = Math.max(created, number(actor.time_updated), session?.updatedAt ?? 0, ...nodes.map(node => node.updatedAt))
   const lastNode = nodes.at(-1)
   const siteId = text(actor.site_id, 200)
   return {
@@ -282,22 +314,27 @@ function dwfActorSummary(
     // 实测 `dwf_node.input_json` 基本为空（只有 world-read 带 op/args），
     // 因此参与者名（修复员/复测员/撰写员）才是稳定的步骤标题。
     title: text(actor.name, 300) || siteId || agentId,
-    status: normalizeSubagentStatus(statusText === '' ? session?.outcome ?? '' : statusText),
+    status,
     subagentType: '',
     model: text(actor.resolved_model, 300),
     createdAt: created,
     updatedAt: updated,
     runId,
     activityId: `${siteId}:${String(number(actor.ordinal))}`,
-    phase: siteId,
+    phase,
     callPath: siteId,
     prompt: nodes.map(node => node.label).filter(label => label !== '').join('\n').slice(0, 4000),
     result: lastNode?.result ?? '',
     error: nodes.find(node => node.error !== '')?.error ?? '',
     tokens,
-    durationMs: updated > created ? updated - created : 0,
+    durationMs: elapsed(created, updated, status),
     artifacts,
   }
+}
+
+function elapsed(created: number, updated: number, status: ZcodeSubagentSummary['status']): number {
+  if (created <= 0) return 0
+  return Math.max(0, (status === 'running' ? Date.now() : updated) - created)
 }
 
 /** 内建子代理（没有工作流归属）的最小摘要。 */
@@ -324,7 +361,7 @@ function sessionSummary(session: SessionRow, tokens: number | null, artifacts: Z
     result: '',
     error: '',
     tokens,
-    durationMs: session.createdAt > 0 && session.updatedAt >= session.createdAt ? session.updatedAt - session.createdAt : 0,
+    durationMs: elapsed(session.createdAt, session.updatedAt, status),
     artifacts,
   }
 }
@@ -340,104 +377,117 @@ function readSubagentType(title: string): string {
  * 分组：每个 `dwf_run` 一组（参与者来自 `dwf_actor`，各自带上子会话的正文/用量/产物），
  * 内建 `Agent` 工具开出的子代理合成一个 `native` 组。
  */
-export function readZcodeSubagents(databasePath: string, parentSessionIds: readonly string[]): ZcodeSubagentSnapshot {
+export function readZcodeSubagents(databasePath: string, parentSessionIds: readonly string[], view: 'full' | 'catalog' | 'header' = 'full'): ZcodeSubagentSnapshot {
   let opened: { db: DatabaseSync; columns: ReadonlySet<string> } | null
   try { opened = openReadOnly(databasePath) } catch (error) {
     return { available: false, reason: error instanceof Error && error.message === 'schema-unsupported' ? 'schema-unsupported' : 'database-unavailable', runs: [], hasMore: false }
   }
   if (opened === null) return { available: false, reason: 'database-missing', runs: [], hasMore: false }
-  const { db, columns } = opened
-  try {
-    const ids = [...new Set(parentSessionIds.filter(id => SESSION_ID.test(id)))].slice(0, 2)
-    if (ids.length === 0) return { available: true, reason: null, runs: [], hasMore: false }
-    const allSessions = readSessionRows(db, columns, ids)
-    const sessions = allSessions.slice(0, 400)
-    const byId = new Map(sessions.map(session => [session.id, session]))
-    const runRows = db.prepare(`SELECT id,name,status,spent_tokens,resumed_from,result_json,failure_json,time_created,time_updated
-      FROM dwf_run WHERE parent_session_id IN (${ids.map(() => '?').join(',')})
-      ORDER BY CASE WHEN lower(trim(status)) IN (${ZCODE_WORKFLOW_ACTIVE_STATUSES.map(status => `'${status}'`).join(',')}) THEN 0 ELSE 1 END,time_created DESC LIMIT 21`).all(...ids)
-    const runs: ZcodeSubagentRun[] = []
-    for (const runRow of runRows.slice(0, 20)) {
-      const runId = text(runRow.id, 200)
-      const allNodes = readDwfNodes(db, runId)
-      const nodes = allNodes.slice(0, 500)
-      const actorRows = db.prepare(`SELECT site_id,ordinal,name,resolved_model,session_id,time_created,time_updated
-        FROM dwf_actor WHERE run_id=? ORDER BY id LIMIT 201`).all(runId)
-      const agents = actorRows.slice(0, 200).flatMap((actor, index): ZcodeSubagentSummary[] => {
-        const childId = text(actor.session_id, 200)
-        const session = childId === '' ? undefined : byId.get(childId)
-        // 参与者还没有子会话（排队/未启动）时也保留，否则步骤树会缺行。
-        if (childId !== '' && session === undefined) return []
-        const agentId = `wf:${runId}:${text(actor.site_id, 200)}#${String(number(actor.ordinal))}:${String(index)}`
-        const owned = nodesForActor(nodes, text(actor.site_id, 200), number(actor.ordinal))
-        const summary = dwfActorSummary(actor, owned, session, readAgentTokens(db, childId), readAgentArtifacts(db, childId, agentId), agentId, runId)
-        const outcome = readAgentOutcome(db, childId)
-        return [{ ...summary, result: summary.result || outcome.result, error: summary.error || outcome.error }]
-      })
-      const status = text(runRow.status, 60)
-      runs.push({
-        id: runId,
-        kind: 'workflow',
-        name: text(runRow.name, 300) || runId,
-        status,
-        createdAt: number(runRow.time_created),
-        updatedAt: number(runRow.time_updated),
-        currentPhase: '',
-        tokens: number(runRow.spent_tokens) > 0 ? number(runRow.spent_tokens) : (agents.some(agent => agent.tokens !== null) ? agents.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0) : null),
-        result: preview(runRow.result_json, 4000),
-        error: preview(runRow.failure_json, 2000),
-        resumedFrom: text(runRow.resumed_from, 200),
-        agents,
-        artifacts: agents.flatMap(agent => agent.artifacts).slice(0, ARTIFACT_LIMIT),
-        phases: readRunPhases(db, runId, nodes),
-        truncated: agents.length < actorRows.length || allNodes.length > 500 || allSessions.length > 400,
-      })
-    }
-    const nativeSessions = sessions.filter(session => session.taskType === 'subagent_child')
-    if (nativeSessions.length > 0) {
-      const agents = nativeSessions.slice(0, 200).map((session): ZcodeSubagentSummary => {
-        const agentId = `sa:${session.id}`
-        const outcome = readAgentOutcome(db, session.id)
-        return {
-          ...sessionSummary(session, readAgentTokens(db, session.id), readAgentArtifacts(db, session.id, agentId), agentId),
-          model: readAgentModel(db, session.id),
-          prompt: session.title.slice(0, 4000),
-          result: outcome.result,
-          error: outcome.error,
-        }
-      })
-      const active = agents.filter(agent => agent.status === 'running' || agent.status === 'pending').length
-      const failed = agents.filter(agent => agent.status === 'failed').length
-      const oldest = agents.reduce((min, agent) => Math.min(min, agent.createdAt), Number.MAX_SAFE_INTEGER)
-      runs.push({
-        id: `native:${ids[0]!}`,
-        kind: 'native',
-        name: '',
-        status: active > 0 ? 'running' : failed > 0 ? 'failed' : agents.every(agent => agent.status === 'completed') ? 'completed' : agents.find(agent => agent.status !== 'completed')?.status ?? 'unknown',
-        createdAt: oldest === Number.MAX_SAFE_INTEGER ? 0 : oldest,
-        updatedAt: agents.reduce((max, agent) => Math.max(max, agent.updatedAt), 0),
-        currentPhase: '',
-        tokens: agents.some(agent => agent.tokens !== null) ? agents.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0) : null,
-        result: '',
-        error: '',
-        resumedFrom: '',
-        agents,
-        artifacts: agents.flatMap(agent => agent.artifacts).slice(0, ARTIFACT_LIMIT),
-        phases: [],
-        truncated: nativeSessions.length > agents.length,
-      })
-    }
-    return { available: true, reason: null, runs, hasMore: runRows.length > 20 || allSessions.length > 400 }
-  } finally { try { db.close() } catch { /* 只读句柄关闭失败不影响结果 */ } }
+  try { return projectAgents(opened, parentSessionIds, view).snapshot }
+  finally { opened.db.close() }
 }
 
-function resolveWorkflowChildSession(db: DatabaseSync, parentIds: readonly string[], runId: string, actorId: string): string {
-  const [siteId, ordinal] = actorId.split(':')
-  if (siteId === undefined || ordinal === undefined) return ''
-  const row = db.prepare(`SELECT a.session_id AS child FROM dwf_actor a JOIN dwf_run r ON r.id=a.run_id
-    WHERE a.run_id=? AND a.site_id=? AND a.ordinal=? AND r.parent_session_id IN (${parentIds.map(() => '?').join(',')})`)
-    .get(runId, siteId, Number(ordinal), ...parentIds)
-  return text(row?.child, 200)
+/** For details, verify ownership and read the child in the same transaction. Scanning
+ * sibling messages, errors and artifacts would make a single row as costly as the entire menu. */
+function projectAgents(
+  { db, columns }: { db: DatabaseSync; columns: ReadonlySet<string> }, parentSessionIds: readonly string[],
+  view: 'full' | 'catalog' | 'header', target?: string,
+): { snapshot: ZcodeSubagentSnapshot; childId: string } {
+  const ids = [...new Set(parentSessionIds.filter(id => SESSION_ID.test(id)))].slice(0, 2)
+  let targetId = ''
+  if (!ids.length) return { snapshot: { available: true, reason: null, runs: [], hasMore: false }, childId: '' }
+  const allSessions = readSessionRows(db, columns, ids)
+  const sessions = allSessions.slice(0, 400)
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const callColumn = db.prepare('PRAGMA table_info(dwf_run)').all().some(row => row.name === 'tool_call_id')
+    ? 'tool_call_id' : "'' AS tool_call_id"
+  const runRows = target?.startsWith('sa:') ? [] : db.prepare(`SELECT id,parent_session_id,${callColumn},name,status,spent_tokens,resumed_from,
+      substr(result_json,1,6001) AS result_json,substr(failure_json,1,4001) AS failure_json,time_created,time_updated
+    FROM dwf_run WHERE parent_session_id IN (${ids.map(() => '?').join(',')})
+    ORDER BY CASE WHEN lower(trim(status)) IN (${ZCODE_WORKFLOW_ACTIVE_STATUSES.map(status => `'${status}'`).join(',')}) THEN 0 ELSE 1 END,time_created DESC LIMIT 21`).all(...ids)
+  const runs: ZcodeSubagentRun[] = []
+  const selected = runRows.slice(0, 20).filter(run => !target || target.startsWith('wf:' + text(run.id, 200) + ':'))
+  const graphs = readRunGraphs(db, selected)
+  for (const runRow of selected) {
+    const runId = text(runRow.id, 200)
+    const status = text(runRow.status, 60)
+    const allNodes = readDwfNodes(db, runId)
+    const nodes = allNodes.slice(0, 500)
+    const layout = runLayout(graphs.get(runId) ?? {}, nodes)
+    const actorRows = db.prepare(`SELECT site_id,ordinal,name,resolved_model,session_id,time_created,time_updated
+      FROM dwf_actor WHERE run_id=? ORDER BY id LIMIT 201`).all(runId)
+    const agents = actorRows.slice(0, 200).flatMap((actor, index): ZcodeSubagentSummary[] => {
+      const childId = text(actor.session_id, 200)
+      const session = childId === '' ? undefined : byId.get(childId)
+      // 参与者还没有子会话（排队/未启动）时也保留，否则步骤树会缺行。
+      if (childId && (!session || session.parentId !== runRow.parent_session_id || session.taskType !== 'workflow_child')) return []
+      const agentId = `wf:${runId}:${text(actor.site_id, 200)}#${String(number(actor.ordinal))}:${String(index)}`
+      if (target && target !== agentId) return []
+      if (target) targetId = childId
+      const site = text(actor.site_id, 200)
+      const owned = nodesForActor(nodes, site, number(actor.ordinal))
+      const summary = dwfActorSummary(actor, owned, session, readAgentTokens(db, childId),
+        view === 'header' ? [] : readAgentArtifacts(db, childId, agentId), agentId, runId, status, layout.phase(site, owned))
+      if (view !== 'full') return [{ ...summary, prompt: '', result: '', error: summary.error.slice(0, 240) }]
+      const outcome = readAgentOutcome(db, childId)
+      return [{ ...summary, result: summary.result || outcome.result, error: summary.error || outcome.error }]
+    })
+    const phases = layout.groups(agents)
+    runs.push({
+      id: runId,
+      kind: 'workflow',
+      name: text(runRow.name, 300) || runId,
+      status,
+      createdAt: number(runRow.time_created),
+      updatedAt: number(runRow.time_updated),
+      currentPhase: phases.find(phase => phase.status === 'running')?.name ?? '',
+      tokens: number(runRow.spent_tokens) > 0 ? number(runRow.spent_tokens) : (agents.some(agent => agent.tokens !== null) ? agents.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0) : null),
+      result: preview(runRow.result_json, 4000),
+      error: preview(runRow.failure_json, 2000),
+      resumedFrom: text(runRow.resumed_from, 200),
+      agents,
+      artifacts: agents.flatMap(agent => agent.artifacts).slice(0, ARTIFACT_LIMIT),
+      phases,
+      truncated: agents.length < actorRows.length || allNodes.length > 500 || allSessions.length > 400,
+    })
+  }
+  const nativeSessions = sessions.filter(session => session.taskType === 'subagent_child')
+  const visible = nativeSessions.slice(0, 200).filter(session => !target || target === 'sa:' + session.id)
+  if (visible.length > 0) {
+    const agents = visible.map((session): ZcodeSubagentSummary => {
+      const agentId = `sa:${session.id}`
+      if (target) targetId = session.id
+      const outcome = view === 'full' ? readAgentOutcome(db, session.id) : { result: '', error: '' }
+      return {
+        ...sessionSummary(session, readAgentTokens(db, session.id), view === 'header' ? [] : readAgentArtifacts(db, session.id, agentId), agentId),
+        model: readAgentModel(db, session.id),
+        prompt: view === 'full' ? session.title.slice(0, 4000) : '',
+        result: outcome.result,
+        error: outcome.error,
+      }
+    })
+    const active = agents.filter(agent => agent.status === 'running' || agent.status === 'pending').length
+    const failed = agents.filter(agent => agent.status === 'failed').length
+    const oldest = agents.reduce((min, agent) => Math.min(min, agent.createdAt), Number.MAX_SAFE_INTEGER)
+    runs.push({
+      id: `native:${ids[0]!}`,
+      kind: 'native',
+      name: '',
+      status: active > 0 ? 'running' : failed > 0 ? 'failed' : agents.every(agent => agent.status === 'completed') ? 'completed' : agents.find(agent => agent.status !== 'completed')?.status ?? 'unknown',
+      createdAt: oldest === Number.MAX_SAFE_INTEGER ? 0 : oldest,
+      updatedAt: agents.reduce((max, agent) => Math.max(max, agent.updatedAt), 0),
+      currentPhase: '',
+      tokens: agents.some(agent => agent.tokens !== null) ? agents.reduce((sum, agent) => sum + (agent.tokens ?? 0), 0) : null,
+      result: '',
+      error: '',
+      resumedFrom: '',
+      agents,
+      artifacts: agents.flatMap(agent => agent.artifacts).slice(0, ARTIFACT_LIMIT),
+      phases: [],
+      truncated: nativeSessions.length > agents.length,
+    })
+  }
+  return { snapshot: { available: true, reason: null, runs, hasMore: runRows.length > 20 || allSessions.length > 400 }, childId: targetId }
 }
 
 /** 单个参与者的正文时间线；分页与工作流参与者读取器同一套游标。 */
@@ -448,16 +498,13 @@ export function readZcodeSubagentDetail(
   options: { cursor?: ZcodeSubagentCursor } = {},
 ): ZcodeSubagentDetail {
   if (!AGENT_ID.test(agentId) || agentId.length > 400) throw new Error('Invalid subagent request')
-  const snapshot = readZcodeSubagents(databasePath, parentIds)
-  const agent = snapshot.runs.flatMap(run => run.agents).find(candidate => candidate.id === agentId)
-  if (agent === undefined) throw new Error('Subagent does not belong to this session')
-  const ids = [...new Set(parentIds.filter(id => SESSION_ID.test(id)))].slice(0, 2)
-  const db = new DatabaseSync(databasePath, { readOnly: true })
+  const opened = openReadOnly(databasePath)
+  if (!opened) throw new Error('Subagent does not belong to this session')
+  const { db } = opened
   try {
-    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN')
-    const sessionId = agent.id.startsWith('sa:')
-      ? agent.id.slice(3)
-      : resolveWorkflowChildSession(db, ids, agent.runId, agent.activityId)
+    const { snapshot, childId: sessionId } = projectAgents(opened, parentIds, 'full', agentId)
+    const agent = snapshot.runs.flatMap(run => run.agents).find(candidate => candidate.id === agentId)
+    if (!agent) throw new Error('Subagent does not belong to this session')
     if (sessionId === '') return { agent, entries: [], nextCursor: null }
     const cursor = options.cursor
     const pagination = cursor === undefined ? '' : 'AND (p.time_created < ? OR (p.time_created = ? AND p.id < ?))'
