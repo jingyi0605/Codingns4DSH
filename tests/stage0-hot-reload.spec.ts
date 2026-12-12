@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -327,28 +327,158 @@ test('重连后的新图会刷新；离开页面取消刷新并关闭事件流',
   assert.equal(browser.closed(), 1)
 })
 
-test('Stage0 HMR 桥复用目标运行时的官方 Host transport 并注入刷新脚本', unixOnly, async () => {
-  const fixture = createFixture()
-  const previous = process.env.CODINGNS4DSH_STAGE0_LAUNCHER
+test('Stage0 HMR 桥自包含监听产物变化、注册 SSE 通道并注入刷新脚本', unixOnly, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codingns-stage0-client-hmr-'))
+  const bundlePath = join(root, 'bundle.js')
+  writeFileSync(bundlePath, 'console.log("v1")\n')
+  const initialStat = statSync(bundlePath)
+  const disposers: Array<() => void> = []
+  const graphListeners = new Set<() => void>()
+  const rebuiltListeners = new Set<(id: string, rev: string) => void>()
+  const rebuiltCalls: string[] = []
+  let currentRev = 'rev-v1'
+  let registeredRoute: { kind: string; path: string; handler: (req: any, res: any) => void } | undefined
+  let routeDisposed = false
+  let injectListener: ((table: any[]) => void) | undefined
+
+  const clientModules = {
+    graph: () => ({
+      rev: currentRev,
+      entries: [{ id: packageId, rev: currentRev, config: { secretShouldNotLeak: true } }],
+    }),
+    artifactBaseline: (id: string) => id === packageId
+      ? { path: bundlePath, mtimeMs: initialStat.mtimeMs, ctimeMs: initialStat.ctimeMs, size: initialStat.size }
+      : undefined,
+    rebuilt: (id: string) => {
+      statSync(bundlePath)
+      rebuiltCalls.push(id)
+      currentRev = `rev-v${rebuiltCalls.length + 1}`
+      for (const listener of rebuiltListeners) listener(id, currentRev)
+      for (const listener of graphListeners) listener()
+      return currentRev
+    },
+    onGraphChanged: (listener: () => void) => {
+      graphListeners.add(listener)
+      return () => { graphListeners.delete(listener) }
+    },
+    onRebuilt: (listener: (id: string, rev: string) => void) => {
+      rebuiltListeners.add(listener)
+      return () => { rebuiltListeners.delete(listener) }
+    },
+  }
+
+  const webServer = {
+    register(route: { kind: string; path: string; handler: (req: any, res: any) => void }) {
+      registeredRoute = route
+      return () => { routeDisposed = true }
+    },
+  }
+
+  const ctx = {
+    clientModules,
+    webServer,
+    logger: { warn: () => {} },
+    effect(callback: () => () => void) {
+      const dispose = callback()
+      disposers.push(dispose)
+    },
+    on(event: string, listener: (table: any[]) => void) {
+      assert.equal(event, 'webserver/index-inject')
+      injectListener = listener
+    },
+  } as any
+
   try {
-    const pkg = join(fixture.root, 'node_modules/@deepseek-ai/dsh-client-hmr')
-    mkdirSync(pkg, { recursive: true })
-    writeFileSync(join(pkg, 'package.json'), '{"type":"module","exports":"./index.js"}')
-    writeFileSync(join(pkg, 'index.js'), 'export function apply(ctx, config) { ctx.transportConfig = config }')
-    process.env.CODINGNS4DSH_STAGE0_LAUNCHER = fixture.launcher
-    const { apply } = await import(pathToFileURL(join(repositoryRoot, 'scripts/stage0-client-hmr.mjs')).href)
-    let inject: (table: unknown[]) => void
-    const ctx = { on(event: string, listener: typeof inject) { assert.equal(event, 'webserver/index-inject'); inject = listener } } as any
-    await apply(ctx)
-    assert.deepEqual(ctx.transportConfig, { pollIntervalMs: 500 })
+    const { apply, EVENTS_ENDPOINT } = await import(pathToFileURL(join(repositoryRoot, 'scripts/stage0-client-hmr.mjs')).href)
+    await apply(ctx, { pollIntervalMs: 20 })
+
+    assert.equal(registeredRoute?.kind, 'exact')
+    assert.equal(registeredRoute?.path, EVENTS_ENDPOINT)
+    assert.equal(EVENTS_ENDPOINT, '/plugins/events')
+    assert.ok(injectListener)
+
     const table: any[] = []
-    inject(table)
+    injectListener(table)
     assert.equal(table[0].kind, 'script')
+    assert.equal(table[0].placement, 'head')
     assert.equal(table[0].text, reloadScript)
+
+    // Non-GET/HEAD method returns 405.
+    let postStatus = 0
+    let postEnded = false
+    registeredRoute!.handler(
+      { method: 'POST' },
+      { writeHead(status: number) { postStatus = status }, end() { postEnded = true } },
+    )
+    assert.equal(postStatus, 405)
+    assert.equal(postEnded, true)
+
+    // HEAD responds with SSE headers and ends immediately.
+    let headStatus = 0
+    let headHeaders: Record<string, string> | undefined
+    let headEnded = false
+    registeredRoute!.handler(
+      { method: 'HEAD' },
+      {
+        writeHead(status: number, headers: Record<string, string>) { headStatus = status; headHeaders = headers },
+        end() { headEnded = true },
+      },
+    )
+    assert.equal(headStatus, 200)
+    assert.equal(headHeaders?.['content-type'], 'text/event-stream')
+    assert.equal(headEnded, true)
+
+    // GET streams initial graph frame (without plugin config) and subsequent rebuilt frames.
+    const chunks: string[] = []
+    const resListeners = new Map<string, () => void>()
+    let destroyed = false
+    const sseRes = {
+      writableEnded: false,
+      destroyed: false,
+      writeHead(status: number, headers: Record<string, string>) {
+        assert.equal(status, 200)
+        assert.equal(headers['content-type'], 'text/event-stream')
+      },
+      write(chunk: string) { chunks.push(chunk) },
+      on(event: string, listener: () => void) { resListeners.set(event, listener) },
+      destroy() { destroyed = true; this.destroyed = true },
+    }
+    registeredRoute!.handler({ method: 'GET' }, sseRes)
+    assert.equal(chunks[0], ': connected\n\n')
+    assert.deepEqual(JSON.parse(chunks[1].replace(/^data: /u, '')), {
+      type: 'graph',
+      graph: { entries: [{ id: packageId, rev: 'rev-v1' }] },
+    })
+
+    // Simulate a bundle rebuild on disk and verify poll triggers clientModules.rebuilt + SSE push.
+    writeFileSync(bundlePath, 'console.log("v2-updated-bundle")\n')
+    for (let attempt = 0; attempt < 40 && rebuiltCalls.length < 1; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.deepEqual(rebuiltCalls, [packageId])
+    const frames = chunks.slice(2).map((chunk) => JSON.parse(chunk.replace(/^data: /u, '')))
+    assert.ok(frames.some((frame) => frame.type === 'rebuilt' && frame.id === packageId && frame.rev === 'rev-v2'))
+
+    // Simulate transient ENOENT during atomic replace and verify recovery on next poll.
+    rmSync(bundlePath)
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    writeFileSync(bundlePath, 'console.log("v3-recovered")\n')
+    for (let attempt = 0; attempt < 40 && rebuiltCalls.length < 2; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.deepEqual(rebuiltCalls, [packageId, packageId])
+
+    // Disposing effects tears down route, listeners, timers, and active SSE connections.
+    for (const dispose of disposers) dispose()
+    assert.equal(routeDisposed, true)
+    assert.equal(destroyed, true)
+    assert.equal(graphListeners.size, 0)
+    assert.equal(rebuiltListeners.size, 0)
   } finally {
-    if (previous === undefined) delete process.env.CODINGNS4DSH_STAGE0_LAUNCHER
-    else process.env.CODINGNS4DSH_STAGE0_LAUNCHER = previous
-    rmSync(fixture.root, { recursive: true, force: true })
+    for (const dispose of disposers) {
+      try { dispose() } catch {}
+    }
+    rmSync(root, { recursive: true, force: true })
   }
 })
 
