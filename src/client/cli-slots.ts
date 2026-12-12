@@ -47,6 +47,7 @@ import { uiFontSize } from './font-scale.js'
 import { DSH_NATIVE_SESSION_ADAPTER_ID, supportsSessionTranslation } from '../shared/contracts/session-translation.js'
 import { supportsCrossHostAdapter } from '../shared/contracts/cross-host-agent.js'
 import { getCrossHostBinding } from './cross-host-bindings-store.js'
+import { useCrossHostAgentHost, type CrossHostAgentHostState } from './cross-host-agent-selector.js'
 import { readNativeTranslationDefault, subscribeNativeTranslationDefault } from './native-translation-default.js'
 import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-model-translation-menu.js'
 import { MagpieModelTag } from './magpie-model-tag.js'
@@ -168,6 +169,7 @@ function installComposerStyles(): void {
     '.codingns4dsh-agent-trigger:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)}',
     '.codingns4dsh-agent-option:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)!important}',
     '.codingns4dsh-agent-option[data-selected="true"]{background:color-mix(in srgb,currentColor 10%,transparent)!important}',
+    '.codingns4dsh-agent-host-heading:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)!important}',
     // 模型搜索与内置 DSH 模型选择器（ui-model-selection 的 ModelSelect）使用同一套
     // 结构与令牌：固定在菜单顶部、透明无边框的 12px 输入框，右侧 24px 圆形清除按钮，
     // 下方模型分组独立滚动。内联样式无法表达 :hover/:focus-within，因此放在这里。
@@ -496,8 +498,10 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   const [catalogRetry, setCatalogRetry] = useState(0)
   const [open, setOpen] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
+  const [hostMenuOpen, setHostMenuOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const locked = isSessionLocked(session)
+  const crossHost = useCrossHostAgentHost(sessionId, props.locale)
 
   useDismissOnOutsidePointer(rootRef, open, () => setOpen(false))
 
@@ -509,7 +513,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   }, [props.rpc, sessionId, catalogRetry])
 
   useEffect(() => { if (locked) setOpen(false) }, [locked])
-  useEffect(() => { if (!open) setPickerQuery('') }, [open])
+  useEffect(() => { if (!open) { setPickerQuery(''); setHostMenuOpen(false) } }, [open])
 
   const current = agents.find((agent) => agent.id === selection.adapterId) ?? agents[0]!
   const cachedRoleSnapshot = sessionId !== undefined && !selections.has(sessionId)
@@ -563,6 +567,9 @@ function AgentSlot(props: CliSlotProps): ReactElement {
 
   const triggerLabel = activeRoleSnapshot?.name ?? current.name
   const currentIcon = activeRoleSnapshot ? roleAvatarUrl(activeRoleSnapshot.avatar) : providerIconUrl(current.id)
+  // Agent 运行在其他 Peerhost 上时，名称用该 Peerhost 的配色，一眼看出它不在本机。
+  const hostColor = crossHost?.remote === true ? crossHost.color : undefined
+  const triggerLabelStyle = hostColor === undefined ? agentTriggerLabelStyle : { ...agentTriggerLabelStyle, color: hostColor }
   const triggerIconStyle = activeRoleSnapshot
     ? { ...agentTriggerIconStyle, objectFit: 'cover' as const, borderRadius: 5 }
     : applyProviderIconShape(current.id, agentTriggerIconStyle)
@@ -571,6 +578,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     ref: rootRef,
     style: agentRootStyle,
     'data-codingns-agent': selection.adapterId,
+    ...(crossHost === null ? {} : { 'data-codingns-agent-host': crossHost.currentHostId }),
     ...(activeRoleSnapshot ? { 'data-codingns-role': activeRoleSnapshot.slug } : {}),
     ...(roleComposer.accentColor !== undefined ? { [ROLE_ACCENT_ATTR]: roleComposer.accentColor } : {}),
     ...(roleComposer.working ? { [ROLE_WORKING_ATTR]: 'true' } : {}),
@@ -579,7 +587,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
       currentIcon === undefined
         ? createElement(ProviderIconFallback, { name: triggerLabel, size: 20 })
         : createElement('img', { src: currentIcon, alt: '', 'aria-hidden': true, style: triggerIconStyle }),
-      createElement('span', { className: 'codingns4dsh-agent-label', style: agentTriggerLabelStyle }, triggerLabel),
+      createElement('span', { className: 'codingns4dsh-agent-label', style: triggerLabelStyle }, triggerLabel),
       createElement(NativeDropdownChevron, { open, locked }),
     ),
     open && !locked && createElement('div', { role: 'menu', 'aria-label': t('cli.selectAgent'), style: agentMenuStyle },
@@ -639,7 +647,19 @@ function AgentSlot(props: CliSlotProps): ReactElement {
           ),
         )
       }),
-      visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
+      crossHost !== null
+        ? createElement(AgentHostHeading, {
+            key: 'agent-host-heading',
+            title: t('roles.pickerGroupAgents'),
+            hostLabel: t('peerHost.crossHostAgentHostLabel'),
+            hint: crossHost.errorMessage ?? t('peerHost.crossHostSelectHint'),
+            switchingLabel: t('peerHost.crossHostSwitching'),
+            state: crossHost,
+            open: hostMenuOpen,
+            onToggle: () => setHostMenuOpen((value) => !value),
+            onSelect: (hostId) => { setHostMenuOpen(false); setOpen(false); void crossHost.select(hostId) },
+          })
+        : visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
       ...visibleAgents.map((agent) => {
         const selected = selection.roleSlug === undefined && agent.id === selection.adapterId
         const crossHostUnsupported = sessionId !== undefined && getCrossHostBinding(sessionId) !== undefined && !supportsCrossHostAdapter(agent.id)
@@ -659,6 +679,65 @@ function AgentSlot(props: CliSlotProps): ReactElement {
       visibleRoles.length === 0 && visibleAgents.length === 0 && createElement('div', {
         style: { padding: '8px 10px', fontSize: uiFontSize(12), color: dshThemeColor.labelSecondary },
       }, t('roles.pickerNoResults')),
+    ),
+  )
+}
+
+/**
+ * Agent 下拉里的「Agent」分组标题。
+ *
+ * 配置了其他 Peerhost 时，标题右侧显示当前执行主机，点击后就地展开主机列表，
+ * 选择后在该主机上新建会话。没有其他 Peerhost 时不会使用这个组件。
+ */
+function AgentHostHeading(props: {
+  readonly title: string
+  readonly hostLabel: string
+  readonly hint: string
+  readonly switchingLabel: string
+  readonly state: CrossHostAgentHostState
+  readonly open: boolean
+  readonly onToggle: () => void
+  readonly onSelect: (hostId: CrossHostAgentHostState['currentHostId']) => void
+}): ReactElement {
+  const { state } = props
+  const interactive = state.canSwitch
+  return createElement(Fragment, null,
+    createElement('button', {
+      type: 'button',
+      className: 'codingns4dsh-agent-host-heading',
+      'aria-label': props.hostLabel,
+      'aria-haspopup': 'menu',
+      'aria-expanded': props.open,
+      'data-codingns-cross-host-heading': state.currentHostId,
+      disabled: !interactive,
+      title: props.hint,
+      onClick: props.onToggle,
+      style: { ...agentHostHeadingStyle, cursor: interactive ? 'pointer' : 'default' },
+    },
+      createElement('span', { style: { flex: '1 1 auto', textAlign: 'left' as const } }, props.title),
+      createElement('span', { 'aria-hidden': true, style: { ...agentHostDotStyle, backgroundColor: state.color } }),
+      createElement('span', { style: { ...agentHostNameStyle, color: state.color } }, state.busy ? props.switchingLabel : state.currentName),
+      interactive && createElement(NativeDropdownChevron, { open: props.open }),
+    ),
+    state.errorMessage !== null && createElement('div', { role: 'alert', style: agentHostErrorStyle }, state.errorMessage),
+    props.open && interactive && createElement('div', { role: 'menu', 'aria-label': props.hostLabel, style: { padding: '0 0 4px' } },
+      ...state.choices.map((choice) => createElement('button', {
+        key: choice.hostId,
+        type: 'button',
+        className: 'codingns4dsh-agent-option',
+        role: 'menuitemradio',
+        'aria-checked': choice.current,
+        'data-selected': String(choice.current),
+        'data-cross-host-option': choice.hostId,
+        disabled: choice.disabled,
+        onClick: () => props.onSelect(choice.hostId),
+        style: { ...agentOptionStyle, minHeight: 32, cursor: choice.disabled ? 'not-allowed' : 'pointer', opacity: choice.disabled && !choice.current ? 0.5 : 1 },
+      },
+        createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, choice.current ? '✓' : ''),
+        createElement('span', { 'aria-hidden': true, style: { ...agentHostDotStyle, backgroundColor: choice.color } }),
+        createElement('span', { style: { ...agentOptionLabelStyle, color: choice.color } }, choice.name),
+        choice.hint !== undefined && createElement('span', { style: agentStatusStyle }, choice.hint),
+      )),
     ),
   )
 }
@@ -734,6 +813,10 @@ const agentOptionStyle = { width: '100%', minHeight: 40, color: 'inherit', borde
 const agentCheckStyle = { width: 18, flex: '0 0 18px', textAlign: 'center' as const, fontSize: uiFontSize(16), lineHeight: 1 }
 const agentOptionIconStyle = { width: 22, height: 22, flex: '0 0 22px', objectFit: 'contain' as const }
 const pickerSectionHeadingStyle = { padding: '6px 10px 3px', fontSize: uiFontSize(11), fontWeight: 600, color: dshThemeColor.labelTertiary, letterSpacing: '0.02em' }
+const agentHostHeadingStyle = { ...pickerSectionHeadingStyle, width: '100%', boxSizing: 'border-box' as const, border: 0, borderRadius: 6, background: 'transparent', display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'inherit' }
+const agentHostDotStyle = { width: 7, height: 7, flex: '0 0 7px', borderRadius: '50%' }
+const agentHostNameStyle = { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const, fontWeight: 600 }
+const agentHostErrorStyle = { padding: '2px 10px 6px', fontSize: uiFontSize(11), color: dshThemeColor.labelSecondary }
 const agentOptionLabelStyle = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }
 const agentStatusStyle = { flex: '0 0 auto', color: dshThemeColor.labelTertiary, fontSize: uiFontSize(12), whiteSpace: 'nowrap' as const }
 const agentFallbackIconStyle = { flexGrow: 0, flexShrink: 0, borderRadius: 5, color: '#fff', background: dshThemeColor.labelTertiary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: uiFontSize(11), fontWeight: 600, lineHeight: 1 }

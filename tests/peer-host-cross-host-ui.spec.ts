@@ -4,7 +4,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
 import type { CrossHostAgentHostOption, CrossHostSessionBinding } from '../src/shared/contracts/cross-host-agent.js'
-import { CrossHostAgentHostSelector } from '../src/client/cross-host-agent-selector.js'
+import { registerCrossHostAgentSwitcher, useCrossHostAgentHost } from '../src/client/cross-host-agent-selector.js'
+import { AgentSlot } from '../src/client/cli-slots.js'
 import {
   resetCrossHostClientStores,
   setCrossHostAgentHosts,
@@ -93,57 +94,61 @@ class MiniElement {
   }
 }
 
-test('CrossHostAgentHostSelector renders nothing for single-host users or locked same-host sessions, and renders selector/locked badge appropriately', () => {
+function renderHostState(sessionId: string): ReturnType<typeof JSON.parse> {
+  const Probe = (): ReturnType<typeof createElement> => {
+    const state = useCrossHostAgentHost(sessionId, locale)
+    return createElement('pre', null, JSON.stringify(state === null ? null : { ...state, select: undefined }))
+  }
+  const html = renderToStaticMarkup(createElement(Probe))
+  return JSON.parse(html.replace(/^<pre>/u, '').replace(/<\/pre>$/u, '').replace(/&quot;/gu, '"'))
+}
+
+test('useCrossHostAgentHost stays null for single-host users and reports host, color and choices for multi-host users', () => {
   resetCrossHostClientStores()
   const noopManagement = {
     async createCrossHostSession(): Promise<CrossHostSessionBinding> {
       throw new Error('unexpected')
     },
   }
+  const disposeSwitcher = registerCrossHostAgentSwitcher({
+    management: noopManagement,
+    resolveWorkspaceForSession: (sessionId) => sessionId === 'sess-1'
+      ? { workspaceHostId: 'local', workspaceId: 'ws-local' }
+      : { workspaceHostId: 'peer-1', workspaceId: 'ws-p1' },
+  })
 
   try {
-    // 1. Single-host (only local host): renders nothing
+    // 1. Single-host (only local host): no heading, no color
     setCrossHostAgentHosts([
       { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
     ])
-    const singleHtml = renderToStaticMarkup(createElement(CrossHostAgentHostSelector, {
-      sessionId: 'sess-1',
-      useSession: (sel) => sel({ sessionId: 'sess-1', blank: true }),
-      locale,
-      management: noopManagement,
-      resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
-    }))
-    assert.equal(singleHtml, '')
+    assert.equal(renderHostState('sess-1'), null)
 
-    // 2. Multi-host available: blank session shows interactive Agent Host selector
+    // 2. Multi-host: local session reports local host, remote session reports the Peerhost color
     const hosts: readonly CrossHostAgentHostOption[] = [
       { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
       { hostId: 'peer-1', displayName: 'Linux Dev', color: '#10b981', status: 'ready', supportsCrossHost: true },
       { hostId: 'peer-old', displayName: 'Old Box', status: 'ready', supportsCrossHost: false },
     ]
     setCrossHostAgentHosts(hosts)
-    const blankRemoteSessionId = createVirtualSessionId('peer-1', 'remote-blank')
-    const blankHtml = renderToStaticMarkup(createElement(CrossHostAgentHostSelector, {
-      sessionId: blankRemoteSessionId,
-      useSession: (sel) => sel({ sessionId: blankRemoteSessionId, blank: true }),
-      locale,
-      management: noopManagement,
-      resolveWorkspaceForSession: () => ({ workspaceHostId: 'peer-1', workspaceId: 'ws-p1' }),
-    }))
-    assert.match(blankHtml, /data-codingns-cross-host-selector="peer-1"/)
-    assert.match(blankHtml, /Linux Dev/)
+    const localState = renderHostState('sess-1')
+    assert.equal(localState.currentHostId, 'local')
+    assert.equal(localState.remote, false)
+    assert.equal(localState.canSwitch, true)
+    assert.deepEqual(localState.choices.map((item: { hostId: string; disabled: boolean }) => [item.hostId, item.disabled]), [
+      ['local', true],
+      ['peer-1', false],
+      ['peer-old', true],
+    ])
 
-    // 3. Locked same-host session renders nothing
-    const lockedSameHtml = renderToStaticMarkup(createElement(CrossHostAgentHostSelector, {
-      sessionId: 'sess-1',
-      useSession: (sel) => sel({ sessionId: 'sess-1', blank: false }),
-      locale,
-      management: noopManagement,
-      resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
-    }))
-    assert.equal(lockedSameHtml, '')
+    const remoteSessionId = createVirtualSessionId('peer-1', 'remote-blank')
+    const remoteState = renderHostState(remoteSessionId)
+    assert.equal(remoteState.currentHostId, 'peer-1')
+    assert.equal(remoteState.currentName, 'Linux Dev')
+    assert.equal(remoteState.color, '#10b981')
+    assert.equal(remoteState.remote, true)
 
-    // 4. Locked cross-host session renders read-only Agent Host badge
+    // 3. Cross-host binding: the Agent runs locally while the workspace lives on the Peerhost
     setCrossHostBindings([{
       bindingId: 'b-1',
       agentHostId: 'local',
@@ -159,16 +164,58 @@ test('CrossHostAgentHostSelector renders nothing for single-host users or locked
       createdAt: 1,
       updatedAt: 1,
     }])
-    const lockedCrossHtml = renderToStaticMarkup(createElement(CrossHostAgentHostSelector, {
-      sessionId: 'local-cross-1',
-      useSession: (sel) => sel({ sessionId: 'local-cross-1', blank: false }),
-      locale,
-      management: noopManagement,
-    }))
-    assert.match(lockedCrossHtml, /data-codingns-cross-host-badge="local"/)
-    assert.match(lockedCrossHtml, /Agent: 本机/)
+    const boundState = renderHostState('local-cross-1')
+    assert.equal(boundState.currentHostId, 'local')
+    assert.equal(boundState.remote, false)
+
+    // 4. Without a registered switcher there is nothing to show
+    disposeSwitcher()
+    assert.equal(renderHostState('sess-1'), null)
   } finally {
+    disposeSwitcher()
     resetCrossHostClientStores()
+  }
+})
+
+test('AgentSlot shows the adapter name in the Peerhost color when the Agent runs on a Peerhost', () => {
+  resetCrossHostClientStores()
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      querySelector: () => null,
+      createElement: () => ({ dataset: {}, textContent: '' }),
+      head: { appendChild: () => undefined },
+    },
+  })
+  const disposeSwitcher = registerCrossHostAgentSwitcher({
+    management: { async createCrossHostSession(): Promise<CrossHostSessionBinding> { throw new Error('unexpected') } },
+  })
+  try {
+    setCrossHostAgentHosts([
+      { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
+      { hostId: 'peer-1', displayName: 'Linux Dev', color: '#10b981', status: 'ready', supportsCrossHost: true },
+    ])
+    const rpc = { call: async () => ({ ok: false, error: { code: 'E', message: 'stub' } }) }
+    const render = (sessionId: string): string => renderToStaticMarkup(createElement(AgentSlot, {
+      sessionId,
+      rpc: rpc as never,
+      locale: locale as never,
+      useSession: (selector: (value: never) => unknown) => selector({ sessionId, running: false } as never),
+    } as never))
+
+    const remoteHtml = render(createVirtualSessionId('peer-1', 'remote-blank'))
+    assert.match(remoteHtml, /data-codingns-agent-host="peer-1"/)
+    assert.match(remoteHtml, /codingns4dsh-agent-label" style="[^"]*color:#10b981/)
+
+    const localHtml = render('sess-local')
+    assert.match(localHtml, /data-codingns-agent-host="local"/)
+    assert.doesNotMatch(localHtml, /codingns4dsh-agent-label" style="[^"]*color:/)
+  } finally {
+    disposeSwitcher()
+    resetCrossHostClientStores()
+    if (originalDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
+    else Object.defineProperty(globalThis, 'document', originalDocument)
   }
 })
 

@@ -33,7 +33,7 @@ import { startSerialPolling } from '../serial-polling.js'
 import { PeerHostRemoteEvents } from '../peer-host-remote-events.js'
 import { registerPeerHostReferenceSource } from '../peer-host-reference-source.js'
 import { installPeerHostAttachmentIntake } from '../../dsh-capabilities/client/peer-host-attachment-adapter.js'
-import { registerCrossHostAgentHostSlot } from '../cross-host-agent-selector.js'
+import { registerCrossHostAgentSwitcher } from '../cross-host-agent-selector.js'
 
 /** 聚合刷新周期；远端资源只影响自身节点，刷新失败不改变本机界面。 */
 const PEER_HOST_AGGREGATE_REFRESH_MS = 30_000
@@ -92,14 +92,11 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
     })
     if (referenceSource !== undefined) context.resources.add(() => referenceSource.dispose())
     const management = createPeerHostManagementApi(context.services.rpc)
-    const crossHostSlotFiber = context.services.uiContext?.inject(['slots'], (scope) => {
-      scope.effect(() => registerCrossHostAgentHostSlot(scope.get('slots') as never, {
-        management,
-        locale: context.services.locale,
-        ...(context.services.uiContext === undefined ? {} : { uiContext: context.services.uiContext }),
-      }), 'codingns4dsh: Cross-Host Agent Host selector slot')
-    })
-    if (crossHostSlotFiber !== undefined) context.resources.add(() => crossHostSlotFiber.dispose())
+    // Agent 执行主机的切换入口在 Agent 下拉的「Agent」分组标题上，这里只提供切换能力。
+    context.resources.add(registerCrossHostAgentSwitcher({
+      management,
+      ...(context.services.uiContext === undefined ? {} : { uiContext: context.services.uiContext }),
+    }))
     if (shim !== undefined) {
       shim.activate(transport!.hooks)
       context.resources.add(() => {
