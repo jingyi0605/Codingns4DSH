@@ -1,4 +1,9 @@
 import type { AggregateHostResult, PeerHostClientRecord, PeerHostDiagnosticSnapshot, PeerHostRoute, PeerHostWebSocketEndpoint } from '../shared/contracts/peer-host.js'
+import type {
+  CrossHostAgentHostOption,
+  CrossHostEndpointId,
+  CrossHostSessionBinding,
+} from '../shared/contracts/cross-host-agent.js'
 import type { DshHostStatus } from '../shared/contracts/host-status.js'
 import { CODINGNS_RPC_CHANNEL } from '../shared/contracts/transport.js'
 import type { CodingNsRpcClient } from './features/types.js'
@@ -69,6 +74,16 @@ export interface PeerHostManagementApi {
   workspaceOrder(signal?: AbortSignal): Promise<PeerHostWorkspaceOrder>
   moveWorkspace(virtualWorkspaceId: string, beforeVirtualWorkspaceId: string | null): Promise<readonly string[]>
   diagnostics(): Promise<readonly PeerHostDiagnosticSnapshot[]>
+  listCrossHostBindings(signal?: AbortSignal): Promise<readonly CrossHostSessionBinding[]>
+  listAgentHosts(signal?: AbortSignal): Promise<readonly CrossHostAgentHostOption[]>
+  createCrossHostSession(input: {
+    readonly workspaceHostId: CrossHostEndpointId
+    readonly workspaceId: string
+    readonly agentHostId: CrossHostEndpointId
+    readonly discardBlankSessionId?: string
+    readonly existingAgentSessionId?: string
+  }): Promise<CrossHostSessionBinding>
+  deleteCrossHostBinding(input: { readonly bindingId?: string; readonly uiSessionId?: string }): Promise<{ readonly removed: boolean }>
 }
 
 /** PeerHost 管理 RPC 封装；客户端不接受目标凭据字段。 */
@@ -113,5 +128,12 @@ export function createPeerHostManagementApi(rpc: CodingNsRpcClient): PeerHostMan
       beforeVirtualWorkspaceId,
     }).then((result) => result.orderedWorkspaceIds),
     diagnostics: () => call('peerHost/diagnostics', {}),
+    listCrossHostBindings: (signal) => call<{ readonly bindings: readonly CrossHostSessionBinding[] }>('peerHost/listCrossHostBindings', {}, signal)
+      .then((result) => Array.isArray(result?.bindings) ? result.bindings : []),
+    listAgentHosts: (signal) => call<{ readonly hosts: readonly CrossHostAgentHostOption[] }>('peerHost/agentHosts', {}, signal)
+      .then((result) => Array.isArray(result?.hosts) ? result.hosts : []),
+    createCrossHostSession: (input) => call<{ readonly binding: CrossHostSessionBinding }>('peerHost/createCrossHostSession', input)
+      .then((result) => result.binding),
+    deleteCrossHostBinding: (input) => call<{ readonly removed: boolean }>('peerHost/deleteCrossHostBinding', input),
   }
 }

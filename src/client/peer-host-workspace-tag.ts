@@ -1,5 +1,11 @@
 import type { AggregateHostResult } from '../shared/contracts/peer-host.js'
 import { createVirtualWorkspaceId, parseVirtualWorkspaceId } from '../shared/contracts/peer-host.js'
+import {
+  getCrossHostAgentHosts,
+  getCrossHostBindings,
+  subscribeCrossHostAgentHosts,
+  subscribeCrossHostBindings,
+} from './cross-host-bindings-store.js'
 import { peerHostTagStyle, resolvePeerHostColor } from './peer-host-color.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from './locale.js'
 
@@ -15,11 +21,14 @@ import { resolveCodingNsTranslator, type CodingNsLocale } from './locale.js'
  * 被移动端横滑手势的 `preventDefault` 吞掉。
  */
 export const PEER_HOST_WORKSPACE_TAG_ATTRIBUTE = 'data-codingns-peer-host-tag'
+export const PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE = 'data-codingns-cross-host-agent-tag'
 export const PEER_HOST_DISCONNECTED_ATTRIBUTE = 'data-codingns-peer-host-disconnected'
 export const PEER_HOST_DISMISS_ATTRIBUTE = 'data-codingns-peer-host-dismiss'
 
 /** 工作区行：DSH 只给工作区行加 `aria-expanded`，会话行只有 `aria-selected`。 */
 const WORKSPACE_ROW_SELECTOR = '[role="treeitem"][aria-expanded]'
+/** 会话行：用于为跨 Host 会话渲染 Agent 执行主机小徽章。 */
+const SESSION_ROW_SELECTOR = '[role="treeitem"][aria-selected]'
 
 /** 标签需要插入的标题容器；找不到时跳过该行，不做兜底猜测。 */
 const TITLE_CONTAINER_SELECTOR = '[class*="_projectText"]'
@@ -69,6 +78,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   /** 虚拟工作区 ID -> 标签样式；聚合变化时整体替换。 */
   let tags = new Map<string, HostTagStyle>()
   let hasInjectedTags = false
+  let hasInjectedSessionBadges = false
   const t = resolveCodingNsTranslator(options.locale)
   // 记录原样式供重连、DOM 行复用和模块停用时恢复，不覆盖宿主已有的视觉状态。
   const disconnectedRows = new Map<HTMLElement, { opacity: string; filter: string; workspaceId: string }>()
@@ -81,7 +91,8 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   }
 
   const scan = (): void => {
-    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags)) return
+    const crossBindings = getCrossHostBindings()
+    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags && crossBindings.length === 0 && !hasInjectedSessionBadges)) return
     for (const [row, previous] of disconnectedRows) {
       const workspaceId = resolveWorkspaceIdFromRow(row)
       if (workspaceId !== previous.workspaceId || tags.get(workspaceId)?.disconnected !== true || row.isConnected === false) restoreRow(row)
@@ -128,6 +139,9 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       if (workspaceId === undefined || !tags.has(workspaceId)) node.remove()
       else hasInjectedTags = true
     }
+    if (crossBindings.length > 0 || hasInjectedSessionBadges) {
+      hasInjectedSessionBadges = scanCrossHostSessionBadges(dom, crossBindings, t)
+    }
   }
 
   const scheduleScan = (): void => {
@@ -140,7 +154,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   }
 
   const observer = Observer === undefined ? undefined : new Observer((records) => {
-    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags)) return
+    if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags && getCrossHostBindings().length === 0)) return
     if (records.length === 0 || records.some((record) =>
       (record.type === 'attributes' && (record.attributeName === 'aria-expanded' || record.attributeName === 'data-row-key'))
       || touchesWorkspaceRow(record.target, true)
@@ -151,6 +165,9 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
     observer.observe(dom.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-row-key'] })
   }
   scan()
+
+  const unsubscribeBindings = subscribeCrossHostBindings(() => scheduleScan())
+  const unsubscribeAgentHosts = subscribeCrossHostAgentHosts(() => scheduleScan())
 
   return {
     setAggregate(results) {
@@ -171,9 +188,12 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
     dispose() {
       if (disposed) return
       disposed = true
+      unsubscribeBindings()
+      unsubscribeAgentHosts()
       observer?.disconnect()
       for (const row of disconnectedRows.keys()) restoreRow(row)
       dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`).forEach((node) => node.remove())
+      dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE}]`).forEach((node) => node.remove())
     },
   }
 }
@@ -273,6 +293,61 @@ function upsertTag(row: HTMLElement, virtualWorkspaceId: string, tag: HostTagSty
   // 插为行的最后一个子节点：`rowActions` 只在 hover 时显示（`display:none` 不占位），
   // 放在它之前会让标签在 hover 时被操作按钮向左顶开；放最后才能稳定贴住最右侧。
   host.append(element)
+}
+
+function scanCrossHostSessionBadges(
+  dom: Document,
+  bindings: readonly import('../shared/contracts/cross-host-agent.js').CrossHostSessionBinding[],
+  t: (key: string, values?: Record<string, unknown>) => string,
+): boolean {
+  const bySession = new Map(bindings.map((item) => [item.uiSessionId, item]))
+  const agentHosts = new Map(getCrossHostAgentHosts().map((host) => [host.hostId, host]))
+  let injectedAny = false
+  for (const row of dom.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR)) {
+    const sessionId = resolveSessionIdFromRow(row)
+    const binding = sessionId === undefined ? undefined : bySession.get(sessionId)
+    if (binding === undefined || sessionId === undefined) {
+      row.querySelector<HTMLElement>(`[${PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE}]`)?.remove()
+      continue
+    }
+    injectedAny = true
+    const hostRecord = agentHosts.get(binding.agentHostId)
+    const label = binding.agentHostId === 'local'
+      ? t('peerHost.crossHostLocalHost')
+      : (hostRecord?.displayName ?? binding.agentHostId)
+    const color = binding.agentHostId === 'local'
+      ? '#2563eb'
+      : resolvePeerHostColor(hostRecord?.color, label)
+    const existing = row.querySelector<HTMLElement>(`[${PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE}]`)
+    if (existing !== null && existing.textContent === label && existing.dataset.codingnsCrossHostColor === color) continue
+    existing?.remove()
+    const badge = dom.createElement('span')
+    badge.setAttribute(PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE, binding.agentHostId)
+    badge.setAttribute('aria-hidden', 'true')
+    badge.dataset.codingnsCrossHostColor = color
+    badge.textContent = label
+    badge.title = t('peerHost.crossHostBadge', { host: label })
+    Object.assign(badge.style, {
+      flex: 'none',
+      marginLeft: 'auto',
+      alignSelf: 'center',
+      maxWidth: `${PEER_HOST_TAG_MAX_WIDTH_PX}px`,
+      ...peerHostTagStyle(color),
+    })
+    row.append(badge)
+  }
+  return injectedAny
+}
+
+function resolveSessionIdFromRow(row: HTMLElement): string | undefined {
+  const rowKey = row.getAttribute('data-row-key')
+  if (rowKey !== null && rowKey.startsWith('session:')) {
+    const value = rowKey.slice('session:'.length).trim()
+    if (value !== '') return value
+  }
+  const direct = row.getAttribute('data-session-id')
+  if (direct !== null && direct.trim() !== '') return direct.trim()
+  return undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

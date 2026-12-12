@@ -1,6 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createPeerHostWorkspaceDisplayPath, type PeerHostNativeProjection, type PeerHostVirtualWorkspaceView } from './peer-host-native-projection.js'
 import { createVirtualWorkspaceId, parseVirtualSessionId, parseVirtualWorkspaceId } from '../shared/contracts/peer-host.js'
+import type { CrossHostSessionBinding } from '../shared/contracts/cross-host-agent.js'
+import {
+  getCrossHostBindings,
+  isHiddenCrossHostScratchWorkspace,
+  isHiddenWorkspaceAnchorSession,
+  subscribeCrossHostBindings,
+} from './cross-host-bindings-store.js'
 import { readNativeService, readNativeWorkspaceListStore } from './native-workspace-store.js'
 
 interface NativeWorkspaceServiceHandle {
@@ -47,6 +54,7 @@ export function installPeerHostNativeStoreProjection(input: {
   let cachedOrder: readonly string[] | undefined
   let cachedLocalHostId: string | undefined
   let cachedHasAggregate: boolean | undefined
+  let cachedBindings: readonly CrossHostSessionBinding[] | undefined
   let cachedMerged: unknown
   store.getSnapshot = function patchedGetSnapshot(this: unknown): unknown {
     const base = originalGetSnapshot.call(this)
@@ -54,19 +62,30 @@ export function installPeerHostNativeStoreProjection(input: {
     const order = input.projection.workspaceOrder()
     const localHostId = input.projection.localHostId()
     const hasAggregate = input.projection.hasAggregate()
-    if (base === cachedBase && virtual === cachedVirtual && order === cachedOrder && localHostId === cachedLocalHostId && hasAggregate === cachedHasAggregate) return cachedMerged
+    const bindings = getCrossHostBindings()
+    if (
+      base === cachedBase
+      && virtual === cachedVirtual
+      && order === cachedOrder
+      && localHostId === cachedLocalHostId
+      && hasAggregate === cachedHasAggregate
+      && bindings === cachedBindings
+    ) return cachedMerged
     cachedBase = base
     cachedVirtual = virtual
     cachedOrder = order
     cachedLocalHostId = localHostId
     cachedHasAggregate = hasAggregate
-    cachedMerged = mergeWorkspaceSnapshot(base, virtual, order, localHostId, hasAggregate)
+    cachedBindings = bindings
+    cachedMerged = mergeWorkspaceSnapshot(base, virtual, order, localHostId, hasAggregate, bindings)
     return cachedMerged
   }
   store.subscribe = function patchedSubscribe(this: unknown, listener: () => void): () => void {
     const disposeStore = originalSubscribe.call(this, listener)
     const disposeProjection = input.projection.subscribe(listener)
+    const disposeBindings = subscribeCrossHostBindings(listener)
     return () => {
+      disposeBindings()
       disposeProjection()
       disposeStore()
     }
@@ -137,6 +156,7 @@ function mergeWorkspaceSnapshot(
   orderedWorkspaceIds: readonly string[],
   localHostId: string | undefined,
   hasAggregate: boolean,
+  crossHostBindings: readonly CrossHostSessionBinding[] = [],
 ): unknown {
   const record = asRecord(snapshot)
   if (record === null || !Array.isArray(record.items)) return snapshot
@@ -159,17 +179,98 @@ function mergeWorkspaceSnapshot(
     return normalized === workspaceId ? [workspaceId] : [workspaceId, normalized]
   }))
   const injected = virtual.filter((workspace) => !known.has(workspace.workspaceId))
-  const archivedSessionIds = mergeArchivedSessionIds(record.archivedSessionIds, virtual, localHostId, hasAggregate)
+  let archivedSessionIds = mergeArchivedSessionIds(record.archivedSessionIds, virtual, localHostId, hasAggregate)
   const orderedItems = orderWorkspaceItems([...items, ...injected], orderedWorkspaceIds, localHostId)
   // 只规范化远端虚拟条目的显示路径；本地条目必须保留真实路径，文件面板才能继续
   // 使用本机目录。远端文件请求会在 Host 转发边界把这个虚拟路径还原。
-  const mergedItems = normalizeRemoteWorkspaceDisplayPaths(orderedItems)
+  const displayItems = normalizeRemoteWorkspaceDisplayPaths(orderedItems)
+  const crossHostProjected = applyCrossHostWorkspaceProjection(displayItems, archivedSessionIds ?? record.archivedSessionIds, crossHostBindings)
+  const mergedItems = crossHostProjected.items
+  if (crossHostProjected.archivedChanged) archivedSessionIds = crossHostProjected.archivedSessionIds
   const itemsChanged = mergedItems.length !== baseItems.length || mergedItems.some((item, index) => item !== baseItems[index])
   if (!itemsChanged && archivedSessionIds === undefined) return snapshot
   return {
     ...record,
     items: mergedItems,
     ...(archivedSessionIds === undefined ? {} : { archivedSessionIds }),
+  }
+}
+
+/**
+ * Project cross-host sessions under their bound Workspace Host W while hiding
+ * internal Agent Host scratch workspaces and Workspace Host anchor sessions.
+ */
+function applyCrossHostWorkspaceProjection(
+  items: readonly unknown[],
+  rawArchived: unknown,
+  bindings: readonly CrossHostSessionBinding[],
+): {
+  readonly items: readonly unknown[]
+  readonly archivedSessionIds: readonly string[] | undefined
+  readonly archivedChanged: boolean
+} {
+  if (bindings.length === 0) {
+    return { items, archivedSessionIds: undefined, archivedChanged: false }
+  }
+  const boundSessionIds = new Set(bindings.map((b) => b.uiSessionId))
+  const targetSessionsByWorkspace = new Map<string, string[]>()
+  for (const binding of bindings) {
+    const targetWsId = binding.workspaceHostId === 'local'
+      ? binding.workspaceId
+      : createVirtualWorkspaceId(binding.workspaceHostId, binding.workspaceId)
+    const list = targetSessionsByWorkspace.get(targetWsId) ?? []
+    if (!list.includes(binding.uiSessionId)) list.push(binding.uiSessionId)
+    targetSessionsByWorkspace.set(targetWsId, list)
+  }
+
+  let changed = false
+  const nextItems: unknown[] = []
+  for (const item of items) {
+    const rec = asRecord(item)
+    const wsId = typeof rec?.workspaceId === 'string' ? rec.workspaceId : ''
+    if (wsId !== '' && isHiddenCrossHostScratchWorkspace(wsId)) {
+      changed = true
+      continue
+    }
+    if (rec === null || !Array.isArray(rec.sessionIds)) {
+      nextItems.push(item)
+      continue
+    }
+    const originalIds = rec.sessionIds.filter((id): id is string => typeof id === 'string')
+    const targetBound = targetSessionsByWorkspace.get(wsId) ?? []
+    const targetBoundSet = new Set(targetBound)
+    const filtered = originalIds.filter((id) => {
+      if (isHiddenWorkspaceAnchorSession(id)) return false
+      if (boundSessionIds.has(id) && !targetBoundSet.has(id)) return false
+      return true
+    })
+    for (const boundId of targetBound) {
+      if (!filtered.includes(boundId)) filtered.push(boundId)
+    }
+    const sameList = filtered.length === originalIds.length && filtered.every((id, idx) => id === originalIds[idx])
+    if (sameList) {
+      nextItems.push(item)
+    } else {
+      changed = true
+      nextItems.push({ ...rec, sessionIds: filtered })
+    }
+  }
+
+  const archivedBase = Array.isArray(rawArchived)
+    ? rawArchived.filter((id): id is string => typeof id === 'string')
+    : []
+  const nextArchived = archivedBase.filter((id) => !isHiddenWorkspaceAnchorSession(id))
+  for (const binding of bindings) {
+    if (binding.archived === true && !nextArchived.includes(binding.uiSessionId)) {
+      nextArchived.push(binding.uiSessionId)
+    }
+  }
+  const archivedChanged = nextArchived.length !== archivedBase.length || nextArchived.some((id, idx) => id !== archivedBase[idx])
+
+  return {
+    items: changed ? nextItems : items,
+    archivedSessionIds: archivedChanged ? nextArchived : undefined,
+    archivedChanged,
   }
 }
 

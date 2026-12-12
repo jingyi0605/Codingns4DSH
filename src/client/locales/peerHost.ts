@@ -84,6 +84,16 @@ export const en: Record<string, string> = {
   'peerHost.stateRequiresReload': 'The preboot shim is installed, but the current Connection has not bound the aggregate Transport; refresh DSH Web before using remote workspaces.',
   'peerHost.stateActive': 'The preboot shim has taken over the page Transport; the native Connection of this page keeps reusing the same instance.',
   'peerHost.statePending': 'The preboot shim is installed with CodingNS; it takes effect as soon as PeerHost is enabled, and native workspaces read the aggregate Transport directly.',
+  'peerHost.crossHostAgentHostLabel': 'Agent Host',
+  'peerHost.crossHostLocalHost': 'Local',
+  'peerHost.crossHostBadge': 'Agent: {host}',
+  'peerHost.crossHostSelectHint': 'Choose which Host runs the Agent for this workspace (files, terminal, and debug stay on the workspace Host).',
+  'peerHost.crossHostLockedHint': 'Agent Host is locked after the first message ({host}). Start a new session to use another Host.',
+  'peerHost.crossHostWorkspaceHostTag': 'Workspace Host',
+  'peerHost.crossHostUpgradeHint': 'Upgrade plugin to support cross-host Agent',
+  'peerHost.crossHostOfflineHint': 'Host unavailable',
+  'peerHost.crossHostSwitching': 'Switching…',
+  'peerHost.crossHostAdapterUnsupported': 'Unsupported cross-host',
 }
 
 export const zh: Record<string, string> = {
@@ -166,4 +176,14 @@ export const zh: Record<string, string> = {
   'peerHost.stateRequiresReload': 'preboot shim 已安装，但当前 Connection 尚未绑定聚合 Transport；请刷新 DSH Web 后再操作远端工作区。',
   'peerHost.stateActive': 'preboot shim 已接管页面 Transport；本次页面的原生 Connection 将继续复用同一实例。',
   'peerHost.statePending': 'preboot shim 已随 CodingNS 安装；启用 PeerHost 后立即生效，原生工作区会直接读取聚合 Transport。',
+  'peerHost.crossHostAgentHostLabel': 'Agent 执行主机',
+  'peerHost.crossHostLocalHost': '本机',
+  'peerHost.crossHostBadge': 'Agent: {host}',
+  'peerHost.crossHostSelectHint': '选择运行 Agent 的主机（文件、终端与调试仍留在工作区所在主机）。',
+  'peerHost.crossHostLockedHint': '发送首条消息后 Agent 执行主机已锁定为“{host}”；如需更换请新建会话。',
+  'peerHost.crossHostWorkspaceHostTag': '工作区主机',
+  'peerHost.crossHostUpgradeHint': '请升级目标 Host 插件以支持跨 Host',
+  'peerHost.crossHostOfflineHint': '主机暂不可用',
+  'peerHost.crossHostSwitching': '切换中…',
+  'peerHost.crossHostAdapterUnsupported': '不支持跨 Host',
 }

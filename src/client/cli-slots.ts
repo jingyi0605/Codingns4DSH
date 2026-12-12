@@ -45,6 +45,8 @@ import { useCodingNsTranslator, type CodingNsLocale } from './locale.js'
 import { loadCliSessionConfig, rememberCliSessionConfig, trackCliSessionConfigUpdate } from './cli-session-config-cache.js'
 import { uiFontSize } from './font-scale.js'
 import { DSH_NATIVE_SESSION_ADAPTER_ID, supportsSessionTranslation } from '../shared/contracts/session-translation.js'
+import { supportsCrossHostAdapter } from '../shared/contracts/cross-host-agent.js'
+import { getCrossHostBinding } from './cross-host-bindings-store.js'
 import { readNativeTranslationDefault, subscribeNativeTranslationDefault } from './native-translation-default.js'
 import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-model-translation-menu.js'
 import { MagpieModelTag } from './magpie-model-tag.js'
@@ -640,7 +642,8 @@ function AgentSlot(props: CliSlotProps): ReactElement {
       visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
       ...visibleAgents.map((agent) => {
         const selected = selection.roleSlug === undefined && agent.id === selection.adapterId
-        const available = agent.installed && agent.enabled
+        const crossHostUnsupported = sessionId !== undefined && getCrossHostBinding(sessionId) !== undefined && !supportsCrossHostAdapter(agent.id)
+        const available = agent.installed && agent.enabled && !crossHostUnsupported
         const icon = providerIconUrl(agent.id)
         return createElement('button', { key: agent.id, type: 'button', className: 'codingns4dsh-agent-option', role: 'menuitemradio', 'aria-checked': selected, 'data-selected': String(selected), disabled: !available, onClick: () => choose(agent), style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 } },
           createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
@@ -650,6 +653,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
           createElement('span', { style: agentOptionLabelStyle }, agent.name),
           (!agent.installed || agent.detectionState === 'error' || agent.runtimeState === 'installed') && createElement('span', { style: agentStatusStyle }, t(adapterDetectionLabel(agent))),
           agent.installed && !agent.enabled && createElement('span', { style: agentStatusStyle }, t('cli.disabled')),
+          agent.installed && agent.enabled && crossHostUnsupported && createElement('span', { style: agentStatusStyle }, t('peerHost.crossHostAdapterUnsupported')),
         )
       }),
       visibleRoles.length === 0 && visibleAgents.length === 0 && createElement('div', {
