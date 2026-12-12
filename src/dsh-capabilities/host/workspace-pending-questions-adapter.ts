@@ -20,15 +20,29 @@ export interface WorkspacePendingQuestionsAdapter {
 
 interface SessionStoreLike { get(id: string): unknown }
 interface AgentRegistryLike { get(id: string): unknown }
-interface ProjectionRegistryLike { stateOf(session: unknown, key: 'userQuestions'): unknown }
+interface ProjectionRegistryLike { stateOf?(session: unknown, key: 'userQuestions'): unknown }
 interface UserQuestionsLike { answer(agent: unknown, callId: string, answer: unknown): boolean }
 
 export function supportsWorkspacePendingQuestions(context: unknown): boolean {
   const get = contextGet(context)
   return hasMethod(get?.('sessions'), 'get')
     && hasMethod(get?.('agents'), 'get')
-    && hasMethod(get?.('sessionProjections'), 'stateOf')
+    && (hasMethod(get?.('sessionProjections'), 'stateOf') || get?.('sessionData') !== undefined)
     && hasMethod(get?.('userQuestions'), 'answer')
+}
+
+function readUserQuestionsState(session: unknown, projections: ProjectionRegistryLike | undefined): Record<string, unknown> | undefined {
+  const readonlyView = (session as { readonlyView?: () => { getState?(key: 'userQuestions'): { readonly value?: unknown } | undefined } } | undefined)?.readonlyView
+  if (typeof readonlyView === 'function') {
+    const view = readonlyView.call(session)
+    if (typeof view?.getState === 'function') {
+      return record(view.getState('userQuestions')?.value)
+    }
+  }
+  if (typeof projections?.stateOf === 'function') {
+    return record(projections.stateOf(session, 'userQuestions'))
+  }
+  return undefined
 }
 
 export function createWorkspacePendingQuestionsAdapter(context: unknown): WorkspacePendingQuestionsAdapter {
@@ -37,7 +51,7 @@ export function createWorkspacePendingQuestionsAdapter(context: unknown): Worksp
   const agents = get?.('agents') as AgentRegistryLike | undefined
   const projections = get?.('sessionProjections') as ProjectionRegistryLike | undefined
   const questions = get?.('userQuestions') as UserQuestionsLike | undefined
-  if (!supportsWorkspacePendingQuestions(context) || !sessions || !agents || !projections || !questions) {
+  if (!supportsWorkspacePendingQuestions(context) || !sessions || !agents || !questions) {
     throw new TypeError('DSH pending questions capability is unavailable')
   }
   return {
@@ -49,7 +63,7 @@ export function createWorkspacePendingQuestionsAdapter(context: unknown): Worksp
       try { agent = agents.get(sessionId) } catch { return null }
       if (!isTopLevelAgent(agent, session)) return null
       try {
-        const state = record(projections.stateOf(session, 'userQuestions'))
+        const state = readUserQuestionsState(session, projections)
         const userQuestions = record(state?.questions)
         let active: unknown
         try { active = userQuestions?.active } catch { return null }

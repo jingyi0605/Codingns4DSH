@@ -61,6 +61,10 @@ interface ProjectionCacheLike {
   cachedSnapshot?(header: DshSessionHeaderLike, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
 }
 
+interface SessionProjectionsCacheLike {
+  getProjectionsFromCache?(header: DshSessionHeaderLike, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
+}
+
 export async function inspectSessionActivityAndLineage(input: {
   readonly sessionId: string
   readonly header: DshSessionHeaderLike
@@ -75,6 +79,7 @@ export async function inspectSessionActivityAndLineage(input: {
 
   const sessions = readService(dshContext, 'sessions') as LiveSessionsServiceLike | undefined
   const agents = readService(dshContext, 'agents') as LiveAgentsServiceLike | undefined
+  const sessionProjections = readService(dshContext, 'sessionProjections') as SessionProjectionsCacheLike | undefined
   const projectionCache = readService(dshContext, 'sessionProjectionCache') as ProjectionCacheLike | undefined
 
   // 1. Subagent & lineage checks: refuse deleting a child subagent while its parent still lives,
@@ -109,6 +114,7 @@ export async function inspectSessionActivityAndLineage(input: {
     persistence,
     sessions,
     agents,
+    sessionProjections,
     projectionCache,
     signal,
   })
@@ -232,6 +238,7 @@ async function collectLocalDescendantSubagents(input: {
   readonly persistence: DshSessionPersistenceLike
   readonly sessions: LiveSessionsServiceLike | undefined
   readonly agents: LiveAgentsServiceLike | undefined
+  readonly sessionProjections: SessionProjectionsCacheLike | undefined
   readonly projectionCache: ProjectionCacheLike | undefined
   readonly signal: AbortSignal | undefined
 }): Promise<string[]> {
@@ -242,6 +249,7 @@ async function collectLocalDescendantSubagents(input: {
     persistence,
     sessions,
     agents,
+    sessionProjections,
     projectionCache,
     signal,
   } = input
@@ -300,9 +308,14 @@ async function collectLocalDescendantSubagents(input: {
         headersById.set(nodeId, header)
       }
     }
-    if (header !== undefined && typeof projectionCache?.cachedSnapshot === 'function') {
+    const readCachedCatalog = typeof sessionProjections?.getProjectionsFromCache === 'function'
+      ? (targetHeader: DshSessionHeaderLike) => sessionProjections.getProjectionsFromCache!(targetHeader, ['subagentCatalog'])
+      : typeof projectionCache?.cachedSnapshot === 'function'
+        ? (targetHeader: DshSessionHeaderLike) => projectionCache.cachedSnapshot!(targetHeader, ['subagentCatalog'])
+        : undefined
+    if (header !== undefined && readCachedCatalog !== undefined) {
       try {
-        const snap = projectionCache.cachedSnapshot(header, ['subagentCatalog'])
+        const snap = readCachedCatalog(header)
         const catalog = snap?.values?.subagentCatalog
         if (Array.isArray(catalog)) {
           for (const item of catalog) {

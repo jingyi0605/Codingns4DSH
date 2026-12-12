@@ -1557,6 +1557,19 @@ export class SessionDeletionService {
     sessionId: string,
     header: { readonly id: string; readonly createdAt: number; readonly cwd?: string; readonly version: number; readonly isSeeded: boolean },
   ): Promise<string | null> {
+    const projections = readService(this.options.dshContext, 'sessionProjections') as {
+      getProjectionsFromCache?(h: unknown, keys?: readonly string[], options?: { readonly acceptLowerFormatVersion?: boolean }): { readonly values?: Record<string, unknown> } | undefined
+    } | undefined
+    if (typeof projections?.getProjectionsFromCache === 'function') {
+      try {
+        const snap = projections.getProjectionsFromCache(header, ['title'])
+          ?? projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+        const title = snap?.values?.title
+        if (typeof title === 'string' && title.trim() !== '') return title
+      } catch {
+        // Ignore cache read issues for display title.
+      }
+    }
     const cache = readService(this.options.dshContext, 'sessionProjectionCache') as {
       cachedSnapshot?(h: unknown, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
     } | undefined
