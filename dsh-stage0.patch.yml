@@ -17,8 +17,9 @@
   disabled: true
 - id: client-hmr
   name: '@deepseek-ai/dsh-client-hmr'
-  # 官方 Client 会局部替换模块并遗留终端注册。Stage0 Host 单独复用官方
-  # 产物监听和 SSE，浏览器使用整页刷新，不加载官方 Client 半部。
+  # Disable official partial client module replacement to avoid stale terminal registrations.
+  # Stage0 mounts its own self-contained bundle watcher + SSE channel (`scripts/stage0-client-hmr.mjs`)
+  # and reloads the browser page on bundle rebuilds.
   disabled: true
 - id: hmr
   name: '@deepseek-ai/dsh-hmr'
