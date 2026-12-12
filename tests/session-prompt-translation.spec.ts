@@ -421,7 +421,12 @@ test('prompt capability probes newer hosts and still requires assembly services'
 test('real DSH assembly accepts translated copies, enforces complete sections, and releases the hook', async t => {
   const f = fixture(); t.after(() => f.dispose())
   const ctx = new Context()
-  const prompts = new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: true })
+  const prompts = new SystemPrompt(ctx, {
+    includeHarnessIdentity: false,
+    includeRuntimeContext: true,
+    personaPrefix: { get: () => '' },
+    personaSuffix: { get: () => '' },
+  } as never)
   prompts.section({ name: 'test', order: 0, text: original })
   const schema = { name: 'test', description: original, parameters: { type: 'object' } }
   prompts.tools(() => ({ schemas: [schema] }))

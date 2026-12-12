@@ -71,10 +71,10 @@ test('FeatureRegistry 根据能力要求阻止、禁用或允许降级', async (
   assert.equal(registry.getSnapshot('optional').state, 'disabled')
 })
 
-test('capability matrix contains minimum-gated routes and historical compatibility routes', () => {
+test('capability matrix contains minimum-gated routes and retires pre-0.2.2 routes', () => {
   const settingsRoutes = DSH_CAPABILITY_MATRIX.filter((route) => route.capability === 'settings.store')
-  assert.ok(settingsRoutes.some((route) => route.supportedDsh.includes('0.1.5-rc.3')))
-  assert.ok(settingsRoutes.some((route) => route.supportedDsh.includes('0.1.7-rc.2')))
+  assert.equal(settingsRoutes.some((route) => route.supportedDsh.includes('0.1.5-rc.3')), false)
+  assert.equal(settingsRoutes.some((route) => route.supportedDsh.includes('0.1.7-rc.2')), false)
   assert.ok(settingsRoutes.some((route) => route.supportedDsh === SUPPORTED_DSH_COMPATIBILITY))
   assert.ok(settingsRoutes.every((route) => route.consumers.length > 0))
 })
@@ -100,7 +100,7 @@ test('alpha.3 and rc.1 context menus use the structured route and older hosts re
   assert.equal(legacy.capabilities.get('ui.context-menu')?.status, 'unavailable')
 })
 
-test('PeerHost 八项能力已进入矩阵并覆盖支持版本', () => {
+test('PeerHost 八项能力已进入矩阵并覆盖当前支持版本', () => {
   const capabilities = [
     'peer-host.store', 'peer-host.handshake', 'peer-host.http-proxy', 'peer-host.ws-proxy',
     'peer-host.aggregate', 'peer-host.relay-route', 'peer-host.native-navigation',
@@ -110,8 +110,7 @@ test('PeerHost 八项能力已进入矩阵并覆盖支持版本', () => {
     const routes = DSH_CAPABILITY_MATRIX.filter((route) => route.capability === capability)
     assert.ok(routes.length > 0)
     assert.ok(routes.every((route) => route.consumers.length > 0))
-    assert.ok(routes.some((route) => route.supportedDsh.includes('0.1.5-rc.3')))
-    assert.ok(routes.some((route) => route.supportedDsh.includes('0.1.7-rc.2')))
+    assert.ok(routes.some((route) => route.supportedDsh === SUPPORTED_DSH_COMPATIBILITY))
   }
 })
 
@@ -167,22 +166,22 @@ test('PeerHost 未注入适配器时生成不可用诊断', () => {
   assert.equal(client.capabilities.get('peer-host.native-navigation')?.status, 'unavailable')
 })
 
-test('三个 DSH fixture 都能解析到集中式设置路由', () => {
-  const fixtures = [
-    ['0.1.5-rc.3', { settings: { register: () => undefined }, connection: {} }, 'settings-scope'],
-    ['0.1.6-alpha.2', { settings: { register: () => undefined }, connection: {} }, 'settings-scope'],
-    ['0.1.7-rc.2', { settings: { describe: () => [], mutate: async () => undefined }, connection: {} }, 'config-settings'],
-  ] as const
-  for (const [version, context, routeId] of fixtures) {
-    const profile = createDshCapabilityRegistry(version, 'host', context).resolve(context)
-    assert.equal(profile.capabilities.get('settings.store')?.routeId, routeId)
-    assert.notEqual(profile.capabilities.get('connection.rpc')?.status, 'unavailable')
+test('0.1.x 已退休版本不再解析集中式设置与 PeerHost 路由并给出可解释诊断', () => {
+  const hostContext = {
+    settings: { describe: () => [], mutate: async () => undefined, configure: () => () => undefined },
+    connection: {},
+    peerHostStore: {},
+  }
+  for (const version of ['0.1.5-rc.3', '0.1.6-alpha.2', '0.1.7-rc.2'] as const) {
+    const profile = createDshCapabilityRegistry(version, 'host', hostContext).resolve(hostContext)
+    assert.equal(profile.capabilities.get('settings.store')?.status, 'unavailable', version)
+    assert.equal(profile.capabilities.get('peer-host.store')?.status, 'unavailable', version)
+    assert.ok(profile.diagnostics.some((item) => item.capability === 'settings.store' && item.code === 'CAPABILITY_VERSION_UNSUPPORTED'))
   }
 })
 
-test('PeerHost 三版本 fixture 明确区分原生导航、Remote Web Context 和 Relay', () => {
-  const versions = ['0.1.5-rc.3', '0.1.6-alpha.2', '0.1.7-rc.2'] as const
-  for (const version of versions) {
+test('PeerHost 在 0.2.2 与当前测试版本区分原生导航、Remote Web Context 和 Relay', () => {
+  for (const version of [minimumVersion, '0.2.2-rc.5', SUPPORTED_DSH_VERSION] as const) {
     const hostContext = {
       peerHostStore: {},
       peerHostHandshake: {},
@@ -191,15 +190,13 @@ test('PeerHost 三版本 fixture 明确区分原生导航、Remote Web Context �
       peerHostAggregate: {},
     }
     const hostProfile = createDshCapabilityRegistry(version, 'host', hostContext).getProfile(hostContext)
-    assert.equal(hostProfile.capabilities.get('peer-host.store')?.status, 'ready')
-    assert.equal(hostProfile.capabilities.get('peer-host.relay-route')?.status, 'unavailable')
+    assert.equal(hostProfile.capabilities.get('peer-host.store')?.status, 'ready', version)
+    assert.equal(hostProfile.capabilities.get('peer-host.relay-route')?.status, 'unavailable', version)
 
-    const clientContext = version === '0.1.7-rc.2'
-      ? { peerHostNativeNavigation: {} }
-      : { peerHostRemoteWebContextFallback: {} }
+    const clientContext = { peerHostNativeNavigation: {} }
     const clientProfile = createDshCapabilityRegistry(version, 'client', clientContext).getProfile(clientContext)
-    assert.equal(clientProfile.capabilities.get('peer-host.remote-web-context-fallback')?.status, version === '0.1.7-rc.2' ? 'unavailable' : 'ready')
-    assert.equal(clientProfile.capabilities.get('peer-host.native-navigation')?.status, version === '0.1.7-rc.2' ? 'ready' : 'unavailable')
+    assert.equal(clientProfile.capabilities.get('peer-host.remote-web-context-fallback')?.status, 'unavailable', version)
+    assert.equal(clientProfile.capabilities.get('peer-host.native-navigation')?.status, 'ready', version)
   }
 })
 
@@ -226,6 +223,8 @@ test('0.2 世代 Host fixture 按服务形状解析到 020 路由', () => {
       startContinuable: async () => undefined,
       startActivation: async () => undefined,
       sendMessage: async () => undefined,
+      namesOf: () => undefined,
+      rootOf: () => undefined,
     },
     agentTeams: { listMembers: () => [], spawnTeammate: async () => undefined },
     agents: { get: () => undefined, list: () => [] },
@@ -256,10 +255,11 @@ test('0.2 世代 Host fixture 按服务形状解析到 020 路由', () => {
     }
     // 原生子代理启动入口按世代换代，但对外仍是同一个 `subagent.continuable` 能力。
     const subagent = profile.capabilities.get('subagent.continuable')
-    assert.equal(subagent?.status, 'ready', `${dshVersion} subagent.continuable`)
+    const legacy022 = dshVersion === minimumVersion
+    assert.equal(subagent?.status, legacy022 ? 'degraded' : 'ready', `${dshVersion} subagent.continuable`)
     assert.equal(
       subagent?.routeId,
-      'subagent-activation-021',
+      legacy022 ? 'subagent-activation-021' : 'subagent-activation-tree-022',
       `${dshVersion} subagent.continuable`,
     )
   }
@@ -271,17 +271,19 @@ test('原生子代理启动入口按 DSH 世代切换路由', () => {
   const resolve = (dshVersion: string, context: unknown): { routeId?: string; status?: string } | undefined =>
     createDshCapabilityRegistry(dshVersion, 'host', context).getProfile(context).capabilities.get('subagent.continuable')
 
-  // alpha.2 起只有 startActivation：旧入口已被上游移除，必须判为不可用，
-  // 而不是让业务侧拿到一个永远抛错的启动入口。
-  assert.equal(resolve('0.2.1-alpha.2', activationContext)?.routeId, 'subagent-activation-021')
-  assert.equal(resolve('0.2.1-alpha.2', activationContext)?.status, 'ready')
-  assert.equal(resolve('0.2.1-alpha.2', legacyContext)?.status, 'unavailable')
-  const treeContext = { subagents: { ...activationContext.subagents, namesOf() {}, rootOf() {} } }
-  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-alpha.1']) {
-    assert.equal(resolve(version, treeContext)?.routeId, 'subagent-activation-tree-022', version)
+  // 0.2.2-alpha.2..0.2.2-rc.1 保留已弃用嵌套 Activation 路由以兼容 0.2.2；旧入口 startContinuable 已不可用。
+  for (const version of ['0.2.2-alpha.2', '0.2.2-rc.1']) {
     assert.equal(resolve(version, activationContext)?.routeId, 'subagent-activation-021', version)
+    assert.equal(resolve(version, activationContext)?.status, 'degraded', version)
+    assert.equal(resolve(version, legacyContext)?.status, 'unavailable', version)
   }
-  for (const dshVersion of ['0.2.0-rc.2', '0.2.1-alpha.1']) {
+  const treeContext = { subagents: { ...activationContext.subagents, namesOf() {}, rootOf() {} } }
+  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-alpha.1', '0.3.0-rc.1']) {
+    assert.equal(resolve(version, treeContext)?.routeId, 'subagent-activation-tree-022', version)
+    assert.equal(resolve(version, treeContext)?.status, 'ready', version)
+    assert.equal(resolve(version, activationContext)?.status, 'unavailable', version)
+  }
+  for (const dshVersion of ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-alpha.2']) {
     assert.equal(resolve(dshVersion, activationContext)?.status, 'unavailable', dshVersion)
     assert.equal(resolve(dshVersion, legacyContext)?.status, 'unavailable', dshVersion)
   }
@@ -389,7 +391,7 @@ test('移动端 PWA 与手势能力在旧版本上整块不可用并给出诊断
   }
 })
 
-test('0.1.7 fixture 即使携带同名结构也不会误解析 0.2 专属能力', () => {
+test('0.1.7 fixture 即使携带同名结构也不会误解析已退休或 0.2 专属能力', () => {
   const context = {
     settings: { describe: () => [], mutate: async () => undefined },
     connection: {},
@@ -400,7 +402,7 @@ test('0.1.7 fixture 即使携带同名结构也不会误解析 0.2 专属能力'
     agents: {},
   }
   const profile = createDshCapabilityRegistry('0.1.7-rc.2', 'host', context).getProfile(context)
-  assert.equal(profile.capabilities.get('settings.store')?.routeId, 'config-settings')
+  assert.equal(profile.capabilities.get('settings.store')?.status, 'unavailable')
   for (const capability of ['typert.context', 'typert.stream', 'session.format-v4', 'subagent.continuable', 'agent-team.native'] as const) {
     assert.equal(profile.capabilities.get(capability)?.status, 'unavailable', capability)
   }

@@ -37,6 +37,7 @@ function createSlotsProbe(): {
   const registered = new Map<string, { component: ComponentType<any>; priority: number }>()
   const slots = {
     inject(_key: string, callback: () => () => void) { return callback() },
+    registerFactory() { return () => undefined },
     register(options: Record<string, unknown>, component: ComponentType<any>) {
       registered.set(String(options.key), { component, priority: Number(options.priority ?? 0) })
       return () => registered.delete(String(options.key))
@@ -47,7 +48,7 @@ function createSlotsProbe(): {
 
 function createServices(slots: CodingNsClientServices['slots']): CodingNsClientServices {
   return {
-    dshVersion: '0.2.1-alpha.2',
+    dshVersion: '0.3.0-rc.1',
     settings: {} as CodingNsClientServices['settings'],
     rpc: {} as CodingNsClientServices['rpc'],
     peerHost: {} as CodingNsClientServices['peerHost'],
@@ -150,8 +151,17 @@ test('alpha.3 translation follows late factory declarations, reloads and disposa
   removeAfterStop(); removeReplacement(); removeNativeAssistant(); removeNative(); removeRoot()
 })
 
+function defaultRenderFactorySlot(name: string, props: any, options?: { readonly fallback?: ReactNode }): ReactNode {
+  if (name === 'conversation.chat.user.content') {
+    const labels: string[] = Array.isArray(props?.facts?.sessionLabels) ? props.facts.sessionLabels : []
+    const summary = labels.length > 0 ? chatT('message.referenceSummary', { labels: labels.join(chatT('message.referenceSeparator')) }) : ''
+    return createElement('span', { 'data-message-bubble': '' }, props?.content?.text ?? '', summary)
+  }
+  return options?.fallback ?? null
+}
+
 function render(component: ComponentType<any>, props: Record<string, unknown>): string {
-  return renderToStaticMarkup(createElement(component, { t: chatT, translationT, services: {}, ...props }))
+  return renderToStaticMarkup(createElement(component, { t: chatT, translationT, services: {}, renderFactorySlot: defaultRenderFactorySlot, ...props }))
 }
 
 const inputRecord = {
@@ -377,7 +387,7 @@ test('input and reply history pass translation metrics and sanitized failure dia
     }],
   ] as const) {
     const component = renderers.get(key)!.component as (props: any) => ReactElement
-    const renderer = createHookRenderer(component, { node, t: chatT, translationT, services: {}, sessionId: 'metrics' })
+    const renderer = createHookRenderer(component, { node, t: chatT, translationT, services: {}, sessionId: 'metrics', renderFactorySlot: defaultRenderFactorySlot })
     try {
       const tree = renderer.render()
       const content = elements(tree).find(element => typeof element.type === 'function' && element.props.translationRecord !== undefined)

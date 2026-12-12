@@ -5,7 +5,12 @@ import test from 'node:test'
 test('0.2 能力矩阵不再保留已退休的旧路由', async () => {
   const matrix = await readFile(new URL('../src/dsh-capabilities/matrix.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(matrix, /'no-peer-context'/u)
-  assert.match(matrix, /'connection-peer-admission-020'/u)
+  assert.doesNotMatch(matrix, /'connection-peer-admission-020'/u)
+  assert.doesNotMatch(matrix, /'legacy-settings-scope'/u)
+  assert.doesNotMatch(matrix, /'session-activation-020'/u)
+  assert.doesNotMatch(matrix, /'message-presentation-020'/u)
+  assert.match(matrix, /'web-browser-entry-connection-022'/u)
+  assert.match(matrix, /'subagent-activation-021'/u)
   assert.match(matrix, /'session-format-v4'/u)
   assert.match(matrix, /'agent-team-native-020'/u)
 })

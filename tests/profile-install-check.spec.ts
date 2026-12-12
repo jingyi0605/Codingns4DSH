@@ -92,7 +92,7 @@ for (const kind of ['profile', 'package'] as const) {
   test(`${kind} install check warns without blocking newer prerelease, stable, or major versions`, () => {
     const sandbox = makeSandbox(kind)
     cleanups.push(sandbox)
-    for (const version of ['0.2.3', '0.3.0-alpha.1', '1.0.0']) {
+    for (const version of ['0.3.0-rc.2', '0.3.0', '0.4.0-alpha.1', '1.0.0']) {
       const result = runSandbox(sandbox, { env: { ...scrubbedEnv(), DSH_RUNTIME_VERSION: version } })
       assert.equal(result.status, 0, `${version}\n${result.stdout}\n${result.stderr}`)
       assert.match(result.stderr, /newer than the latest tested version/u)
@@ -105,14 +105,14 @@ for (const kind of ['profile', 'package'] as const) {
 
   test(`${kind} install check warns for a newer runtime resolved from module or resources`, () => {
     const sandbox = makeSandbox(kind)
-    const resources = makeFakeResources('0.3.0-alpha.1')
+    const resources = makeFakeResources('0.4.0-alpha.1')
     cleanups.push(sandbox, resources)
     const runtime = runSandbox(sandbox, { env: scrubbedEnv(), resourcesPath: resources })
     assert.equal(runtime.status, 0, `${runtime.stdout}\n${runtime.stderr}`)
     assert.match(runtime.stderr, /newer than the latest tested/u)
     const packageDir = join(sandbox, 'node_modules', '@deepseek-ai', 'dsh')
     mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-alpha.1' }))
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0-alpha.1' }))
     const module = runSandbox(sandbox, { env: scrubbedEnv() })
     assert.equal(module.status, 0, `${module.stdout}\n${module.stderr}`)
     assert.match(module.stderr, /newer than the latest tested/u)
@@ -169,7 +169,7 @@ test('PATH 上的新版本给出未验证提示，但不阻断 Profile 或 packa
     cleanups.push(sandbox)
     const result = runSandbox(sandbox, {
       env: scrubbedEnv(),
-      commandResult: { status: 0, stdout: '0.3.0-alpha.1\n', stderr: '' },
+      commandResult: { status: 0, stdout: '0.4.0-alpha.1\n', stderr: '' },
     })
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
     assert.match(result.stderr, /高于已验证版本/u)

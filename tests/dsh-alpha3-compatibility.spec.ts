@@ -14,28 +14,25 @@ function peer(kind = 'owner') {
   return { id: 'peer', principal: { kind }, signal: lifetime.signal, dispose: () => lifetime.abort() }
 }
 
-for (const version of ['0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.4', '0.2.1-rc.3']) {
+for (const version of ['0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.4', '0.2.1-rc.3', '0.2.2-alpha.2', '0.3.0-rc.1']) {
   test(`${version}: peer and message routes match the actual ABI`, () => {
-    const modern = !['0.2.1-alpha.2'].includes(version)
     const owner = peer()
-    const connection = { admit: () => ({ peer: owner }), requestRejection: () => undefined, rpc: { handle() {} },
-      ...(modern ? { browserPeer: owner, createPeer: peer } : { operator: owner }) }
+    const connection = { admit: () => ({ peer: owner }), requestRejection: () => undefined, rpc: { handle() {} }, browserPeer: owner, createPeer: peer }
     const host = { connection, sessionController: { create() {}, resolveAgent() {} } }
     const hostProfile = createDshCapabilityRegistry(version, 'host', host).getProfile(host)
-    assert.equal(hostProfile.capabilities.get('connection.peer')?.routeId, modern ? 'connection.peer-021' : 'connection-peer-admission-020')
+    assert.equal(hostProfile.capabilities.get('connection.peer')?.routeId, 'connection.peer-021')
     assert.equal(hostProfile.capabilities.get('connection.uplink')?.status, 'ready')
     assert.equal(hostProfile.capabilities.get('session.activation')?.status, 'ready')
     const client = { slots: { inject() {}, register() {}, registerFactory() {} } }
-    const facts = { primitives: modern ? {} : { projectUserText: (text: string) => text } }
-    const resolution = createDshCapabilityRegistry(version, 'client', client, facts).getProfile(client).capabilities.get('conversation.message-presentation')
+    const resolution = createDshCapabilityRegistry(version, 'client', client, { primitives: {} }).getProfile(client).capabilities.get('conversation.message-presentation')
     assert.equal(resolution?.status, 'ready')
-    assert.equal(resolution?.routeId, modern ? 'message-presentation-021' : 'message-presentation-020')
+    assert.equal(resolution?.routeId, 'message-presentation-021')
     assert.equal(admitCodingNsPeer(connection, {}).peer, owner)
   })
 }
 
-for (const version of ['0.1.5-rc.3', '0.1.6-alpha.2', '0.1.7-rc.2']) {
-  test(`${version}: new capabilities fail with an explainable diagnostic`, () => {
+for (const version of ['0.1.5-rc.3', '0.1.6-alpha.2', '0.1.7-rc.2', '0.2.1-alpha.2']) {
+  test(`${version}: retired and unsupported capabilities fail with an explainable diagnostic`, () => {
     for (const [runtime, capability] of [['host', 'session.activation'], ['client', 'conversation.message-presentation']] as const) {
       const profile = createDshCapabilityRegistry(version, runtime, {}).getProfile({})
       assert.equal(profile.capabilities.get(capability)?.status, 'unavailable')

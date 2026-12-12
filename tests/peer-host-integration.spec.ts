@@ -47,19 +47,19 @@ test('多 Host 集成 fixture 保持摘要隔离、单 Host 故障隔离和目�
 test('三版本 PeerHost fixture 通过集中式能力边界保持导航和中转降级语义', () => {
   const fixtures = [
     {
-      version: '0.1.5-rc.3',
+      version: '0.2.2-alpha.2',
       clientContext: { peerHostRemoteWebContextFallback: {} },
       nativeStatus: 'unavailable',
       fallbackStatus: 'ready',
     },
     {
-      version: '0.1.6-alpha.2',
-      clientContext: { peerHostRemoteWebContextFallback: {} },
-      nativeStatus: 'unavailable',
-      fallbackStatus: 'ready',
+      version: '0.2.2-rc.5',
+      clientContext: { peerHostNativeNavigation: {} },
+      nativeStatus: 'ready',
+      fallbackStatus: 'unavailable',
     },
     {
-      version: '0.1.7-rc.2',
+      version: '0.3.0-rc.1',
       clientContext: { peerHostNativeNavigation: {} },
       nativeStatus: 'ready',
       fallbackStatus: 'unavailable',
@@ -83,4 +83,7 @@ test('三版本 PeerHost fixture 通过集中式能力边界保持导航和中�
     assert.equal(clientProfile.capabilities.get('peer-host.native-navigation')?.status, fixture.nativeStatus)
     assert.equal(clientProfile.capabilities.get('peer-host.remote-web-context-fallback')?.status, fixture.fallbackStatus)
   }
+
+  const retiredProfile = createDshCapabilityRegistry('0.1.7-rc.2', 'host', { peerHostStore: {} }).getProfile({ peerHostStore: {} })
+  assert.equal(retiredProfile.capabilities.get('peer-host.store')?.status, 'unavailable')
 })

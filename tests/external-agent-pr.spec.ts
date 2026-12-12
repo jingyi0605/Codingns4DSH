@@ -715,7 +715,7 @@ function nativeProviderTestRegistry(): CodingNsCliAdapterRegistry {
 }
 
 test('原生 Provider 注册可去重并在释放后重新装配', async () => {
-  const providers: Array<{ name: string; inheritsParentContext?: boolean; prepareContinuable: (request: any) => Promise<unknown> }> = []
+  const providers: Array<{ name: string; inheritsParentContext?: boolean; continuable?: boolean; prepareContinuable: (request: any) => Promise<unknown> }> = []
   const registry = nativeProviderTestRegistry()
   setAdapterRegistry(registry)
   const service = {
@@ -730,7 +730,9 @@ test('原生 Provider 注册可去重并在释放后重新装配', async () => {
     assert.equal(providers.length, externalProviderCount)
     assert.equal(new Set(registeredNames).size, registeredNames.length)
     assert.ok(registeredNames.includes('codingns-external-antigravity'))
-    assert.equal(providers.find((provider) => provider.name === 'codingns-external-mcode')?.inheritsParentContext, true)
+    const mcode = providers.find((provider) => provider.name === 'codingns-external-mcode')
+    assert.equal(mcode?.continuable, true)
+    assert.equal(mcode?.inheritsParentContext, false)
     assert.equal((await registry.catalog())[0]?.detectionState, 'pending')
     await providers.find((provider) => provider.name === 'codingns-external-mcode')!.prepareContinuable({ sessionId: 'child-2', parent: { id: 'parent-2' }, signal: new AbortController().signal })
     assert.equal((await registry.catalog())[0]?.detectionState, 'ready')

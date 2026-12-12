@@ -142,17 +142,33 @@ const available = existsSync(join(controllerPackage, 'lib/types/commands.js'))
 const version = available ? JSON.parse(readFileSync(join(controllerPackage, 'package.json'), 'utf8')).version : ''
 
 async function nativeModelFixture(id: string, fallback: SessionModelSelection) {
-  const [{ Context }, { SessionProjectionRegistry }, { Session }, { AgentModel, AgentRegistry, installModelSelection }, { AgentLoop }, { SystemPrompt }] = await Promise.all([
+  const [{ Context }, { SessionProjectionRegistry }, sessions, { AgentModel, AgentRegistry, installModelSelection }, { AgentLoop }, { SystemPrompt }] = await Promise.all([
     'cordis', 'dsh-session-projection', 'dsh-session', 'dsh-agent', 'dsh-agent-loop', 'dsh-system-prompt',
   ].map(name => import(pathToFileURL(join(runtime, name, 'lib/index.js')).href)))
   const ctx = new Context()
-  new SessionProjectionRegistry(ctx)
+  let session: any
+  if (typeof sessions.Session === 'function') {
+    new SessionProjectionRegistry(ctx)
+    session = new sessions.Session(id)
+  } else {
+    const [sessionStore, sessionData] = await Promise.all([
+      import(pathToFileURL(join(runtime, 'dsh-session-store/lib/index.js')).href),
+      import(pathToFileURL(join(runtime, 'dsh-session-data/lib/index.js')).href),
+    ])
+    const stateService = new sessionData.SessionDataService(ctx)
+    new SessionProjectionRegistry(ctx)
+    const data = new sessionData.ArraySessionData({
+      header: sessions.buildSessionHeader(id),
+      inheritedEventCount: 0,
+      events: [],
+    }, stateService)
+    session = sessionStore.Session.fromData(data, { mode: 'create' })
+  }
   new AgentRegistry(ctx)
   new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
   for (const name of ['sessions', 'llm', 'tools']) ctx.provide(name, {})
-  const loop = ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
+  const loop = ctx.plugin(AgentLoop, { maxParallelToolCalls: 1 })
   await loop.await()
-  const session = new Session(id)
   const model = new AgentModel(ctx.get('agentLoop').modelProjectionHandle.readerFor(session), session, fallback)
   return { ctx, session, model, installModelSelection, dispose: () => loop.dispose() }
 }
