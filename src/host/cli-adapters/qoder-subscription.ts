@@ -128,9 +128,11 @@ function normalizeQoderQuota(value: unknown, variant: QoderVariant): CliSubscrip
   const provider = variant === 'qoder-cn'
     ? { id: 'qoder-cn', displayName: 'Qoder CN', baseUrl: 'https://openapi.qoder.com.cn', logoUrl: 'https://cdn.simpleicons.org/qoder' }
     : { id: 'qoder', displayName: 'Qoder', baseUrl: 'https://openapi.qoder.com', logoUrl: 'https://cdn.simpleicons.org/qoder' }
+  const accountName = text(value.email ?? value.userName ?? value.nickname ?? value.accountName)
   return {
     authenticated: true,
     planType: text(value.userType),
+    ...(accountName === null ? {} : { accountName }),
     primary: {
       usedPercent,
       remainingPercent: 100 - usedPercent,

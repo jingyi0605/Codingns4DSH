@@ -109,7 +109,9 @@ function discoverNewApiSources(adapterId: string, providerId?: string): NewApiSo
 function readCodexSource(): NewApiSource | null {
   const home = process.env.CODEX_HOME ?? join(homedir(), '.codex')
   const config = readText(join(home, 'config.toml')) ?? ''
-  const provider = tomlScalar(config, 'model_provider')
+  const firstHeader = /^\s*\[/mu.exec(config)
+  const root = firstHeader === null ? config : config.slice(0, firstHeader.index)
+  const provider = tomlScalar(root, 'model_provider')
   const section = provider === null ? '' : tomlSection(config, `model_providers.${provider}`)
   const baseUrl = tomlScalar(section, 'base_url') ?? textValue(process.env.OPENAI_BASE_URL)
   const envName = tomlScalar(section, 'api_key_env')

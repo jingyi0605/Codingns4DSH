@@ -25,6 +25,7 @@ interface CodeBuddyAuth {
   readonly uid: string
   readonly domain: string
   readonly enterpriseId: string | null
+  readonly accountName?: string | null
 }
 
 export interface CodeBuddyResource {
@@ -107,7 +108,7 @@ export class CodeBuddySubscriptionService {
       for (const origin of origins) {
         if (auth.enterpriseId !== null) {
           const enterprise = normalizeEnterpriseUsage(await this.post(origin, '/billing/meter/get-enterprise-user-usage', auth, region, {}, adapterId, request))
-          if (enterprise !== null) return buildUsage(origin, enterprise.summary, enterprise.resources, adapterId)
+          if (enterprise !== null) return buildUsage(origin, enterprise.summary, enterprise.resources, adapterId, auth.accountName)
         }
         const summaryResponse = await this.post(origin, '/billing/meter/get-user-resource-summary', auth, region, {}, adapterId, request)
         const summary = normalizeSummary(summaryResponse)
@@ -130,7 +131,7 @@ export class CodeBuddySubscriptionService {
           }, adapterId, request),
         ])
         const resources = mergeResources(summary.resources, normalizePackageAccounts(paid), normalizePackageAccounts(free))
-        return buildUsage(origin, summary, resources, adapterId)
+        return buildUsage(origin, summary, resources, adapterId, auth.accountName)
       }
     }
     return null
@@ -219,8 +220,9 @@ function readWorkBuddyAuthMetadata(files: readonly string[]): CodeBuddyAuth | nu
       const encryptedToken = recordValue(auth?.accessToken ?? auth?.access_token)
       if (uid === null || domain === '' || encryptedToken === null) continue
       const enterpriseId = textValue(account?.enterpriseId ?? account?.enterprise_id ?? value.enterpriseId ?? value.enterprise_id)
+      const accountName = textValue(account?.nickname ?? account?.email ?? account?.userName ?? account?.name)
       // 令牌只作为类型占位；实际请求由 WorkBuddy daemon 通过 WBIPC 注入。
-      return { accessToken: '', uid, domain, enterpriseId }
+      return { accessToken: '', uid, domain, enterpriseId, accountName }
     } catch {
       // 认证文件缺失或损坏时继续检查其他候选文件。
     }
@@ -273,7 +275,8 @@ function readCodeBuddyAuth(files: readonly string[], region: CodeBuddyRegion): C
       const domain = (textValue(auth?.domain ?? account?.domain) ?? '').toLowerCase()
       if (!matchesRegion(domain, region)) continue
       const enterpriseId = textValue(account?.enterpriseId ?? account?.enterprise_id ?? value.enterpriseId ?? value.enterprise_id)
-      return { accessToken, uid, domain, enterpriseId }
+      const accountName = textValue(account?.nickname ?? account?.email ?? account?.userName ?? account?.name)
+      return { accessToken, uid, domain, enterpriseId, accountName }
     } catch {
       // 认证文件缺失或损坏时继续检查其他隔离根。
     }
@@ -385,7 +388,13 @@ function mergeResources(...lists: readonly (readonly CodeBuddyResource[])[]): re
   return [...merged.values()]
 }
 
-function buildUsage(origin: string, summary: CodeBuddySummary, resources: readonly CodeBuddyResource[], adapterId: string): CliSubscriptionUsage {
+function buildUsage(
+  origin: string,
+  summary: CodeBuddySummary,
+  resources: readonly CodeBuddyResource[],
+  adapterId: string,
+  accountName: string | null = null,
+): CliSubscriptionUsage {
   const total = sumNumbers(resources.map((resource) => resource.total))
   const remaining = sumNumbers(resources.map((resource) => resource.remaining))
   const used = sumNumbers(resources.map((resource) => resource.used)) ?? (total !== null && remaining !== null ? Math.max(0, total - remaining) : null)
@@ -416,6 +425,7 @@ function buildUsage(origin: string, summary: CodeBuddySummary, resources: readon
   return {
     authenticated: true,
     planType: summary.planName || null,
+    ...(accountName === null ? {} : { accountName }),
     primary: null,
     secondary: null,
     monthly: null,

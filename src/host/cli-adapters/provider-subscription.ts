@@ -478,8 +478,18 @@ export class CodexSubscriptionService implements SubscriptionReader {
       try {
         await rpc.request('initialize', { clientInfo: { name: 'codingns4dsh', version: '0.1.1' }, capabilities: {} }, { signal: controller.signal })
         rpc.notify('initialized', {})
-        const result = await rpc.request('account/rateLimits/read', {}, { signal: controller.signal })
-        return normalizeCodexSnapshot(result, modelId)
+        const [result, accountResult] = await Promise.all([
+          rpc.request('account/rateLimits/read', {}, { signal: controller.signal }),
+          rpc.request('account/read', {}, { signal: controller.signal }).catch(() => null),
+        ])
+        const snapshot = normalizeCodexSnapshot(result, modelId)
+        if (snapshot === null) return null
+        const account = extractCodexAccountIdentity(accountResult)
+        return {
+          ...snapshot,
+          planType: snapshot.planType ?? account.planType,
+          ...(account.accountName === null ? {} : { accountName: account.accountName }),
+        }
       } finally {
         clearTimeout(timer)
         rpc.dispose()
@@ -519,9 +529,16 @@ export interface ClaudeCodeSubscriptionOptions {
   readonly homeDirectory?: string
   readonly fetch?: FetchLike
   readonly timeoutMs?: number
+  readonly cacheTtlMs?: number
+  readonly now?: () => number
   /** 读取系统钥匙串里的凭据 JSON；默认仅 macOS 实际读取。 */
   readonly readKeychain?: (service: string, timeoutMs: number) => Promise<string | null>
 }
+
+const CLAUDE_USAGE_CACHE_TTL_MS = 60_000
+const CLAUDE_RATE_LIMIT_MIN_BACKOFF_MS = 30_000
+const CLAUDE_RATE_LIMIT_DEFAULT_BACKOFF_MS = 60_000
+const CLAUDE_RATE_LIMIT_MAX_BACKOFF_MS = 5 * 60_000
 
 export class ClaudeCodeSubscriptionService implements SubscriptionReader {
   private readonly homeDirectory: string
@@ -529,6 +546,10 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
   private readonly readKeychain: (service: string, timeoutMs: number) => Promise<string | null>
   private readonly request: FetchLike
   private readonly timeoutMs: number
+  private readonly cacheTtlMs: number
+  private readonly now: () => number
+  private cached: { readonly usage: CliSubscriptionUsage; readonly freshUntil: number } | null = null
+  private backoffUntil = 0
 
   constructor(options: ClaudeCodeSubscriptionOptions = {}) {
     const customDirectory = options.homeDirectory ?? textValue(process.env.CLAUDE_CONFIG_DIR)
@@ -537,6 +558,8 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
     this.readKeychain = options.readKeychain ?? readMacKeychain
     this.request = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? 8_000
+    this.cacheTtlMs = options.cacheTtlMs ?? CLAUDE_USAGE_CACHE_TTL_MS
+    this.now = options.now ?? Date.now
   }
 
   /** macOS 的 Claude Code 把登录凭据存进钥匙串，其他平台写 .credentials.json。 */
@@ -546,11 +569,39 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
     return recordValue(auth?.claudeAiOauth)
   }
 
+  private readAccountName(): string | null {
+    const candidates = [join(this.homeDirectory, '.claude.json')]
+    if (this.homeDirectory === join(homedir(), '.claude')) {
+      candidates.push(join(homedir(), '.claude.json'))
+    }
+    for (const filePath of candidates) {
+      const config = readJson(filePath)
+      const oauthAccount = recordValue(config?.oauthAccount)
+      const name = textValue(oauthAccount?.emailAddress ?? oauthAccount?.email ?? oauthAccount?.displayName ?? oauthAccount?.fullName)
+      if (name !== null) return name
+    }
+    return null
+  }
+
   async read(): Promise<CliSubscriptionUsage | null> {
-    if (hasThirdPartyClaudeConfig(this.homeDirectory)) return null
+    if (hasThirdPartyClaudeConfig(this.homeDirectory)) {
+      this.cached = null
+      return null
+    }
     const oauth = await this.readOauth()
     const token = textValue(oauth?.accessToken)
-    if (token === null) return null
+    if (token === null) {
+      this.cached = null
+      return null
+    }
+    const nowMs = this.now()
+    if (this.cached !== null && (nowMs < this.cached.freshUntil || nowMs < this.backoffUntil)) {
+      return this.cached.usage
+    }
+    if (nowMs < this.backoffUntil) {
+      return null
+    }
+    const accountName = this.readAccountName()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -562,15 +613,48 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
         },
         signal: controller.signal,
       })
-      if (!response.ok) return null
-      const snapshot = normalizeClaudeSnapshot(await response.json(), claudePlanType(oauth))
-      return hasSubscriptionWindow(snapshot) ? snapshot : null
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          this.cached = null
+          return null
+        }
+        if (response.status === 429 || response.status >= 500) {
+          this.backoffUntil = this.now() + parseRetryAfterMs(response.headers?.get?.('retry-after'))
+          return this.cached?.usage ?? null
+        }
+        return this.cached?.usage ?? null
+      }
+      const snapshot = normalizeClaudeSnapshot(await response.json(), claudePlanType(oauth), accountName)
+      if (!hasSubscriptionWindow(snapshot)) return null
+      this.backoffUntil = 0
+      this.cached = {
+        usage: snapshot,
+        freshUntil: this.now() + Math.max(0, this.cacheTtlMs),
+      }
+      return snapshot
     } catch {
-      return null
+      return this.cached?.usage ?? null
     } finally {
       clearTimeout(timer)
     }
   }
+}
+
+function parseRetryAfterMs(headerValue: string | null | undefined): number {
+  const trimmed = headerValue?.trim() ?? ''
+  if (trimmed === '') return CLAUDE_RATE_LIMIT_DEFAULT_BACKOFF_MS
+  const seconds = Number(trimmed)
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(CLAUDE_RATE_LIMIT_MAX_BACKOFF_MS, Math.max(CLAUDE_RATE_LIMIT_MIN_BACKOFF_MS, Math.round(seconds * 1000)))
+  }
+  const dateMs = Date.parse(trimmed)
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now()
+    if (delta > 0) {
+      return Math.min(CLAUDE_RATE_LIMIT_MAX_BACKOFF_MS, Math.max(CLAUDE_RATE_LIMIT_MIN_BACKOFF_MS, delta))
+    }
+  }
+  return CLAUDE_RATE_LIMIT_DEFAULT_BACKOFF_MS
 }
 
 export interface OpenCodeSubscriptionOptions { readonly homeDirectory?: string }
@@ -1136,7 +1220,19 @@ function normalizeCodexResetOutcome(value: unknown): CliSubscriptionResetOutcome
   return matched
 }
 
-function normalizeClaudeSnapshot(value: unknown, planType: string | null): CliSubscriptionUsage {
+function extractCodexAccountIdentity(value: unknown): {
+  readonly accountName: string | null
+  readonly planType: string | null
+} {
+  const root = recordValue(value)
+  const account = recordValue(root?.account) ?? root
+  if (account === null) return { accountName: null, planType: null }
+  const accountName = textValue(account.email ?? account.accountName ?? account.workspaceName)
+  const planType = textValue(account.planType ?? account.plan_type)
+  return { accountName, planType }
+}
+
+function normalizeClaudeSnapshot(value: unknown, planType: string | null, accountName: string | null = null): CliSubscriptionUsage {
   const root = recordValue(value) ?? {}
   const source = recordValue(root.data) ?? root
   const primary = normalizeUsageWindow(source.five_hour ?? source.fiveHour)
@@ -1145,6 +1241,7 @@ function normalizeClaudeSnapshot(value: unknown, planType: string | null): CliSu
   return {
     authenticated: true,
     planType,
+    ...(accountName === null ? {} : { accountName }),
     primary,
     secondary,
     monthly: null,
@@ -1511,7 +1608,7 @@ function resolveSub2ApiSources(adapterId: string, providerId?: string): Sub2ApiS
 function readCodexSource(homeDirectory: string, config: string): Sub2ApiSource | null {
   const baseUrl = readCodexBaseUrl(config) ?? textValue(process.env.OPENAI_BASE_URL)
   if (baseUrl === null) return null
-  const provider = tomlScalar(config, 'model_provider')
+  const provider = tomlScalar(tomlRootSection(config), 'model_provider')
   const section = provider === null ? '' : tomlSection(config, `model_providers.${provider}`)
   const token = tomlScalar(section, 'experimental_bearer_token')
     ?? tomlScalar(section, 'api_key')
@@ -1524,10 +1621,16 @@ function readCodexSource(homeDirectory: string, config: string): Sub2ApiSource |
   return token === null ? null : { baseUrl, apiKey: token }
 }
 
+function tomlRootSection(source: string): string {
+  const firstHeader = /^\s*\[/mu.exec(source)
+  return firstHeader === null ? source : source.slice(0, firstHeader.index)
+}
+
 function readCodexBaseUrl(config: string): string | null {
-  const provider = tomlScalar(config, 'model_provider')
+  const root = tomlRootSection(config)
+  const provider = tomlScalar(root, 'model_provider')
   const section = provider === null ? '' : tomlSection(config, `model_providers.${provider}`)
-  return tomlScalar(section, 'base_url') ?? tomlScalar(config, 'base_url')
+  return tomlScalar(section, 'base_url') ?? tomlScalar(root, 'base_url')
 }
 
 function tomlSection(source: string, name: string): string {
