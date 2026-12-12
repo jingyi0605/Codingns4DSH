@@ -557,8 +557,9 @@ function TerminalGuide({ sessionId, useTabInfo, webTerminals, recoverSession, op
     className: terminalClass.guideEntry,
     'data-sidebar-right-guide-entry': TERMINAL_KIND,
   },
-  createElement(Button, {
-    variant: 'ghost',
+  // 用原生 button 对齐宿主 Guide 卡片；宿主 Button 会把内容居中，导致图标和文字偏离左侧起点。
+  createElement('button', {
+    type: 'button',
     className: terminalClass.guideMain,
     // Tab actions 的 replaceTab 是布尔开关；传 true 由 DSH 自动绑定当前标签 ID。
     onClick: () => {
@@ -567,7 +568,8 @@ function TerminalGuide({ sessionId, useTabInfo, webTerminals, recoverSession, op
       info.tab.actions.openTab(TERMINAL_KIND, { replaceTab: true, params: { autoCreate: true } })
     },
   },
-  createElement(TerminalGuideIcon, { size: description === undefined ? 22 : 26, className: terminalClass.guideIcon }),
+  createElement('span', { className: terminalClass.guideIcon },
+    createElement(TerminalGuideIcon, { size: description === undefined ? 22 : 26 })),
   createElement('span', { className: terminalClass.guideText },
     createElement('span', { className: terminalClass.guideTitle }, title),
     description === undefined ? null : createElement('span', { className: terminalClass.guideDescription }, description),
@@ -597,8 +599,8 @@ function TerminalGuide({ sessionId, useTabInfo, webTerminals, recoverSession, op
         replaceTab: true,
       })
     },
-    anchor: createElement(Button, {
-      variant: 'ghost',
+    anchor: createElement('button', {
+      type: 'button',
       className: terminalClass.guideTrigger,
       'aria-label': t('terminal.selectShell'),
       'aria-haspopup': 'menu',

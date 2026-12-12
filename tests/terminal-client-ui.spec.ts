@@ -40,7 +40,7 @@ test('终端布局和 xterm 默认值与 DSH 0.1.6 内置终端一致', async ()
     readFile(join(projectRoot, 'src/client/terminal/xterm-view.ts'), 'utf8'),
   ])
 
-  assert.match(styles, /border-radius:24px/u)
+  assert.match(styles, /guideEntry\}\{[^}]*border-radius:var\(--dsw-radius-xl\)/u)
   assert.match(styles, /padding-top:8px/u)
   assert.match(styles, /screen\}\{[^}]*padding:0/u)
   assert.match(styles, /--dsw-alias-bg-base/u)

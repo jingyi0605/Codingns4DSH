@@ -66,14 +66,16 @@ export function installTerminalStyles(): () => void {
 // 修饰键使用主题高亮色；悬停和实际按压时也保持选中态，避免被原生 toolbar 样式覆盖。
 // ShortcutKeys 自带灰色文字，选中时让它继承按钮的高对比前景色。
 const terminalCss = `
-.${terminalClass.guideEntry}{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-1);border-radius:24px;align-items:stretch;width:100%;display:flex;overflow:hidden}
-.${terminalClass.guideMain}{text-align:left;border-radius:24px 0 0 24px;flex:1;justify-content:flex-start;gap:14px;min-width:0;height:auto;min-height:56px;padding:14px 20px}
-.${terminalClass.guideIcon}{flex:none}
-.${terminalClass.guideText}{flex-direction:column;gap:3px;min-width:0;display:flex}
-.${terminalClass.guideTitle}{color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;font-size:15px;line-height:1.4;overflow:hidden}
-.${terminalClass.guideDescription}{color:var(--dsw-alias-label-caption);white-space:nowrap;text-overflow:ellipsis;font-size:13px;line-height:1.4;overflow:hidden}
-.${terminalClass.guideTrigger}{border-radius:0 24px 24px 0;flex:none;align-self:stretch;width:44px;height:auto;padding:0}
+.${terminalClass.guideEntry}{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);border-radius:var(--dsw-radius-xl);align-items:stretch;width:100%;display:flex;overflow:hidden}
+.${terminalClass.guideMain},.${terminalClass.guideTrigger}{box-sizing:border-box;margin:0;color:var(--dsw-alias-label-primary);font:inherit;background:transparent;border:0;cursor:pointer}
+.${terminalClass.guideMain}{text-align:left;flex:1;justify-content:flex-start;align-items:center;gap:14px;min-width:0;min-height:56px;padding:14px 20px;display:flex}
+.${terminalClass.guideIcon}{color:var(--dsw-alias-label-secondary);flex:none;justify-content:center;align-items:center;width:26px;height:26px;display:flex}
+.${terminalClass.guideText}{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}
+.${terminalClass.guideTitle}{white-space:nowrap;text-overflow:ellipsis;font-size:14px;line-height:1.4;overflow:hidden}
+.${terminalClass.guideDescription}{color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;font-size:11px;line-height:1.4;overflow:hidden}
+.${terminalClass.guideTrigger}{flex:none;justify-content:center;align-items:center;align-self:stretch;width:44px;padding:0;display:flex}
 .${terminalClass.guideMenu}{flex:none;align-self:stretch;display:flex}
+@media (hover:hover){.${terminalClass.guideMain}:hover,.${terminalClass.guideTrigger}:hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .${terminalClass.title}{display:inline-flex;align-items:center;gap:6px;line-height:1;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 .${terminalClass.title}>svg{display:block;flex:none}
 .${terminalClass.titleInput}{width:120px;min-width:48px;max-width:100%;color:inherit;font:inherit;background:var(--dsw-alias-bg-l1);border:.5px solid var(--dsw-alias-border-l3);border-radius:4px;outline:none;padding:0 4px}
