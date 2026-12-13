@@ -5,7 +5,7 @@ import {
   hasActiveBrowseSurfaceEntry,
   waitForFreeDirectoryPicker,
 } from '../src/host/directory-picker-browse-pin.js'
-import { installDirectoryPickerBrowseBridge } from '../src/client/directory-picker-browse-bridge.js'
+import { FACTORY_POLL_INTERVAL_MS, installDirectoryPickerBrowseBridge } from '../src/client/directory-picker-browse-bridge.js'
 
 type Holder = {
   capability: () => { kind: string }
@@ -270,5 +270,47 @@ test('已有 directory.browser Factory 时，客户端桥接器不重复抢占',
   const stop = installDirectoryPickerBrowseBridge(slots)
   assert.equal(factories.get('directory.browser'), existing)
   assert.equal(slotRegistrations.size, 0)
+  stop()
+})
+
+/** 与真实 SlotRegistry 同形：只有 snapshot，没有 factory / subscribeFactory。 */
+function makeRegistryShapedSlots() {
+  const base = makeSlotsFixture()
+  const { factory: _factory, subscribeFactory: _subscribe, ...rest } = base.slots
+  const slots = {
+    ...rest,
+    snapshot: (root?: string) => {
+      const prefix = 'factory:'
+      if (root === undefined || !root.startsWith(prefix)) return []
+      return base.factories.has(root.slice(prefix.length)) ? [{ type: 'factory', name: root.slice(prefix.length) }] : []
+    },
+  }
+  return { ...base, slots }
+}
+
+test('真实 SlotRegistry 没有 factory()/subscribeFactory()：桥接器改用 snapshot 并轮询，挂上后侧栏添加工作区插槽被占用', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { slots, factories, slotRegistrations } = makeRegistryShapedSlots()
+  assert.equal('factory' in slots, false)
+  assert.equal('subscribeFactory' in slots, false)
+
+  const stop = installDirectoryPickerBrowseBridge(slots)
+  assert.equal(slotRegistrations.size, 0)
+
+  // 官方浏览面晚于本插件注册
+  slots.registerFactory({ name: 'directory.browser.web', scope: 'root' }, () => 'web')
+  t.mock.timers.tick(FACTORY_POLL_INTERVAL_MS)
+  assert.equal(factories.has('directory.browser'), true)
+  assert.equal(slotRegistrations.has('sidebar.workspaces.directoryFlow'), true)
+  stop()
+  assert.equal(slotRegistrations.size, 0)
+})
+
+test('真实 SlotRegistry 形状下，官方浏览面已就绪时桥接器立即挂载', () => {
+  const { slots, factories, slotRegistrations } = makeRegistryShapedSlots()
+  slots.registerFactory({ name: 'directory.browser.web', scope: 'root' }, () => 'web')
+  const stop = installDirectoryPickerBrowseBridge(slots)
+  assert.equal(factories.has('directory.browser'), true)
+  assert.equal(slotRegistrations.size, 3)
   stop()
 })
