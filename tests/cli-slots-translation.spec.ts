@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { modelMenuLeftOffset, registerCliConversationSlots, useCliSessionTranslationEnabled } from '../src/client/cli-slots.js'
+import { agentMenuLeftOffset, modelMenuLeftOffset, selectableAgentsForSession, registerCliConversationSlots, useCliSessionTranslationEnabled } from '../src/client/cli-slots.js'
 import { resolveCodingNsTranslator } from '../src/client/locale.js'
 import { SESSION_TRANSLATION_ADAPTER_IDS } from '../src/shared/contracts/session-translation.js'
 import type { CodingNsCliModelGroup } from '../src/shared/contracts/cli-adapter.js'
@@ -385,6 +385,22 @@ test('model submenu stays constrained to the picker width and exposes full names
 test('model menu horizontal offset clamps an off-screen anchor into the viewport', () => {
   assert.equal(modelMenuLeftOffset(520, 880, 420, 0, 660), -292, 'right-aligned menu is shifted left into the viewport')
   assert.equal(modelMenuLeftOffset(-120, 240, 420, 0, 660), 132, 'left-shifted anchor is shifted right into the viewport')
+})
+
+test('Agent menu stays left-aligned when it fits and is pushed back into narrow viewports', () => {
+  assert.equal(agentMenuLeftOffset(40, 300, 0, 1280), 0, 'desktop menu keeps its left alignment')
+  assert.equal(agentMenuLeftOffset(330, 320, 0, 390), -272, 'right-side mobile trigger shifts the menu left into the viewport')
+  assert.equal(agentMenuLeftOffset(4, 238, 0, 390), 8, 'anchor hugging the left edge keeps a 12px margin')
+  // 展开期间菜单停在屏幕上的原位置：触发按钮变宽往左挪了 40px，菜单仍停在 300。
+  assert.equal(agentMenuLeftOffset(260, 238, 0, 1280, 300), 40, 'an open menu stays where it was on screen')
+  // 外层页面卡片只到 840：菜单按卡片右边缘收回，而不是按更宽的窗口。
+  assert.equal(agentMenuLeftOffset(600, 300, 0, 840), -72, 'the menu stays inside a clipping card narrower than the window')
+})
+
+test('Agent menu hides adapters that cannot run in a cross-host session', () => {
+  const agents = [{ id: 'dsh' }, { id: 'claude-code' }, { id: 'doubao' }]
+  assert.deepEqual(selectableAgentsForSession(agents, false).map((agent) => agent.id), ['dsh', 'claude-code', 'doubao'])
+  assert.deepEqual(selectableAgentsForSession(agents, true).map((agent) => agent.id), ['dsh', 'claude-code'])
 })
 
 test('Agent catalog failures remain visible and a retry restores the external Agents', async () => {

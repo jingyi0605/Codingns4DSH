@@ -19,8 +19,12 @@ import {
   resolveRoleComposerState,
 } from '../src/client/roles/composer-accent.js'
 import { clearAgentRolesCache } from '../src/client/roles/store.js'
+import { agentHostIdForSession, clearHostCatalogCache, getHostCatalog, prefetchHostCatalog, rememberHostAgents } from '../src/client/agent-host-catalog.js'
+import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
+import { agentMenuPlacement, agentMenuVisibleBounds, crossHostUnsupportedItems, nearestCenteredHost, roleAvatarSource, selectableRolesForSession } from '../src/client/cli-slots.js'
 import { agentRolesFeature } from '../src/client/features/agent-roles.js'
 import {
+  BUILTIN_ROLE_AVATAR_IDS,
   ROLE_ACCENT_COLORS,
   ROLE_ACCENT_PALETTE,
   createRoleSnapshot,
@@ -275,4 +279,113 @@ test('composer card border tints when idle and pulses in role accent color when 
 
   assert.equal(result.plain!.accent, '')
   assert.equal(result.plain!.animationName, 'none')
+})
+
+test('Agent picker preloads each Host catalog by Host id so switching Hosts shows lists without reloading', async () => {
+  clearHostCatalogCache()
+  const peerSession = createVirtualSessionId('peer-1', 'remote-session')
+  assert.equal(agentHostIdForSession(undefined), 'local')
+  assert.equal(agentHostIdForSession('local-session'), 'local')
+  assert.equal(agentHostIdForSession(peerSession), 'peer-1')
+
+  const calls: { channel: string; endpoint: string; payload: unknown }[] = []
+  let rolesFail = false
+  const envelope = (method: string): string => JSON.stringify({ result: method === 'cli/roles'
+    ? (rolesFail ? { ok: false, error: { code: 'CODINGNS_RPC_NOT_FOUND', message: 'unknown' } } : { ok: true, value: { roles: [{ slug: 'peer-reviewer', name: 'Peer Reviewer', adapterId: 'codex' }] } })
+    : { ok: true, value: [{ id: 'codex', name: 'Codex', installed: true, enabled: true, version: null, command: null }] } })
+  const rpc = {
+    async call(channel: string, endpoint: string, payload: unknown) {
+      calls.push({ channel, endpoint, payload })
+      if (endpoint === 'peerHost/request') {
+        const body = JSON.parse(String((payload as { body?: string }).body)) as { method: string }
+        return { ok: true as const, value: { status: 200, body: envelope(body.method) } }
+      }
+      return { ok: true as const, value: [{ id: 'claude-code', name: 'Claude Code', installed: true, enabled: true, version: null, command: null }] }
+    },
+  }
+  const locale = { getSnapshot: () => ({ active: 'zh-CN' }), bind: () => (key: string) => key, subscribe: () => () => undefined }
+  try {
+    await prefetchHostCatalog(rpc as never, 'peer-1', locale as never)
+    const peer = getHostCatalog('peer-1')
+    assert.deepEqual(peer.agents?.map((agent) => agent.id), ['dsh', 'codex'], 'the Peerhost catalog is read by Host id, independent of the open session')
+    assert.deepEqual(peer.roles?.map((role) => role.slug), ['peer-reviewer'])
+    assert.equal(peer.rolesUnavailable, false)
+    const proxied = calls.filter((call) => call.endpoint === 'peerHost/request').map((call) => (call.payload as { peerHostId: string; path: string }))
+    assert.deepEqual(proxied.map((call) => [call.peerHostId, call.path]).sort(), [['peer-1', '/api/codingns/cli/catalog'], ['peer-1', '/api/codingns/cli/roles']])
+
+    rolesFail = true
+    await prefetchHostCatalog(rpc as never, 'peer-1', locale as never)
+    assert.deepEqual(getHostCatalog('peer-1').roles?.map((role) => role.slug), ['peer-reviewer'], 'an older Peerhost without cli/roles keeps the previous list')
+    assert.equal(getHostCatalog('peer-1').rolesUnavailable, true, 'the picker can tell the user why roles are missing')
+
+    // 第一次就读不到角色的 Peerhost：角色为空并标记读不到，而不是一直停在“还没读到”。
+    await prefetchHostCatalog(rpc as never, 'peer-old', locale as never)
+    assert.deepEqual(getHostCatalog('peer-old').roles, [])
+    assert.equal(getHostCatalog('peer-old').rolesUnavailable, true)
+
+    // 对端更新后下次展开重新读取，标记随之清除。
+    rolesFail = false
+    await prefetchHostCatalog(rpc as never, 'peer-old', locale as never)
+    assert.deepEqual(getHostCatalog('peer-old').roles?.map((role) => role.slug), ['peer-reviewer'])
+    assert.equal(getHostCatalog('peer-old').rolesUnavailable, false)
+
+    await prefetchHostCatalog(rpc as never, 'local', locale as never)
+    assert.deepEqual(getHostCatalog('local').agents?.map((agent) => agent.id), ['dsh', 'claude-code'])
+    assert.equal(getHostCatalog('local').roles, null, 'local roles keep coming from the local roles cache')
+    assert.ok(calls.some((call) => call.endpoint === 'cli/catalog' && (call.payload as { catalogHostId?: string }).catalogHostId === 'local'))
+
+    const fresh = [{ id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, version: null, command: null }]
+    rememberHostAgents('peer-2', fresh)
+    assert.equal(getHostCatalog('peer-2').agents, fresh, 'the session catalog subscription keeps the Host cache warm')
+  } finally {
+    clearHostCatalogCache()
+  }
+})
+
+test('Agent picker hides roles bound to Agents that cannot run across Hosts and falls back for Peerhost custom avatars', () => {
+  const roles = [{ slug: 'a', adapterId: 'codex' }, { slug: 'b', adapterId: 'doubao' }]
+  assert.deepEqual(selectableRolesForSession(roles, false).map((role) => role.slug), ['a', 'b'])
+  assert.deepEqual(selectableRolesForSession(roles, true).map((role) => role.slug), ['a'])
+  // 不支持的项不丢弃，而是收进底部折叠组；普通会话没有折叠组。
+  assert.deepEqual(crossHostUnsupportedItems(roles, true, (role) => role.adapterId).map((role) => role.slug), ['b'])
+  assert.deepEqual(crossHostUnsupportedItems(roles, false, (role) => role.adapterId), [])
+  assert.deepEqual(crossHostUnsupportedItems([{ id: 'codex' }, { id: 'doubao' }], true, (agent) => agent.id).map((agent) => agent.id), ['doubao'])
+  assert.ok(roleAvatarSource(`builtin:${BUILTIN_ROLE_AVATAR_IDS[0]}`, true)?.startsWith('data:'), 'built-in avatars are embedded and work on any Host')
+  assert.equal(roleAvatarSource('custom:badge.png', true), undefined, 'a Peerhost custom avatar file is not reachable through the local URL')
+  assert.match(roleAvatarSource('custom:badge.png', false) ?? '', /\/api\/codingns\/roles\/avatar\?avatar=custom%3Abadge\.png$/u)
+})
+
+test('Agent Host carousel picks the selectable Host closest to the center line', () => {
+  const items = [{ hostId: 'local', center: 100 }, { hostId: 'peer-1', center: 200 }, { hostId: 'peer-2', center: 300 }]
+  assert.equal(nearestCenteredHost(items, 190), 'peer-1')
+  assert.equal(nearestCenteredHost(items, 260), 'peer-2')
+  assert.equal(nearestCenteredHost(items, -50), 'local')
+  assert.equal(nearestCenteredHost([], 100), undefined)
+})
+
+test('Agent menu height follows the visible space above the trigger so the top Host bar is never clipped', () => {
+  // 手机新会话页：内容区从 85px 开始，按钮在 444px，菜单只能用按钮上方的 343px。
+  assert.deepEqual(agentMenuPlacement(444, 476, 85, 844), { direction: 'up', maxHeight: 343 })
+  // 桌面端空间充足时仍是最高 400px。
+  assert.deepEqual(agentMenuPlacement(900, 932, 0, 1000), { direction: 'up', maxHeight: 400 })
+  // 按钮贴近顶部、下方更宽裕时改为向下展开。
+  assert.deepEqual(agentMenuPlacement(150, 182, 85, 844), { direction: 'down', maxHeight: 400 })
+  // 上下都很挤时保留最小高度，仍朝空间大的一侧展开。
+  assert.deepEqual(agentMenuPlacement(300, 332, 200, 400), { direction: 'up', maxHeight: 120 })
+})
+
+test('Agent menu stays inside the composer card horizontally even when nothing clips it', () => {
+  const viewport = { left: 0, top: 0, right: 1200, bottom: 900 }
+  // 没有外层容器裁剪（例如页面卡片右侧是盖在上面的侧栏）：横向收进输入框卡片左右范围，可与卡片边缘对齐。
+  assert.deepEqual(
+    agentMenuVisibleBounds(viewport, [], { left: 108, top: 375, right: 492, bottom: 486 }),
+    { left: 96, right: 504, top: 0, bottom: 900 },
+  )
+  // 外层容器比输入框卡片更窄时以容器为准；纵向只看窗口和容器。
+  assert.deepEqual(
+    agentMenuVisibleBounds(viewport, [{ left: 92, top: 40, right: 500, bottom: 880 }], { left: 60, top: 375, right: 560, bottom: 486 }),
+    { left: 92, right: 500, top: 40, bottom: 880 },
+  )
+  // 找不到输入框卡片时只按窗口和容器计算。
+  assert.deepEqual(agentMenuVisibleBounds(viewport, []), viewport)
 })
