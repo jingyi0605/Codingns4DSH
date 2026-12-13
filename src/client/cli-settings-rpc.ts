@@ -4,6 +4,8 @@ import { CODINGNS_RPC_CHANNEL } from '../shared/contracts/transport.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from './locale.js'
 
 const CATALOG_ENDPOINTS = new Set(['cli/catalog', 'cli/catalog/refresh', 'cli/models'])
+// Agent 下拉按主机预读角色列表；只读，不含角色指令正文。
+const REMOTE_READ_ENDPOINTS = new Set([...CATALOG_ENDPOINTS, 'cli/roles'])
 const clients = new WeakMap<CodingNsRpcClient, Map<string | null, { readonly client: CodingNsRpcClient; readonly locale: CodingNsLocale | undefined }>>()
 let requestSequence = 0
 
@@ -22,8 +24,8 @@ export function createCliSettingsRpc(rpc: CodingNsRpcClient, peerHostId: string 
         const input = CATALOG_ENDPOINTS.has(method) || method.startsWith('cli/management/') ? { ...asRecord(payload), catalogHostId: 'local' } : payload
         return rpc.call(channel, endpoint, input, signal)
       }
-      // 远端设置页仅支持目录查询与检测刷新，禁止把本机启用开关转发出去。
-      if (!CATALOG_ENDPOINTS.has(method)) throw new Error(resolveCodingNsTranslator(locale)('cli.peerHostRpcReadOnly'))
+      // 远端只支持目录、角色列表查询与检测刷新，禁止把本机启用开关转发出去。
+      if (!REMOTE_READ_ENDPOINTS.has(method)) throw new Error(resolveCodingNsTranslator(locale)('cli.peerHostRpcReadOnly'))
       const response = await peer.request({
         hostId: peerHostId, targetHostId: peerHostId, workspaceId: '__aggregate__', sessionId: null, scopeGeneration: 0,
       }, `/api/codingns/${method}`, {

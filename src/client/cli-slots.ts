@@ -2,7 +2,7 @@ import { registerZcodeWorkflowApprovalPresentation } from './zcode-workflow-appr
 import { canChangeNativeApproval, nativeApprovalCatalog, nativeApprovalHintKey, nativeApprovalModeForValue, nativeApprovalCurrentValue } from './native-approval-selector.js'
 import { registerAgentPermissionPresentation } from '../dsh-capabilities/client/agent-permission-presentation-adapter.js'
 import { watchAdapterCatalog, subscribeAdapterCatalogChanged } from './adapter-catalog-watch.js'
-import { createElement, Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement, Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissOnOutsidePointer } from './popup-dismiss.js'
 import type { ReactElement } from 'react'
@@ -30,8 +30,9 @@ import {
   loadModelCatalog,
   shouldRevalidateModelCatalog,
 } from './model-catalog-cache.js'
-import { createRoleSnapshot, roleAvatarUrl, type AgentRole } from '../shared/contracts/agent-role.js'
+import { createRoleSnapshot, isBuiltinRoleAvatar, roleAvatarUrl, type AgentRole, type RoleAvatar } from '../shared/contracts/agent-role.js'
 import { useAgentRoles } from './roles/store.js'
+import { agentHostIdForSession, getHostCatalog, prefetchHostCatalog, rememberHostAgents, useHostCatalog } from './agent-host-catalog.js'
 import {
   ROLE_ACCENT_ATTR,
   ROLE_WORKING_ATTR,
@@ -47,7 +48,7 @@ import { uiFontSize } from './font-scale.js'
 import { DSH_NATIVE_SESSION_ADAPTER_ID, supportsSessionTranslation } from '../shared/contracts/session-translation.js'
 import { supportsCrossHostAdapter } from '../shared/contracts/cross-host-agent.js'
 import { getCrossHostBinding } from './cross-host-bindings-store.js'
-import { clearAgentMenuReopen, shouldReopenAgentMenu, useCrossHostAgentHost, type CrossHostAgentHostState } from './cross-host-agent-selector.js'
+import { clearAgentMenuReopen, pendingAgentMenuReopenSessionId, shouldReopenAgentMenu, useCrossHostAgentHost, type CrossHostAgentHostChoice } from './cross-host-agent-selector.js'
 import { requestPeerHostAggregateRefresh } from './peer-host-aggregate-refresh.js'
 import { readNativeTranslationDefault, subscribeNativeTranslationDefault } from './native-translation-default.js'
 import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-model-translation-menu.js'
@@ -156,16 +157,15 @@ function installComposerStyles(): void {
     // 650 取自实测「适配器名称开始与左侧控件冲突」的临界宽度（容器查询按行的内容盒计，
     // 比输入框的可见宽度小左右各 8px 内边距）。
     '@container (width<=650px){[data-composer-card] .codingns4dsh-agent-trigger > .codingns4dsh-agent-label{display:none}[data-composer-card] .codingns4dsh-agent-trigger > svg{display:none!important}[data-composer-card] .codingns4dsh-agent-trigger{padding-left:4px;padding-right:4px;gap:0}}',
-    // 名称收起后，名称上的 Peerhost 配色也跟着消失。窄屏（移动端）下 Agent 跑在 Peerhost 时，
-    // 整个按钮变成「主机名 + 适配器图标」的一体胶囊，底色取该主机配色的淡色；本机会话只留图标。
-    // 宽屏名称可见时不变，桌面观感保持原样。按钮自身是内联样式，这里需要 !important 才能覆盖。
-    '.codingns4dsh-agent-host-chip{display:none}',
-    '@container (width<=650px){'
-      + '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]{height:28px!important;padding:0 3px 0 10px!important;gap:6px!important;border-radius:999px!important;border:0.5px solid color-mix(in srgb,var(--codingns4dsh-agent-host-color) 32%,transparent)!important;background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 12%,transparent)!important}'
-      + '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]:hover:not(:disabled){background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 18%,transparent)!important}'
-      // 主机名往当前文字色靠一点：浅色主题略深、深色主题略亮，保证两种主题下都看得清。
-      + '[data-composer-card] .codingns4dsh-agent-trigger > .codingns4dsh-agent-host-chip{display:inline-block;color:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 60%,currentColor)}'
-      + '}',
+    // Agent 跑在 Peerhost 上时，按钮在宽屏和窄屏都是一体胶囊，底色取该主机配色的淡色：
+    // 宽屏是「主机名 + 适配器图标 + 名称 + 箭头」，窄屏名称和箭头收起后只剩「主机名 + 适配器图标」。
+    // 本机会话不套胶囊。按钮自身是内联样式，这里需要 !important 才能覆盖。
+    '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]{height:28px!important;padding:0 8px 0 10px!important;gap:6px!important;border-radius:999px!important;border:0.5px solid color-mix(in srgb,var(--codingns4dsh-agent-host-color) 32%,transparent)!important;background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 12%,transparent)!important}',
+    '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]:hover:not(:disabled){background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 18%,transparent)!important}',
+    // 主机名往当前文字色靠一点：浅色主题略深、深色主题略亮，保证两种主题下都看得清。
+    '.codingns4dsh-agent-host-chip{display:inline-block;color:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 60%,currentColor)}',
+    // 窄屏只剩图标时右侧留得窄一些，图标贴近胶囊右边缘。
+    '@container (width<=650px){[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]{padding:0 3px 0 10px!important}}',
     // 移动端工具栏空间有限，收掉控件组自身的间距；控件组按 CSS Modules 本地名匹配，
     // 不绑定构建哈希（npm 分发的 Web 构建是 uV2eYG_*，Desktop 内嵌构建是 yhfFVG_*）。
     `@media (max-width: 768px){[data-composer-card] > div:has(${rightSlot}) > div:has(> ${rightSlot}),[data-composer-card] ${rightSlot},[data-composer-card] [class*="_standardControls"],[data-composer-card] [class*="_trailing"]{gap:0!important;column-gap:0!important}}`,
@@ -180,7 +180,11 @@ function installComposerStyles(): void {
     '.codingns4dsh-agent-trigger:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)}',
     '.codingns4dsh-agent-option:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)!important}',
     '.codingns4dsh-agent-option[data-selected="true"]{background:color-mix(in srgb,currentColor 10%,transparent)!important}',
-    '.codingns4dsh-agent-host-button:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)!important}',
+    // 执行主机横滑栏：隐藏横向滚动条，未选中项悬停时给一点底色。
+    '.codingns4dsh-agent-host-carousel{scrollbar-width:none}',
+    '.codingns4dsh-agent-host-carousel::-webkit-scrollbar{display:none}',
+    '.codingns4dsh-agent-host-item:hover:not([aria-disabled="true"]):not([aria-checked="true"]){background:color-mix(in srgb,currentColor 7%,transparent)}',
+    '@media (prefers-reduced-motion:reduce){.codingns4dsh-agent-host-carousel{scroll-behavior:auto}}',
     // 模型搜索与内置 DSH 模型选择器（ui-model-selection 的 ModelSelect）使用同一套
     // 结构与令牌：固定在菜单顶部、透明无边框的 12px 输入框，右侧 24px 圆形清除按钮，
     // 下方模型分组独立滚动。内联样式无法表达 :hover/:focus-within，因此放在这里。
@@ -299,29 +303,74 @@ function useSelection(sessionId: string | undefined, rpc: CodingNsRpcClient): [S
 
   const update = (next: SelectionState): Promise<boolean> => {
     if (sessionId === undefined || sessionId.trim() === '') return Promise.resolve(false)
-    const previous = selections.get(sessionId) ?? selection
-    const revision = (selectionRevisions.get(sessionId) ?? 0) + 1
-    selectionRevisions.set(sessionId, revision)
-    const promise = callCliRpc<CodingNsCliSessionConfig>(rpc, 'session/set', { sessionId, ...next })
-    const settled = promise
-      .then((normalized) => {
-        rememberCliSessionConfig(rpc, sessionId, normalized)
-        if (selectionUpdates.get(sessionId)?.revision === revision) publishSelection(sessionId, normalized)
-        return true
-      })
-      .catch(() => {
-        if (selectionUpdates.get(sessionId)?.revision === revision) publishSelection(sessionId, previous)
-        return false
-      })
-      .finally(() => {
-        if (selectionUpdates.get(sessionId)?.revision === revision) selectionUpdates.delete(sessionId)
-      })
-    selectionUpdates.set(sessionId, { revision, promise })
-    trackCliSessionConfigUpdate(rpc, sessionId, promise)
-    publishSelection(sessionId, next)
-    return settled
+    return updateSessionSelection(rpc, sessionId, next, selection)
   }
   return [selection, update]
+}
+
+/** 保存一个会话的 Agent 选择；会话的输入框还没挂载时（例如刚切换主机新建的会话）也能直接写入。 */
+function updateSessionSelection(rpc: CodingNsRpcClient, sessionId: string, next: SelectionState, fallback: SelectionState = DEFAULT_SELECTION): Promise<boolean> {
+  const previous = selections.get(sessionId) ?? fallback
+  const revision = (selectionRevisions.get(sessionId) ?? 0) + 1
+  selectionRevisions.set(sessionId, revision)
+  const promise = callCliRpc<CodingNsCliSessionConfig>(rpc, 'session/set', { sessionId, ...next })
+  const settled = promise
+    .then((normalized) => {
+      rememberCliSessionConfig(rpc, sessionId, normalized)
+      if (selectionUpdates.get(sessionId)?.revision === revision) publishSelection(sessionId, normalized)
+      return true
+    })
+    .catch(() => {
+      if (selectionUpdates.get(sessionId)?.revision === revision) publishSelection(sessionId, previous)
+      return false
+    })
+    .finally(() => {
+      if (selectionUpdates.get(sessionId)?.revision === revision) selectionUpdates.delete(sessionId)
+    })
+  selectionUpdates.set(sessionId, { revision, promise })
+  trackCliSessionConfigUpdate(rpc, sessionId, promise)
+  publishSelection(sessionId, next)
+  return settled
+}
+
+/**
+ * 切换执行主机期间用户已经在目标主机的列表里选好的 Agent 或角色。
+ *
+ * 新会话还在创建时列表就可以点；选中项先记在这里，会话建好后直接写进新会话，不用等跳转完再选一次。
+ */
+let pendingHostPick: { readonly hostId: string; readonly rpc: CodingNsRpcClient; readonly selection: SelectionState } | undefined
+/** 最近一次切换建好的会话；跳转生效前用户才点选时，直接写进这个会话。 */
+let lastSwitchedSession: { readonly hostId: string; readonly sessionId: string } | undefined
+
+export function rememberHostPick(hostId: string, rpc: CodingNsRpcClient, selection: SelectionState): void {
+  if (lastSwitchedSession?.hostId === hostId) {
+    pendingHostPick = undefined
+    void updateSessionSelection(rpc, lastSwitchedSession.sessionId, selection)
+    return
+  }
+  pendingHostPick = { hostId, rpc, selection }
+}
+
+/** 切换主机开始时清掉上一轮遗留的状态。 */
+export function beginHostSwitch(): void {
+  pendingHostPick = undefined
+  lastSwitchedSession = undefined
+}
+
+/**
+ * 新会话建好（`sessionId` 为 `undefined` 表示失败）：有选好的项就写进去，失败则丢弃。
+ * 返回是否因为切换失败丢掉了用户已经选好的项；这时下拉已经收起，需要重新展开让用户看到错误。
+ */
+export function finishHostSwitch(hostId: string, sessionId: string | undefined): boolean {
+  const pick = pendingHostPick?.hostId === hostId ? pendingHostPick : undefined
+  pendingHostPick = undefined
+  if (sessionId === undefined) {
+    lastSwitchedSession = undefined
+    return pick !== undefined
+  }
+  lastSwitchedSession = { hostId, sessionId }
+  if (pick !== undefined) void updateSessionSelection(pick.rpc, sessionId, pick.selection)
+  return false
 }
 
 function publishSelection(sessionId: string, next: SelectionState): void {
@@ -510,29 +559,68 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   // 切换 Peerhost 会新建会话并跳转；带着标记进入的新会话直接展开 Agent 下拉。
   const [open, setOpen] = useState(() => shouldReopenAgentMenu(sessionId))
   const [pickerQuery, setPickerQuery] = useState('')
-  const [hostMenuOpen, setHostMenuOpen] = useState(false)
+  // 不支持跨 Host 的 Agent 默认折叠在列表底部，点开后才列出。
+  const [unsupportedOpen, setUnsupportedOpen] = useState(false)
   // 目录属于哪个会话；切换主机后，新会话的目录到达之前不能显示上一台主机的 Agent。
   const [agentsFor, setAgentsFor] = useState<string | undefined>(undefined)
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const hostPopoverRef = useRef<HTMLDivElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  // 切换主机后输入框可能重新挂载；沿用上次算好的位置，重新展开时菜单不会先闪到默认位置。
+  const [menuLeft, setMenuLeft] = useState<number | null>(() => shouldReopenAgentMenu(sessionId) ? lastAgentMenuGeometry.left : null)
+  const [menuPlacement, setMenuPlacement] = useState<AgentMenuPlacement | null>(() => shouldReopenAgentMenu(sessionId) ? lastAgentMenuGeometry.placement : null)
+  // 在主机之间切换后，菜单保持切换前的宽高直到关闭，列表换成另一台主机的内容时不会跳动。
+  const [frozenMenuSize, setFrozenMenuSize] = useState<AgentMenuSize | null>(() => shouldReopenAgentMenu(sessionId) ? lastAgentMenuGeometry.size : null)
+  // 菜单展开期间固定在屏幕上的同一个横向位置；切换主机后触发按钮变宽变窄，菜单也不会左右跳。
+  const menuScreenLeftRef = useRef<number | null>(shouldReopenAgentMenu(sessionId) ? lastAgentMenuGeometry.screenLeft : null)
+  // 外层容器（如桌面端的页面卡片）会裁掉超出的部分，菜单宽度不能超过它的可见宽度。
+  const [menuWidthLimit, setMenuWidthLimit] = useState<number | null>(null)
   const locked = isSessionLocked(session)
   const crossHost = useCrossHostAgentHost(sessionId, props.locale)
+  // 角色指令由运行 Agent 的主机读取：Agent 跑在 Peerhost 上时只列那台主机的角色。
+  const agentHostId = agentHostIdForSession(sessionId)
+  // 下拉里正在看的主机。横滑到另一台主机时立刻换成它的列表，新会话建好后与 agentHostId 一致。
+  const [viewHostId, setViewHostId] = useState(agentHostId)
+  const sessionHostCatalog = useHostCatalog(agentHostId)
+  const viewCatalog = useHostCatalog(viewHostId)
+  const roles = agentHostId === 'local' ? rolesState.roles : (sessionHostCatalog.roles ?? [])
+  const listRoles = viewHostId === 'local' ? rolesState.roles : (viewCatalog.roles ?? [])
+  const listRemote = viewHostId !== 'local'
+  const sessionRemote = agentHostId !== 'local'
 
   const closeMenu = (): void => {
     setOpen(false)
     clearAgentMenuReopen()
+    removeAgentMenuGhost()
   }
 
-  // 主机弹层通过 Portal 渲染在菜单之外，点它不能算作点了菜单外面。
-  useDismissOnOutsidePointer(rootRef, open, closeMenu, { portal: hostPopoverRef })
+  useDismissOnOutsidePointer(rootRef, open, closeMenu)
 
   useEffect(() => {
     return watchAdapterCatalog(props.rpc, sessionId, (value) => {
-      setAgents(adapterCatalogWithDsh(value))
+      const list = adapterCatalogWithDsh(value)
+      setAgents(list)
       setAgentsFor(sessionId)
       setCatalogFailed(false)
+      rememberHostAgents(agentHostIdForSession(sessionId), list)
     }, () => setCatalogFailed(true))
   }, [props.rpc, sessionId, catalogRetry])
+  // 会话换到另一台主机（新会话建好并跳转）后，正在看的主机跟上。
+  useEffect(() => { setViewHostId(agentHostId) }, [agentHostId])
+  // 切换失败时回到当前会话的主机。
+  const switchError = crossHost?.errorMessage ?? null
+  useEffect(() => { if (switchError !== null) setViewHostId(agentHostId) }, [switchError])
+  // Agent 跑在 Peerhost 上时需要那台主机的角色，单机用户界面也一样。
+  useEffect(() => {
+    if (agentHostId !== 'local' && getHostCatalog(agentHostId).roles === null) void prefetchHostCatalog(props.rpc, agentHostId, props.locale)
+  }, [props.rpc, agentHostId])
+  // 打开下拉时预读每台可切换主机的 Agent 与角色，横滑切换时列表直接显示，不再出现加载状态。
+  const prefetchHostIds = crossHost === null
+    ? ''
+    : crossHost.choices.filter((choice) => choice.current || !choice.disabled).map((choice) => choice.hostId).join('\n')
+  useEffect(() => {
+    if (!open || prefetchHostIds === '') return
+    for (const hostId of prefetchHostIds.split('\n')) void prefetchHostCatalog(props.rpc, hostId, props.locale)
+  }, [open, props.rpc, prefetchHostIds])
 
   useEffect(() => {
     if (!locked) return
@@ -541,10 +629,109 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   }, [locked, sessionId])
   // 输入框没有重新挂载、只是换了会话时，同样按标记重新展开。
   useEffect(() => { if (shouldReopenAgentMenu(sessionId)) setOpen(true) }, [sessionId])
-  useEffect(() => { if (!open) { setPickerQuery(''); setHostMenuOpen(false) } }, [open])
+  useEffect(() => {
+    if (open) return
+    setPickerQuery('')
+    setUnsupportedOpen(false)
+    setFrozenMenuSize(null)
+    menuScreenLeftRef.current = null
+    lastAgentMenuGeometry = { ...lastAgentMenuGeometry, size: null, screenLeft: null }
+  }, [open])
+  // 触发按钮在窄屏上靠右，左对齐的菜单会伸出屏幕；打开后按实际宽度把菜单推回可见区域内。
+  // 在绘制前算好位置：切换主机后重新挂载的菜单直接出现在原来的位置，不会先闪到默认位置。
+  useLayoutEffect(() => {
+    if (!open || locked || typeof window === 'undefined' || typeof document === 'undefined') return
+    const root = rootRef.current
+    if (root === null) return
+    // 会裁剪内容的外层容器只在展开时找一次；之后每帧只读它们的位置。
+    const clippers = clippingAncestors(root)
+    const card = root.closest('[data-composer-card]')
+    const readBounds = (): AgentMenuBounds => {
+      const viewport = window.visualViewport
+      return agentMenuVisibleBounds(
+        {
+          left: viewport?.offsetLeft ?? 0,
+          top: viewport?.offsetTop ?? 0,
+          right: (viewport?.offsetLeft ?? 0) + (viewport?.width ?? document.documentElement.clientWidth),
+          bottom: (viewport?.offsetTop ?? 0) + (viewport?.height ?? document.documentElement.clientHeight),
+        },
+        clippers.map((node) => node.getBoundingClientRect()),
+        card?.getBoundingClientRect(),
+      )
+    }
+    const updateMenuPosition = (rootRect: DOMRect, bounds: AgentMenuBounds): void => {
+      const menuElement = menuRef.current
+      if (menuElement === null) return
+      const limit = Math.max(0, Math.floor(bounds.right - bounds.left - AGENT_MENU_EDGE_GAP * 2))
+      setMenuWidthLimit((previous) => previous === limit ? previous : limit)
+      const width = Math.min(menuElement.getBoundingClientRect().width, limit)
+      const left = agentMenuLeftOffset(rootRect.left, width, bounds.left, bounds.right - bounds.left, menuScreenLeftRef.current ?? undefined)
+      menuScreenLeftRef.current = rootRect.left + left
+      setMenuLeft(left)
+      // 高度按按钮上方实际可见的空间算：页面顶栏下面的内容区会裁掉超出的部分，顶部的执行主机栏会被藏住。
+      const next = agentMenuPlacement(rootRect.top, rootRect.bottom, bounds.top, bounds.bottom)
+      setMenuPlacement((previous) => previous?.direction === next.direction && previous.maxHeight === next.maxHeight ? previous : next)
+      lastAgentMenuGeometry = { ...lastAgentMenuGeometry, left, placement: next, screenLeft: rootRect.left + left }
+      // 新挂载的菜单已经就位，换掉切换期间留在原处的那份。
+      removeAgentMenuGhost()
+    }
+    // 远端会话刚挂载时输入框里的控件还会陆续加载、改变宽度，触发按钮随之移动；窗口缩放也一样。
+    // 菜单展开期间每帧比对一次几何位置，有变化才重新定位，菜单关闭后停止。
+    let lastKey = ''
+    let frame = 0
+    const check = (): void => {
+      const menuElement = menuRef.current
+      if (menuElement !== null) {
+        const rootRect = root.getBoundingClientRect()
+        const bounds = readBounds()
+        const key = [rootRect.left, rootRect.top, rootRect.bottom, menuElement.offsetWidth, bounds.left, bounds.right, bounds.top, bounds.bottom]
+          .map((value) => Math.round(value)).join(',')
+        if (key !== lastKey) {
+          lastKey = key
+          updateMenuPosition(rootRect, bounds)
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(check)
+    }
+    check()
+    return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame) }
+  }, [open, locked, agents, viewCatalog, listRoles, pickerQuery, unsupportedOpen])
   // 打开下拉时顺带刷新一次 Peerhost 候选，避免列表里残留刚被移除或下线的主机。
   const hasCrossHost = crossHost !== null
-  const agentsLoading = hasCrossHost && agentsFor !== sessionId && !catalogFailed
+  // 列表里的 Agent：单机界面沿用会话目录；多主机时优先用会话刚读到的目录，否则用按主机预读的缓存。
+  const listAgents: readonly CodingNsCliAdapterDescriptor[] | null = !hasCrossHost
+    ? agents
+    : viewHostId === agentHostId && agentsFor === sessionId ? agents : viewCatalog.agents
+  const agentsLoading = hasCrossHost && listAgents === null && !catalogFailed
+  // 横滑到另一台主机、新会话还没建好。目标主机的列表已经预读好，照常显示并可以点选，
+  // 选中项等新会话建好后写进去；只有目标主机的列表还没读到时才用转圈遮罩盖住。
+  const switching = crossHost?.busy === true || viewHostId !== agentHostId
+  const listBusy = agentsLoading
+  // 切换主机跳到远端会话时 DSH 会先卸载输入框右侧的槽位；卸载时菜单还开着、且有会话等着重新展开，
+  // 就把菜单留在原处，等新会话的菜单就位后再换掉。卸载时组件不会再渲染，用 ref 读最后一次的状态。
+  const menuOpenRef = useRef(false)
+  menuOpenRef.current = open && !locked
+  useLayoutEffect(() => () => {
+    const menu = menuRef.current
+    if (!menuOpenRef.current || menu === null || pendingAgentMenuReopenSessionId() === undefined) return
+    leaveAgentMenuGhost(menu)
+  }, [])
+  const commitHost = (hostId: CrossHostAgentHostChoice['hostId']): void => {
+    if (crossHost === null || hostId === viewHostId || crossHost.busy) return
+    const menuRect = menuRef.current?.getBoundingClientRect()
+    if (frozenMenuSize === null && menuRect !== undefined && menuRect.width > 0 && menuRect.height > 0) {
+      const size = { width: Math.round(menuRect.width), height: Math.round(menuRect.height) }
+      setFrozenMenuSize(size)
+      lastAgentMenuGeometry = { ...lastAgentMenuGeometry, size }
+    }
+    setViewHostId(hostId)
+    if (hostId === agentHostId) return
+    beginHostSwitch()
+    const finish = (createdSessionId: string | undefined): void => {
+      if (finishHostSwitch(hostId, createdSessionId)) setOpen(true)
+    }
+    void crossHost.select(hostId).then(finish, () => finish(undefined))
+  }
   useEffect(() => {
     if (!open || !hasCrossHost) return
     try { void Promise.resolve(requestPeerHostAggregateRefresh()).catch(() => undefined) } catch { /* 刷新失败不影响菜单 */ }
@@ -558,20 +745,25 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     selectionRoleSlug: selection.roleSlug,
     selectionRoleSnapshot: selection.roleSnapshot,
     cachedRoleSnapshot,
-    roles: rolesState.roles,
+    roles,
     session,
   })
   const activeRoleSnapshot = roleComposer.roleSnapshot
 
-  const choose = (agent: CodingNsCliAdapterDescriptor): void => {
-    if (locked || !agent.installed || !agent.enabled || sessionId === undefined) return
-    update({ adapterId: agent.id, roleSlug: '' })
+  // 切换主机期间点选的项属于正在新建的会话，先记下来，会话建好后再写入。
+  const commitSelection = (next: SelectionState): void => {
+    if (switching) rememberHostPick(viewHostId, props.rpc, next)
+    else void update(next)
     closeMenu()
   }
+  const choose = (agent: CodingNsCliAdapterDescriptor): void => {
+    if (locked || agentsLoading || !agent.installed || !agent.enabled || sessionId === undefined) return
+    commitSelection({ adapterId: agent.id, roleSlug: '' })
+  }
   const chooseRole = (role: AgentRole): void => {
-    const adapter = agents.find((item) => item.id === role.adapterId)
-    if (locked || sessionId === undefined || (adapter !== undefined && (!adapter.installed || !adapter.enabled))) return
-    update({
+    const adapter = (listAgents ?? agents).find((item) => item.id === role.adapterId)
+    if (locked || agentsLoading || sessionId === undefined || (adapter !== undefined && (!adapter.installed || !adapter.enabled))) return
+    commitSelection({
       adapterId: role.adapterId,
       ...(role.providerId ? { providerId: role.providerId } : {}),
       ...(role.modelId ? { modelId: role.modelId } : {}),
@@ -580,32 +772,89 @@ function AgentSlot(props: CliSlotProps): ReactElement {
       roleSlug: role.slug,
       roleSnapshot: createRoleSnapshot(role),
     })
-    closeMenu()
   }
 
   const normalizedQuery = pickerQuery.trim().toLowerCase()
-  const showSearch = rolesState.roles.length + agents.length > 8
-  const visibleRoles = normalizedQuery === ''
-    ? rolesState.roles
-    : rolesState.roles.filter((role) => (
-        role.name.toLowerCase().includes(normalizedQuery)
-        || role.slug.toLowerCase().includes(normalizedQuery)
-        || role.description.toLowerCase().includes(normalizedQuery)
-        || role.adapterId.toLowerCase().includes(normalizedQuery)
-      ))
-  const visibleAgents = normalizedQuery === ''
-    ? agents
-    : agents.filter((agent) => (
-        agent.name.toLowerCase().includes(normalizedQuery)
-        || agent.id.toLowerCase().includes(normalizedQuery)
-      ))
+  // 切到工作区以外的主机一定是跨 Host 会话（工作区所在主机不能从跨 Host 会话切回）。
+  // 正在看的主机就是工作区所在主机时是普通会话，不受跨 Host 适配器限制。
+  const crossHostBound = crossHost !== null && viewHostId === crossHost.workspaceHostId
+    ? false
+    : viewHostId !== agentHostId || (sessionId !== undefined && getCrossHostBinding(sessionId) !== undefined)
+  const shownAgents = listAgents ?? []
+  const selectableAgents = selectableAgentsForSession(shownAgents, crossHostBound)
+  // 目录还在加载时不显示上一台主机的角色；跨 Host 会话同样隐藏绑定了不支持跨 Host 的 Agent 的角色。
+  const selectableRoles = agentsLoading ? [] : selectableRolesForSession(listRoles, crossHostBound)
+  // 跨 Host 会话里不支持跨 Host 的 Agent（及绑定它们的角色）单独收进底部的折叠组。
+  const unsupportedAgents = agentsLoading ? [] : crossHostUnsupportedItems(shownAgents, crossHostBound, (agent) => agent.id)
+  const unsupportedRoles = agentsLoading ? [] : crossHostUnsupportedItems(listRoles, crossHostBound, (role) => role.adapterId)
+  const matchesRole = (role: AgentRole): boolean => normalizedQuery === ''
+    || role.name.toLowerCase().includes(normalizedQuery)
+    || role.slug.toLowerCase().includes(normalizedQuery)
+    || role.description.toLowerCase().includes(normalizedQuery)
+    || role.adapterId.toLowerCase().includes(normalizedQuery)
+  const matchesAgent = (agent: CodingNsCliAdapterDescriptor): boolean => normalizedQuery === ''
+    || agent.name.toLowerCase().includes(normalizedQuery)
+    || agent.id.toLowerCase().includes(normalizedQuery)
+  const visibleRoles = selectableRoles.filter(matchesRole)
+  const visibleAgents = selectableAgents.filter(matchesAgent)
+  const visibleUnsupportedRoles = unsupportedRoles.filter(matchesRole)
+  const visibleUnsupportedAgents = unsupportedAgents.filter(matchesAgent)
+  const unsupportedCount = visibleUnsupportedRoles.length + visibleUnsupportedAgents.length
+  // 搜索时直接展开，搜到的不支持项不会藏在折叠组里。
+  const unsupportedExpanded = unsupportedOpen || normalizedQuery !== ''
+  const showSearch = listRoles.length + shownAgents.length > 8
+
+  // 折叠组里的行只用来告知“有这个选项但当前会话用不了”，一律不可选。
+  const renderRole = (role: AgentRole, unsupported: boolean): ReactElement => {
+    // 正在切到另一台主机时，旧会话的选中状态不属于这份列表。
+    const selected = !switching && selection.roleSlug === role.slug
+    const boundAdapter = shownAgents.find((item) => item.id === role.adapterId)
+    const available = !unsupported && (boundAdapter === undefined ? role.adapterId === 'dsh' : (boundAdapter.installed && boundAdapter.enabled))
+    return createElement('button', {
+      key: `${unsupported ? 'unsupported-' : ''}role:${role.slug}`,
+      type: 'button',
+      className: 'codingns4dsh-agent-option',
+      role: 'menuitemradio',
+      'aria-checked': selected,
+      'data-selected': String(selected),
+      disabled: !available,
+      onClick: () => chooseRole(role),
+      style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 },
+    },
+      createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
+      roleAvatarSource(role.avatar, listRemote) === undefined
+        ? createElement(ProviderIconFallback, { name: role.name, size: 22 })
+        : createElement('img', {
+            src: roleAvatarSource(role.avatar, listRemote),
+            alt: '',
+            'aria-hidden': true,
+            style: { ...agentOptionIconStyle, objectFit: 'cover', borderRadius: 6 },
+          }),
+      createElement('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: '1 1 auto' } },
+        createElement('span', { style: agentOptionLabelStyle }, role.name),
+        createElement('span', { style: { fontSize: uiFontSize(11), color: dshThemeColor.labelTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          boundAdapter?.name ?? role.adapterId),
+      ),
+    )
+  }
+  const renderAgent = (agent: CodingNsCliAdapterDescriptor, unsupported: boolean): ReactElement => {
+    const selected = !switching && selection.roleSlug === undefined && agent.id === selection.adapterId
+    const available = !unsupported && agent.installed && agent.enabled
+    const icon = providerIconUrl(agent.id)
+    return createElement('button', { key: `${unsupported ? 'unsupported-' : ''}${agent.id}`, type: 'button', className: 'codingns4dsh-agent-option', role: 'menuitemradio', 'aria-checked': selected, 'data-selected': String(selected), disabled: !available, onClick: () => choose(agent), style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 } },
+      createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
+      icon === undefined
+        ? createElement(ProviderIconFallback, { name: agent.name, size: 22 })
+        : createElement('img', { src: icon, alt: '', 'aria-hidden': true, style: applyProviderIconShape(agent.id, agentOptionIconStyle) }),
+      createElement('span', { style: agentOptionLabelStyle }, agent.name),
+      !unsupported && (!agent.installed || agent.detectionState === 'error' || agent.runtimeState === 'installed') && createElement('span', { style: agentStatusStyle }, t(adapterDetectionLabel(agent))),
+      !unsupported && agent.installed && !agent.enabled && createElement('span', { style: agentStatusStyle }, t('cli.disabled')),
+    )
+  }
 
   const triggerLabel = activeRoleSnapshot?.name ?? current.name
-  const currentIcon = activeRoleSnapshot ? roleAvatarUrl(activeRoleSnapshot.avatar) : providerIconUrl(current.id)
-  // Agent 运行在其他 Peerhost 上时，名称用该 Peerhost 的配色，一眼看出它不在本机。
-  const hostColor = crossHost?.remote === true ? crossHost.color : undefined
-  const triggerLabelStyle = hostColor === undefined ? agentTriggerLabelStyle : { ...agentTriggerLabelStyle, color: hostColor }
-  // 只有 Agent 跑在其他 Peerhost 上才显示主机名；本机会话保持只有适配器图标。
+  const currentIcon = activeRoleSnapshot ? roleAvatarSource(activeRoleSnapshot.avatar, sessionRemote) : providerIconUrl(current.id)
+  // 只有 Agent 跑在其他 Peerhost 上才显示主机名胶囊；胶囊已经用主机配色标明主机，名称保持正常文字颜色。
   const remoteHost = crossHost?.remote === true ? crossHost : undefined
   const triggerAccessibleName = remoteHost === undefined ? triggerLabel : `${triggerLabel} · ${remoteHost.currentName}`
   const triggerIconStyle = activeRoleSnapshot
@@ -630,10 +879,32 @@ function AgentSlot(props: CliSlotProps): ReactElement {
       currentIcon === undefined
         ? createElement(ProviderIconFallback, { name: triggerLabel, size: 20 })
         : createElement('img', { src: currentIcon, alt: '', 'aria-hidden': true, style: triggerIconStyle }),
-      createElement('span', { className: 'codingns4dsh-agent-label', style: triggerLabelStyle }, triggerLabel),
+      createElement('span', { className: 'codingns4dsh-agent-label', style: agentTriggerLabelStyle }, triggerLabel),
       createElement(NativeDropdownChevron, { open, locked }),
     ),
-    open && !locked && createElement('div', { role: 'menu', 'aria-label': t('cli.selectAgent'), style: agentMenuStyle, onScroll: () => setHostMenuOpen(false) },
+    open && !locked && createElement('div', { ref: menuRef, role: 'menu', 'aria-label': t('cli.selectAgent'), style: {
+      ...agentMenuStyle,
+      ...(menuLeft === null ? {} : { left: menuLeft }),
+      ...(menuPlacement === null ? {} : menuPlacement.direction === 'up'
+        ? { maxHeight: menuPlacement.maxHeight }
+        : { top: 'calc(100% + 8px)', bottom: 'auto', maxHeight: menuPlacement.maxHeight }),
+      ...(frozenMenuSize === null ? {} : { width: frozenMenuSize.width, height: frozenMenuSize.height }),
+      ...(menuWidthLimit === null ? {} : { minWidth: Math.min(238, menuWidthLimit), maxWidth: Math.min(320, menuWidthLimit) }),
+    } },
+      // 执行主机决定下面列出哪台主机的角色和 Agent，所以放在最上面并固定在顶部。
+      crossHost !== null && createElement(AgentHostCarousel, {
+        key: 'agent-host-carousel',
+        label: t('peerHost.crossHostAgentHostLabel'),
+        choices: crossHost.choices,
+        focusedHostId: viewHostId,
+        pending: switching,
+        interactive: crossHost.canSwitch,
+        status: crossHost.errorMessage,
+        onCommit: commitHost,
+      }),
+      // 列表单独滚动；切换主机或读取目录时由遮罩盖住，菜单尺寸不变。
+      createElement('div', { key: 'agent-list', style: listBusy ? { ...agentListRegionStyle, minHeight: 96 } : agentListRegionStyle },
+      createElement('div', { 'data-codingns-agent-list': 'true', 'aria-busy': listBusy || switching, style: agentListScrollStyle },
       showSearch && createElement('div', { style: { padding: '2px 4px 6px' } },
         createElement('input', {
           type: 'search',
@@ -660,171 +931,214 @@ function AgentSlot(props: CliSlotProps): ReactElement {
           onClick: () => { setCatalogFailed(false); setCatalogRetry((value) => value + 1) },
         }, t('cli.retryCatalog')),
       ),
+      // 远端主机的角色读不到时说明原因，不要看起来像这台主机没有角色。
+      listRemote && viewCatalog.rolesUnavailable && !agentsLoading && listRoles.length === 0 && createElement('div', {
+        role: 'note',
+        'data-codingns-roles-unavailable': 'true',
+        style: agentRolesUnavailableStyle,
+      }, t('peerHost.crossHostRolesUnavailable')),
       visibleRoles.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupRoles')),
-      ...visibleRoles.map((role) => {
-        const selected = selection.roleSlug === role.slug
-        const boundAdapter = agents.find((item) => item.id === role.adapterId)
-        const available = boundAdapter === undefined ? role.adapterId === 'dsh' : (boundAdapter.installed && boundAdapter.enabled)
-        return createElement('button', {
-          key: `role:${role.slug}`,
-          type: 'button',
-          className: 'codingns4dsh-agent-option',
-          role: 'menuitemradio',
-          'aria-checked': selected,
-          'data-selected': String(selected),
-          disabled: !available,
-          onClick: () => chooseRole(role),
-          style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 },
-        },
-          createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
-          createElement('img', {
-            src: roleAvatarUrl(role.avatar),
-            alt: '',
-            'aria-hidden': true,
-            style: { ...agentOptionIconStyle, objectFit: 'cover', borderRadius: 6 },
-          }),
-          createElement('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: '1 1 auto' } },
-            createElement('span', { style: agentOptionLabelStyle }, role.name),
-            createElement('span', { style: { fontSize: uiFontSize(11), color: dshThemeColor.labelTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-              boundAdapter?.name ?? role.adapterId),
-          ),
-        )
-      }),
-      crossHost !== null
-        ? createElement(AgentHostHeading, {
-            key: 'agent-host-heading',
-            title: t('roles.pickerGroupAgents'),
-            hostLabel: t('peerHost.crossHostAgentHostLabel'),
-            hint: crossHost.errorMessage ?? t('peerHost.crossHostSelectHint'),
-            switchingLabel: t('peerHost.crossHostSwitching'),
-            state: crossHost,
-            open: hostMenuOpen,
-            popoverRef: hostPopoverRef,
-            onToggle: () => setHostMenuOpen((value) => !value),
-            onClose: () => setHostMenuOpen(false),
-            // 只收起主机弹层，Agent 下拉保持展开，列表随新主机刷新。
-            onSelect: (hostId) => { setHostMenuOpen(false); void crossHost.select(hostId) },
-          })
-        : visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
-      agentsLoading && createElement('div', { role: 'status', style: agentHostLoadingStyle }, t('peerHost.crossHostAgentsLoading')),
-      ...(agentsLoading ? [] : visibleAgents).map((agent) => {
-        const selected = selection.roleSlug === undefined && agent.id === selection.adapterId
-        const crossHostUnsupported = sessionId !== undefined && getCrossHostBinding(sessionId) !== undefined && !supportsCrossHostAdapter(agent.id)
-        const available = agent.installed && agent.enabled && !crossHostUnsupported && crossHost?.busy !== true
-        const icon = providerIconUrl(agent.id)
-        return createElement('button', { key: agent.id, type: 'button', className: 'codingns4dsh-agent-option', role: 'menuitemradio', 'aria-checked': selected, 'data-selected': String(selected), disabled: !available, onClick: () => choose(agent), style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 } },
-          createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, selected ? '✓' : ''),
-          icon === undefined
-            ? createElement(ProviderIconFallback, { name: agent.name, size: 22 })
-            : createElement('img', { src: icon, alt: '', 'aria-hidden': true, style: applyProviderIconShape(agent.id, agentOptionIconStyle) }),
-          createElement('span', { style: agentOptionLabelStyle }, agent.name),
-          (!agent.installed || agent.detectionState === 'error' || agent.runtimeState === 'installed') && createElement('span', { style: agentStatusStyle }, t(adapterDetectionLabel(agent))),
-          agent.installed && !agent.enabled && createElement('span', { style: agentStatusStyle }, t('cli.disabled')),
-          agent.installed && agent.enabled && crossHostUnsupported && createElement('span', { style: agentStatusStyle }, t('peerHost.crossHostAdapterUnsupported')),
-        )
-      }),
-      !agentsLoading && visibleRoles.length === 0 && visibleAgents.length === 0 && createElement('div', {
+      ...visibleRoles.map((role) => renderRole(role, false)),
+      visibleRoles.length > 0 && visibleAgents.length > 0 && createElement('div', { style: pickerSectionHeadingStyle }, t('roles.pickerGroupAgents')),
+      ...(agentsLoading ? [] : visibleAgents).map((agent) => renderAgent(agent, false)),
+      unsupportedCount > 0 && createElement('button', {
+        key: 'unsupported-toggle',
+        type: 'button',
+        role: 'menuitem',
+        className: 'codingns4dsh-agent-option',
+        'aria-expanded': unsupportedExpanded,
+        'data-codingns-unsupported-toggle': 'true',
+        disabled: normalizedQuery !== '',
+        onClick: () => setUnsupportedOpen((value) => !value),
+        style: { ...agentUnsupportedToggleStyle, cursor: normalizedQuery === '' ? 'pointer' : 'default' },
+      },
+        createElement('span', { style: agentOptionLabelStyle }, t('peerHost.crossHostUnsupportedGroup', { count: unsupportedCount })),
+        createElement(NativeDropdownChevron, { open: unsupportedExpanded }),
+      ),
+      ...(unsupportedExpanded ? visibleUnsupportedRoles.map((role) => renderRole(role, true)) : []),
+      ...(unsupportedExpanded ? visibleUnsupportedAgents.map((agent) => renderAgent(agent, true)) : []),
+      !agentsLoading && visibleRoles.length === 0 && visibleAgents.length === 0 && unsupportedCount === 0 && createElement('div', {
         style: { padding: '8px 10px', fontSize: uiFontSize(12), color: dshThemeColor.labelSecondary },
       }, t('roles.pickerNoResults')),
+      ),
+      listBusy && createElement('div', {
+        role: 'status',
+        'aria-label': switching ? t('peerHost.crossHostSwitching') : t('peerHost.crossHostAgentsLoading'),
+        'data-codingns-agent-list-loading': 'true',
+        style: agentListOverlayStyle,
+      },
+        createElement('span', { className: 'codingns4dsh-cli-spinner', 'aria-hidden': true, style: agentListSpinnerStyle }),
+      ),
+      ),
     ),
   )
+}
+
+/** 最近一次算好的 Agent 下拉位置；切换主机后输入框重新挂载时用它作为初始位置。 */
+let lastAgentMenuGeometry: {
+  readonly left: number | null
+  readonly placement: AgentMenuPlacement | null
+  readonly size: AgentMenuSize | null
+  /** 菜单左边在屏幕上的位置；重新挂载后沿用，菜单不会左右跳。 */
+  readonly screenLeft: number | null
+} = { left: null, placement: null, size: null, screenLeft: null }
+
+interface AgentMenuSize {
+  readonly width: number
+  readonly height: number
+}
+
+/** 横滑停下后离中线最近的主机。只在可选主机里挑，离线或需要升级的主机不会成为选中项。 */
+export function nearestCenteredHost(
+  items: readonly { readonly hostId: string; readonly center: number }[],
+  viewportCenter: number,
+): string | undefined {
+  let best: { readonly hostId: string; readonly distance: number } | undefined
+  for (const item of items) {
+    const distance = Math.abs(item.center - viewportCenter)
+    if (best === undefined || distance < best.distance) best = { hostId: item.hostId, distance }
+  }
+  return best?.hostId
 }
 
 /**
- * Agent 下拉里的「Agent」分组标题。
+ * Agent 下拉顶部的执行主机横滑栏。
  *
- * 配置了其他 Peerhost 时，标题右侧是当前执行主机的按钮；点击后向上弹出主机列表，
- * 选择主机后 Agent 下拉保持展开，列表换成新主机上的 Agent。
- * 没有其他 Peerhost 时不会使用这个组件。
+ * 所有主机横向平铺，左右滑动后停在中间的那台就是选中的执行主机；点某台主机会把它滑到中间。
+ * 离线、需要升级或工作区所在的主机显示为灰色，不能停在中间。滑动停下约 160ms 后才真正切换，
+ * 连续滑过的主机不会逐个新建会话。没有其他 Peerhost 时不会使用这个组件。
  */
-function AgentHostHeading(props: {
-  readonly title: string
-  readonly hostLabel: string
-  readonly hint: string
-  readonly switchingLabel: string
-  readonly state: CrossHostAgentHostState
-  readonly open: boolean
-  readonly popoverRef: { current: HTMLDivElement | null }
-  readonly onToggle: () => void
-  readonly onClose: () => void
-  readonly onSelect: (hostId: CrossHostAgentHostState['currentHostId']) => void
+function AgentHostCarousel(props: {
+  readonly label: string
+  readonly choices: readonly CrossHostAgentHostChoice[]
+  readonly focusedHostId: CrossHostAgentHostChoice['hostId']
+  /** 正在为选中的主机新建会话；选中项的圆点换成同样大小的转圈，不改变布局。 */
+  readonly pending: boolean
+  readonly interactive: boolean
+  readonly status: string | null
+  readonly onCommit: (hostId: CrossHostAgentHostChoice['hostId']) => void
 }): ReactElement {
-  const { state } = props
-  const interactive = state.canSwitch
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const [anchor, setAnchor] = useState<HostPopoverAnchor | null>(null)
-  useDismissOnOutsidePointer(buttonRef, props.open, props.onClose, { portal: props.popoverRef })
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const latest = useRef(props)
+  latest.current = props
+  const centeredOnce = useRef(false)
+  const [centeredId, setCenteredId] = useState(props.focusedHostId)
+  const selectable = (choice: CrossHostAgentHostChoice): boolean => choice.current || !choice.disabled
+  const choiceKey = props.choices.map((choice) => `${choice.hostId}:${String(selectable(choice))}`).join('|')
 
-  const toggle = (): void => {
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (rect !== undefined && typeof document !== 'undefined') {
-      const viewport = document.documentElement
-      setAnchor({
-        right: Math.max(8, viewport.clientWidth - rect.right),
-        bottom: viewport.clientHeight - rect.top + 6,
-        maxHeight: Math.max(120, Math.min(280, rect.top - 12)),
-      })
-    }
-    props.onToggle()
+  const itemElements = (): HTMLElement[] => Array.from(scrollerRef.current?.querySelectorAll<HTMLElement>('[data-cross-host-option]') ?? [])
+  const scrollToHost = (hostId: string, smooth: boolean): void => {
+    const scroller = scrollerRef.current
+    const item = itemElements().find((element) => element.dataset.crossHostOption === hostId)
+    if (scroller === null || item === undefined) return
+    const left = item.offsetLeft + item.offsetWidth / 2 - scroller.clientWidth / 2
+    if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' })
+    else scroller.scrollLeft = left
+  }
+  const centeredSelectable = (): string | undefined => {
+    const scroller = scrollerRef.current
+    if (scroller === null) return undefined
+    const items = itemElements()
+      .filter((element) => element.dataset.crossHostSelectable === 'true')
+      .map((element) => ({ hostId: element.dataset.crossHostOption ?? '', center: element.offsetLeft + element.offsetWidth / 2 }))
+    return nearestCenteredHost(items, scroller.scrollLeft + scroller.clientWidth / 2)
   }
 
-  return createElement(Fragment, null,
-    createElement('div', { style: agentHostHeadingStyle },
-      createElement('span', { style: { flex: '1 1 auto' } }, props.title),
-      createElement('button', {
-        ref: buttonRef,
-        type: 'button',
-        className: 'codingns4dsh-agent-host-button',
-        'aria-label': props.hostLabel,
-        'aria-haspopup': 'menu',
-        'aria-expanded': props.open,
-        'data-codingns-cross-host-heading': state.currentHostId,
-        disabled: !interactive,
-        title: props.hint,
-        onClick: toggle,
-        style: { ...agentHostButtonStyle, cursor: interactive ? 'pointer' : 'default' },
+  // 打开时直接把当前主机放到中间（不做动画）；之后切换失败退回或新会话就绪时平滑滑过去。
+  useLayoutEffect(() => {
+    setCenteredId(props.focusedHostId)
+    scrollToHost(props.focusedHostId, centeredOnce.current)
+    centeredOnce.current = true
+  }, [props.focusedHostId, choiceKey])
+  useEffect(() => () => clearTimeout(settleTimer.current), [])
+  // 菜单宽度在打开后还会按屏幕调整；宽度变了就把选中的主机重新放回中间。
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    if (scroller === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => scrollToHost(latest.current.focusedHostId, false))
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [])
+
+  const commit = (hostId: string): void => {
+    if (hostId !== latest.current.focusedHostId) latest.current.onCommit(hostId)
+  }
+  const onScroll = (): void => {
+    const hostId = centeredSelectable()
+    if (hostId !== undefined) setCenteredId(hostId)
+    clearTimeout(settleTimer.current)
+    settleTimer.current = setTimeout(() => {
+      const settled = centeredSelectable()
+      if (settled !== undefined && latest.current.interactive) commit(settled)
+    }, 160)
+  }
+  const step = (direction: 1 | -1): void => {
+    const options = props.choices.filter(selectable)
+    const index = options.findIndex((choice) => choice.hostId === props.focusedHostId)
+    const next = options[index + direction]
+    if (next === undefined) return
+    scrollToHost(next.hostId, true)
+    commit(next.hostId)
+  }
+
+  return createElement('div', { className: 'codingns4dsh-agent-host-bar', 'data-codingns-cross-host-carousel': props.focusedHostId, style: agentHostBarStyle },
+    createElement('div', {
+      ref: scrollerRef,
+      className: 'codingns4dsh-agent-host-carousel',
+      role: 'radiogroup',
+      'aria-label': props.label,
+      'aria-disabled': !props.interactive,
+      tabIndex: props.interactive ? 0 : -1,
+      onScroll,
+      onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (!props.interactive) return
+        if (event.key === 'ArrowRight') { event.preventDefault(); step(1) }
+        if (event.key === 'ArrowLeft') { event.preventDefault(); step(-1) }
       },
-        createElement('span', { 'aria-hidden': true, style: { ...agentHostDotStyle, backgroundColor: state.color } }),
-        createElement('span', { style: { ...agentHostNameStyle, color: state.color } }, state.busy ? props.switchingLabel : state.currentName),
-        interactive && createElement(NativeDropdownChevron, { open: props.open }),
-      ),
-    ),
-    state.errorMessage !== null && createElement('div', { role: 'alert', style: agentHostErrorStyle }, state.errorMessage),
-    props.open && interactive && anchor !== null && typeof document !== 'undefined' && createPortal(
-      createElement('div', {
-        ref: props.popoverRef,
-        role: 'menu',
-        'aria-label': props.hostLabel,
-        'data-codingns-cross-host-popover': 'true',
-        style: { ...agentHostPopoverStyle, right: anchor.right, bottom: anchor.bottom, maxHeight: anchor.maxHeight },
-      },
-        ...state.choices.map((choice) => createElement('button', {
+      style: { ...agentHostCarouselStyle, pointerEvents: props.interactive ? 'auto' : 'none' },
+    },
+      createElement('span', { 'aria-hidden': true, style: agentHostCarouselSpacerStyle }),
+      ...props.choices.map((choice) => {
+        const canSelect = selectable(choice)
+        const centered = choice.hostId === centeredId
+        return createElement('button', {
           key: choice.hostId,
           type: 'button',
-          className: 'codingns4dsh-agent-option',
-          role: 'menuitemradio',
-          'aria-checked': choice.current,
-          'data-selected': String(choice.current),
+          className: 'codingns4dsh-agent-host-item',
+          role: 'radio',
+          'aria-checked': choice.hostId === props.focusedHostId,
+          'aria-disabled': !canSelect,
           'data-cross-host-option': choice.hostId,
-          disabled: choice.disabled,
-          onClick: () => props.onSelect(choice.hostId),
-          style: { ...agentOptionStyle, minHeight: 32, cursor: choice.disabled ? 'not-allowed' : 'pointer', opacity: choice.disabled && !choice.current ? 0.5 : 1 },
+          'data-cross-host-selectable': String(canSelect),
+          tabIndex: -1,
+          title: choice.hint,
+          onClick: () => {
+            if (!canSelect || !props.interactive) return
+            scrollToHost(choice.hostId, true)
+            commit(choice.hostId)
+          },
+          style: {
+            ...agentHostItemStyle,
+            scrollSnapAlign: canSelect ? 'center' : 'none',
+            cursor: canSelect ? 'pointer' : 'not-allowed',
+            opacity: canSelect ? 1 : 0.45,
+            color: centered ? choice.color : dshThemeColor.labelTertiary,
+            fontWeight: centered ? 600 : 400,
+            background: centered ? `color-mix(in srgb, ${choice.color} 10%, transparent)` : 'transparent',
+          },
         },
-          createElement('span', { 'aria-hidden': true, style: agentCheckStyle }, choice.current ? '✓' : ''),
-          createElement('span', { 'aria-hidden': true, style: { ...agentHostDotStyle, backgroundColor: choice.color } }),
-          createElement('span', { style: { ...agentOptionLabelStyle, color: choice.color } }, choice.name),
-          choice.hint !== undefined && createElement('span', { style: agentStatusStyle }, choice.hint),
-        )),
-      ),
-      document.body,
+          props.pending && choice.hostId === props.focusedHostId
+            ? createElement('span', { className: 'codingns4dsh-cli-spinner', 'aria-hidden': true, 'data-codingns-cross-host-pending': 'true', style: { ...agentHostDotStyle, boxSizing: 'border-box', border: `1.5px solid ${choice.color}`, borderRightColor: 'transparent' } })
+            : createElement('span', { 'aria-hidden': true, style: { ...agentHostDotStyle, backgroundColor: choice.color } }),
+          createElement('span', { style: agentHostItemNameStyle }, choice.name),
+          !canSelect && choice.hint !== undefined && createElement('span', { style: agentHostItemHintStyle }, choice.hint),
+        )
+      }),
+      createElement('span', { 'aria-hidden': true, style: agentHostCarouselSpacerStyle }),
     ),
+    props.status !== null && createElement('div', { role: 'status', style: agentHostErrorStyle }, props.status),
   )
-}
-
-interface HostPopoverAnchor {
-  readonly right: number
-  readonly bottom: number
-  readonly maxHeight: number
 }
 
 /**
@@ -901,18 +1215,31 @@ const AGENT_HOST_COLOR_VAR = '--codingns4dsh-agent-host-color'
  */
 const agentHostChipStyle: CSSProperties = { flex: '0 1 auto', minWidth: 0, maxWidth: 72, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: uiFontSize(12), fontWeight: 500, lineHeight: '16px', pointerEvents: 'none' }
 const nativeDropdownChevronStyle = { display: 'block', flex: '0 0 14px', color: dshThemeColor.labelCaption, transformOrigin: 'center' }
-const agentMenuStyle = { ...dshPopupSurfaceStyle, position: 'absolute' as const, zIndex: 1100, bottom: 'calc(100% + 8px)', left: 0, minWidth: 238, maxWidth: 'min(320px, calc(100vw - 32px))', maxHeight: 'min(400px, calc(100vh - 96px))', overflowY: 'auto' as const, padding: 5, border: 0, borderRadius: 8 }
+// 菜单本身不滚动：顶部主机栏固定，下面的列表区域单独滚动，切换主机时遮罩只盖住列表。
+const agentMenuStyle = { ...dshPopupSurfaceStyle, position: 'absolute' as const, zIndex: 1100, bottom: 'calc(100% + 8px)', left: 0, boxSizing: 'border-box' as const, display: 'flex', flexDirection: 'column' as const, minWidth: 238, maxWidth: 'min(320px, calc(100vw - 32px))', maxHeight: 'min(400px, calc(100vh - 96px))', overflow: 'hidden' as const, padding: 5, border: 0, borderRadius: 8 }
 const agentOptionStyle = { width: '100%', minHeight: 40, color: 'inherit', border: 0, borderRadius: 6, padding: '5px 8px 5px 4px', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left' as const, fontSize: uiFontSize(14), lineHeight: '20px' }
 const agentCheckStyle = { width: 18, flex: '0 0 18px', textAlign: 'center' as const, fontSize: uiFontSize(16), lineHeight: 1 }
 const agentOptionIconStyle = { width: 22, height: 22, flex: '0 0 22px', objectFit: 'contain' as const }
 const pickerSectionHeadingStyle = { padding: '6px 10px 3px', fontSize: uiFontSize(11), fontWeight: 600, color: dshThemeColor.labelTertiary, letterSpacing: '0.02em' }
-const agentHostHeadingStyle = { ...pickerSectionHeadingStyle, display: 'flex', alignItems: 'center', gap: 6 }
-const agentHostButtonStyle = { flex: '0 1 auto', minWidth: 0, maxWidth: '70%', border: 0, borderRadius: 6, padding: '2px 4px 2px 6px', background: 'transparent', color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 6, fontFamily: 'inherit', fontSize: 'inherit', letterSpacing: 'inherit' }
-const agentHostPopoverStyle = { ...dshPopupSurfaceStyle, position: 'fixed' as const, zIndex: 1200, minWidth: 190, maxWidth: 'min(280px, calc(100vw - 16px))', overflowY: 'auto' as const, padding: 5, border: 0, borderRadius: 8, boxSizing: 'border-box' as const }
-const agentHostLoadingStyle = { padding: '10px', fontSize: uiFontSize(12), color: dshThemeColor.labelSecondary }
+// 顶部主机栏不随列表滚动；负外边距抵消菜单 5px 内边距，分隔线贯穿整个菜单。
+const agentHostBarStyle: CSSProperties = { flex: '0 0 auto', margin: '-5px -5px 4px', padding: '5px 5px 4px', borderBottom: `1px solid ${dshThemeColor.border}` }
+// 列表区域占满主机栏以下的空间；目录还没读到时也留出转圈的位置。
+const agentListRegionStyle: CSSProperties = { position: 'relative', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' }
+const agentListScrollStyle: CSSProperties = { flex: '1 1 auto', minHeight: 0, overflowX: 'hidden', overflowY: 'auto', overscrollBehaviorY: 'contain' }
+const agentListOverlayStyle: CSSProperties = { position: 'absolute', inset: 0, zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, background: `color-mix(in srgb, ${dshThemeColor.menuBackground} 78%, transparent)`, color: dshThemeColor.labelSecondary }
+const agentListSpinnerStyle: CSSProperties = { display: 'block', width: 20, height: 20, boxSizing: 'border-box', border: '2px solid currentColor', borderRightColor: 'transparent', borderRadius: '50%' }
+const agentUnsupportedToggleStyle: CSSProperties = { ...pickerSectionHeadingStyle, width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '8px 10px 4px', border: 0, borderTop: `1px solid ${dshThemeColor.border}`, borderRadius: 0, background: 'transparent', display: 'flex', alignItems: 'center', gap: 6, textAlign: 'left', fontFamily: 'inherit' }
+// 两端各留半屏空白，第一台和最后一台主机也能滑到正中；两侧渐隐提示还能继续滑动。
+// width 0 + minWidth 100%：横滑栏只占菜单已有的宽度，不会因为主机多把菜单撑宽。
+const agentHostCarouselStyle: CSSProperties = { position: 'relative', width: 0, minWidth: '100%', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', overflowY: 'hidden', scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain', padding: '4px 0', outline: 'none', maskImage: 'linear-gradient(to right, transparent, #000 18%, #000 82%, transparent)', WebkitMaskImage: 'linear-gradient(to right, transparent, #000 18%, #000 82%, transparent)' }
+const agentHostCarouselSpacerStyle: CSSProperties = { flex: '0 0 50%' }
+const agentHostItemStyle: CSSProperties = { flex: '0 0 auto', maxWidth: 180, minHeight: 30, border: 0, borderRadius: 8, padding: '4px 12px', display: 'inline-flex', alignItems: 'center', gap: 6, fontFamily: 'inherit', fontSize: uiFontSize(13), whiteSpace: 'nowrap', transition: 'color 120ms ease, background-color 120ms ease' }
+const agentHostItemNameStyle: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
+const agentHostItemHintStyle: CSSProperties = { flex: '0 0 auto', fontSize: uiFontSize(11), fontWeight: 400, color: dshThemeColor.labelTertiary }
 const agentHostDotStyle = { width: 7, height: 7, flex: '0 0 7px', borderRadius: '50%' }
-const agentHostNameStyle = { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const, fontWeight: 600 }
-const agentHostErrorStyle = { padding: '2px 10px 6px', fontSize: uiFontSize(11), color: dshThemeColor.labelSecondary }
+// 宽度由列表决定，提示文字换行而不是把菜单撑宽。
+const agentRolesUnavailableStyle: CSSProperties = { width: 0, minWidth: '100%', boxSizing: 'border-box', padding: '6px 10px 4px', fontSize: uiFontSize(12), lineHeight: '17px', color: dshThemeColor.labelTertiary }
+const agentHostErrorStyle = { padding: '0 10px 4px', fontSize: uiFontSize(11), color: dshThemeColor.labelSecondary, textAlign: 'center' as const }
 const agentOptionLabelStyle = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }
 const agentStatusStyle = { flex: '0 0 auto', color: dshThemeColor.labelTertiary, fontSize: uiFontSize(12), whiteSpace: 'nowrap' as const }
 const agentFallbackIconStyle = { flexGrow: 0, flexShrink: 0, borderRadius: 5, color: '#fff', background: dshThemeColor.labelTertiary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: uiFontSize(11), fontWeight: 600, lineHeight: 1 }
@@ -936,6 +1263,172 @@ export function modelMenuLeftOffset(
   const maxLeft = Math.max(minLeft, viewportLeft + viewportWidth - menuWidth - 12)
   const menuLeft = Math.min(maxLeft, Math.max(minLeft, rootRight - menuWidth))
   return menuLeft - rootLeft
+}
+
+/** 跨 Host 会话里不支持跨 Host 的 Agent 直接不列出，避免长状态说明把菜单撑宽。 */
+export function selectableAgentsForSession<T extends { readonly id: string }>(agents: readonly T[], crossHostBound: boolean): readonly T[] {
+  return crossHostBound ? agents.filter((agent) => supportsCrossHostAdapter(agent.id)) : agents
+}
+
+/** 跨 Host 会话里不支持跨 Host 的项，放进下拉底部的折叠组；普通会话没有这类项。 */
+export function crossHostUnsupportedItems<T>(items: readonly T[], crossHostBound: boolean, adapterIdOf: (item: T) => string): readonly T[] {
+  return crossHostBound ? items.filter((item) => !supportsCrossHostAdapter(adapterIdOf(item))) : []
+}
+
+/** 角色跟随它绑定的 Agent：跨 Host 会话里绑定了不支持跨 Host 的 Agent 的角色同样不列出。 */
+export function selectableRolesForSession<T extends { readonly adapterId: string }>(roles: readonly T[], crossHostBound: boolean): readonly T[] {
+  return crossHostBound ? roles.filter((role) => supportsCrossHostAdapter(role.adapterId)) : roles
+}
+
+/**
+ * 角色头像地址。内置头像是内嵌图片，任何主机都能显示；自定义头像文件只在角色所在主机上，
+ * 本机地址读不到 Peerhost 的文件，这时返回 undefined，由调用方改用名称首字。
+ */
+export function roleAvatarSource(avatar: RoleAvatar, remote: boolean): string | undefined {
+  return remote && !isBuiltinRoleAvatar(avatar) ? undefined : roleAvatarUrl(avatar)
+}
+
+export interface AgentMenuPlacement {
+  readonly direction: 'up' | 'down'
+  readonly maxHeight: number
+}
+
+/**
+ * Agent 下拉默认向上展开，高度不超过按钮上方的可见空间（留 8px 间距和 8px 边距，最高 400px）。
+ * 上方放不下 200px 且下方更宽裕时改为向下展开，避免顶部的执行主机栏被页面顶栏裁掉。
+ */
+export function agentMenuPlacement(rootTop: number, rootBottom: number, boundsTop: number, boundsBottom: number): AgentMenuPlacement {
+  const above = Math.floor(rootTop - boundsTop - 16)
+  const below = Math.floor(boundsBottom - rootBottom - 16)
+  if (above < 200 && below > above) return { direction: 'down', maxHeight: Math.max(120, Math.min(400, below)) }
+  return { direction: 'up', maxHeight: Math.max(120, Math.min(400, above)) }
+}
+
+/** 元素实际能显示的纵向范围：视口与所有会裁剪内容的祖先容器取交集。 */
+/** 会裁掉超出内容的外层容器（overflow 不是 visible，或设置了 paint 裁剪）。 */
+function clippingAncestors(element: HTMLElement): HTMLElement[] {
+  const result: HTMLElement[] = []
+  for (let node = element.parentElement; node !== null && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const style = window.getComputedStyle(node)
+    const contain = style.contain ?? ''
+    const clipsPaint = contain === 'strict' || contain === 'content' || contain.split(' ').includes('paint')
+    if (style.overflowY !== 'visible' || style.overflowX !== 'visible' || clipsPaint) result.push(node)
+  }
+  return result
+}
+
+export interface AgentMenuBounds {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+/**
+ * Agent 下拉能用的屏幕区域：窗口与所有会裁剪内容的外层容器求交。横向再收进输入框卡片的左右范围
+ * （允许和卡片边缘对齐）：输入框一定在屏幕上能看到，菜单跟着它走就不会伸到页面卡片或侧栏底下。
+ */
+export function agentMenuVisibleBounds(
+  viewport: AgentMenuBounds,
+  clipRects: readonly AgentMenuBounds[],
+  cardRect?: AgentMenuBounds,
+): AgentMenuBounds {
+  let { left, right, top, bottom } = viewport
+  for (const rect of clipRects) {
+    left = Math.max(left, rect.left)
+    right = Math.min(right, rect.right)
+    top = Math.max(top, rect.top)
+    bottom = Math.min(bottom, rect.bottom)
+  }
+  if (cardRect !== undefined && cardRect.right > cardRect.left) {
+    left = Math.max(left, cardRect.left - AGENT_MENU_EDGE_GAP)
+    right = Math.min(right, cardRect.right + AGENT_MENU_EDGE_GAP)
+  }
+  return { left, right: Math.max(left, right), top, bottom: Math.max(top, bottom) }
+}
+
+/** 菜单离可见区域左右边缘至少留出的距离。 */
+const AGENT_MENU_EDGE_GAP = 12
+
+/**
+ * Agent 下拉的横向偏移（相对触发按钮左边）。默认左对齐触发按钮；`preferredLeft` 是希望菜单停在的
+ * 屏幕位置（展开期间保持不动用）。按钮靠右（如移动端）或外层容器较窄时，把菜单推回可见区域内。
+ */
+export function agentMenuLeftOffset(
+  rootLeft: number,
+  menuWidth: number,
+  viewportLeft: number,
+  viewportWidth: number,
+  preferredLeft: number = rootLeft,
+): number {
+  const minLeft = viewportLeft + AGENT_MENU_EDGE_GAP
+  const maxLeft = Math.max(minLeft, viewportLeft + viewportWidth - menuWidth - AGENT_MENU_EDGE_GAP)
+  return Math.min(maxLeft, Math.max(minLeft, preferredLeft)) - rootLeft
+}
+
+/** 切换主机期间留在原处的菜单（见 `leaveAgentMenuGhost`）。 */
+let agentMenuGhost: { readonly dispose: () => void } | undefined
+/** 留在原处的菜单最多停留多久；与「重新展开 Agent 下拉」标记的有效期一致。 */
+const AGENT_MENU_GHOST_TTL_MS = 10_000
+
+export function removeAgentMenuGhost(): void {
+  const ghost = agentMenuGhost
+  agentMenuGhost = undefined
+  ghost?.dispose()
+}
+
+/**
+ * 切换到 Peerhost 后要打开远端会话，DSH 在会话输入状态就绪前不渲染输入框右侧的槽位，
+ * Agent 下拉会被卸载一段时间再重新挂载。卸载时把菜单原样复制一份留在屏幕原位置（带转圈遮罩），
+ * 新会话的菜单展开并就位后再移除，看上去就是同一个菜单一直在加载。
+ * 复制品只用于显示：不响应点击，点页面任意位置或超时都会移除并取消重新展开。
+ */
+export function leaveAgentMenuGhost(menu: HTMLElement): void {
+  removeAgentMenuGhost()
+  if (typeof document === 'undefined' || !menu.isConnected) return
+  const rect = menu.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  const ghost = menu.cloneNode(true) as HTMLElement
+  ghost.removeAttribute('role')
+  ghost.setAttribute('aria-hidden', 'true')
+  ghost.setAttribute('data-codingns-agent-menu-ghost', 'true')
+  Object.assign(ghost.style, {
+    position: 'fixed',
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    right: 'auto',
+    bottom: 'auto',
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    minWidth: '0',
+    maxWidth: 'none',
+    maxHeight: 'none',
+    margin: '0',
+    pointerEvents: 'none',
+  })
+  document.body.appendChild(ghost)
+  // 复制品不带滚动位置：横滑栏和列表滚回原来的位置，居中的主机才对得上。
+  for (const selector of ['.codingns4dsh-agent-host-carousel', '[data-codingns-agent-list]']) {
+    const from = menu.querySelector(selector)
+    const to = ghost.querySelector(selector)
+    if (from === null || to === null) continue
+    to.scrollLeft = from.scrollLeft
+    to.scrollTop = from.scrollTop
+  }
+  const dismiss = (): void => {
+    clearAgentMenuReopen()
+    removeAgentMenuGhost()
+  }
+  const timer = setTimeout(removeAgentMenuGhost, AGENT_MENU_GHOST_TTL_MS)
+  document.addEventListener('pointerdown', dismiss, true)
+  agentMenuGhost = {
+    dispose: () => {
+      clearTimeout(timer)
+      document.removeEventListener('pointerdown', dismiss, true)
+      ghost.remove()
+    },
+  }
+  lastAgentMenuGeometry = { ...lastAgentMenuGeometry, screenLeft: rect.left }
 }
 
 interface ModelNameProps {

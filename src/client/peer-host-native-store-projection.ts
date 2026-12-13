@@ -193,6 +193,8 @@ export async function refreshPeerHostNativeSessions(
   if (typeof refresh !== 'function') return
   // 某些 DSH 版本每次 get('sessions') 都返回新的代理对象；以稳定的 uiContext
   // 作为键，否则并发合并和最小间隔会形同虚设，重连时会把 session/list 打爆。
+  // 新建会话后只为确保列表里有它：列表已经收到这个会话时不必再拉一次完整的 session/list。
+  if (options.ensureSessionId !== undefined && hasNativeSessionSummary(sessions, options.ensureSessionId, false)) return
   const owner = uiContext as object
   const runOnce = async (): Promise<void> => {
     const state = refreshStates.get(owner)
@@ -226,9 +228,10 @@ export async function refreshPeerHostNativeSessions(
   }
 }
 
-function hasNativeSessionSummary(sessions: unknown, sessionId: string): boolean {
+/** `unknownResult` 是读不到列表快照时的返回值。 */
+function hasNativeSessionSummary(sessions: unknown, sessionId: string, unknownResult = true): boolean {
   const list = isRecord(sessions) ? sessions.list : undefined
-  if (!isSnapshotStore(list)) return true
+  if (!isSnapshotStore(list)) return unknownResult
   const snapshot = asRecord(list.getSnapshot())
   const byId = asRecord(snapshot?.byId)
   if (byId !== null && Object.hasOwn(byId, sessionId)) return true

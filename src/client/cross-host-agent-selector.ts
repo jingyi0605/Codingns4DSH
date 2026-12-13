@@ -2,8 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { CrossHostAgentHostOption, CrossHostEndpointId, CrossHostSessionBinding } from '../shared/contracts/cross-host-agent.js'
 import { parseVirtualSessionId, parseVirtualWorkspaceId } from '../shared/contracts/peer-host.js'
 import {
+  clearRememberedActiveCrossHostSession,
   getCrossHostAgentHosts,
   getCrossHostBindings,
+  removeCrossHostBindingByUiSessionId,
   rememberActiveCrossHostSession,
   subscribeCrossHostAgentHosts,
   subscribeCrossHostBindings,
@@ -19,7 +21,7 @@ import { readNativeService, readNativeWorkspaceListStore } from './native-worksp
 
 /** 切换 Agent 执行主机所需的外部依赖；由 PeerHost 模块启动时注册。 */
 export interface CrossHostAgentSwitcherOptions {
-  readonly management: Pick<PeerHostManagementApi, 'createCrossHostSession'>
+  readonly management: Pick<PeerHostManagementApi, 'createCrossHostSession'> & Partial<Pick<PeerHostManagementApi, 'createWorkspaceSession'>>
   readonly uiContext?: { get(name: string): unknown }
   /** Optional test/override workspace resolver. */
   readonly resolveWorkspaceForSession?: (sessionId: string) => { readonly workspaceHostId: CrossHostEndpointId; readonly workspaceId: string } | undefined
@@ -42,7 +44,7 @@ function getSwitcher(): CrossHostAgentSwitcherOptions | undefined {
 /**
  * 注册 Agent 执行主机的切换能力（spec024）。
  *
- * 切换入口在 Agent 下拉的「Agent」分组标题上，由 `AgentSlot` 通过
+ * 切换入口是 Agent 下拉顶部的执行主机横滑栏，由 `AgentSlot` 通过
  * `useCrossHostAgentHost` 读取；这里不再注册独立的输入框控件。
  */
 export function registerCrossHostAgentSwitcher(options: CrossHostAgentSwitcherOptions): () => void {
@@ -58,6 +60,8 @@ export function registerCrossHostAgentSwitcher(options: CrossHostAgentSwitcherOp
 /** 切换主机后新会话里要自动展开 Agent 下拉；超过这个时间的标记视为过期。 */
 const AGENT_MENU_REOPEN_TTL_MS = 10_000
 let agentMenuReopen: { readonly sessionId: string; readonly expiresAt: number } | undefined
+/** 切换主机期间用户已经关掉了下拉（或已选好 Agent），新会话建好后不再自动展开。 */
+let agentMenuReopenDeclined = false
 
 /**
  * 记下「进入这个会话时重新展开 Agent 下拉」。
@@ -80,6 +84,17 @@ export function shouldReopenAgentMenu(sessionId: string | undefined): boolean {
 /** 用户主动关闭下拉后清掉标记，避免之后无故重新展开。 */
 export function clearAgentMenuReopen(): void {
   agentMenuReopen = undefined
+  agentMenuReopenDeclined = true
+}
+
+/** 新会话建好后，只有用户在切换期间没关掉下拉才重新展开。 */
+function markAgentMenuReopenUnlessDeclined(sessionId: string): void {
+  if (!agentMenuReopenDeclined) markAgentMenuReopen(sessionId)
+}
+
+/** 正在等待重新展开 Agent 下拉的会话；没有或已过期时返回 `undefined`。 */
+export function pendingAgentMenuReopenSessionId(): string | undefined {
+  return agentMenuReopen !== undefined && agentMenuReopen.expiresAt > Date.now() ? agentMenuReopen.sessionId : undefined
 }
 
 /** Agent 下拉里主机列表的一行。 */
@@ -94,6 +109,8 @@ export interface CrossHostAgentHostChoice {
 
 export interface CrossHostAgentHostState {
   readonly currentHostId: CrossHostEndpointId
+  /** 工作区所在主机；Agent 跑在这台主机上时是普通会话，不是跨 Host 会话。 */
+  readonly workspaceHostId: CrossHostEndpointId
   readonly currentName: string
   /** 当前 Agent 执行主机的配色；本机使用固定蓝色。 */
   readonly color: string
@@ -103,7 +120,8 @@ export interface CrossHostAgentHostState {
   readonly busy: boolean
   readonly errorMessage: string | null
   readonly choices: readonly CrossHostAgentHostChoice[]
-  readonly select: (hostId: CrossHostEndpointId) => Promise<void>
+  /** 切换执行主机；返回新会话的 ID，没有切换或切换失败时返回 `undefined`。 */
+  readonly select: (hostId: CrossHostEndpointId) => Promise<string | undefined>
 }
 
 /**
@@ -112,6 +130,7 @@ export interface CrossHostAgentHostState {
  * - 没有配置其他 Peerhost（可选主机不超过 1 台）或尚未注册切换能力时返回 `null`，
  *   单机用户的界面保持原样。
  * - 空白会话可以切换到任意就绪且支持跨主机的 Peerhost；切换会新建一个绑定到目标主机的会话并跳转。
+ * - 空白跨 Host 会话可以切回工作区所在主机；切回会在工作区里新建普通空白会话并跳转，原绑定解除。
  * - 会话开始后 Agent 下拉本身会锁定，主机也随之固定。
  */
 export function useCrossHostAgentHost(
@@ -145,6 +164,8 @@ export function useCrossHostAgentHost(
   const currentName = hostLabel(currentOption, currentHostId)
   const canSwitch = workspaceInfo !== undefined && !busy
 
+  // 新建会话时可以从 Peerhost 切回工作区所在主机（换成该工作区里的普通空白会话）。
+  const canReturnToWorkspaceHost = binding !== undefined && typeof switcher.management.createWorkspaceSession === 'function'
   const choices = agentHosts.map((host): CrossHostAgentHostChoice => {
     const isCurrent = host.hostId === currentHostId
     const isWorkspaceHost = host.hostId === workspaceHostId
@@ -163,15 +184,44 @@ export function useCrossHostAgentHost(
       name,
       color: hostColor(host, host.hostId, name),
       current: isCurrent,
-      disabled: isCurrent || !ready || !supported || isWorkspaceHost,
+      disabled: isCurrent || !ready || !supported || (isWorkspaceHost && !canReturnToWorkspaceHost),
       ...(hint === undefined ? {} : { hint }),
     }
   })
 
-  const select = async (targetHostId: CrossHostEndpointId): Promise<void> => {
-    if (targetHostId === currentHostId || workspaceInfo === undefined || busy) return
-    // 回到工作区所在主机时不新建跨主机会话，保持当前会话。
-    if (targetHostId === workspaceHostId) return
+  const select = async (targetHostId: CrossHostEndpointId): Promise<string | undefined> => {
+    if (targetHostId === currentHostId || workspaceInfo === undefined || busy) return undefined
+    agentMenuReopenDeclined = false
+    if (targetHostId === workspaceHostId) {
+      // 已经是工作区里的普通会话时不用切；空白跨 Host 会话则换成工作区里的普通空白会话。
+      const createWorkspaceSession = switcher.management.createWorkspaceSession
+      if (binding === undefined || createWorkspaceSession === undefined) return undefined
+      setBusy(true)
+      setErrorMessage(null)
+      try {
+        const created = await createWorkspaceSession({
+          workspaceHostId: workspaceInfo.workspaceHostId,
+          workspaceId: workspaceInfo.workspaceId,
+          discardCrossHostUiSessionId: sessionId,
+        })
+        removeCrossHostBindingByUiSessionId(sessionId)
+        clearRememberedActiveCrossHostSession()
+        markAgentMenuReopenUnlessDeclined(created.uiSessionId)
+        await refreshPeerHostNativeSessions(
+          switcher.uiContext as Parameters<typeof refreshPeerHostNativeSessions>[0],
+          { force: true, ensureSessionId: created.uiSessionId },
+        ).catch(() => undefined)
+        if (switcher.onNavigateSession !== undefined) switcher.onNavigateSession(created.uiSessionId)
+        else openCrossHostSession(switcher.uiContext, created.uiSessionId)
+        try { requestPeerHostAggregateRefresh() } catch { /* ignore */ }
+        return created.uiSessionId
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : String(error))
+        return undefined
+      } finally {
+        setBusy(false)
+      }
+    }
     setBusy(true)
     setErrorMessage(null)
     try {
@@ -186,7 +236,7 @@ export function useCrossHostAgentHost(
       })
       upsertCrossHostBinding(created, { blank: true })
       rememberActiveCrossHostSession(created.uiSessionId)
-      markAgentMenuReopen(created.uiSessionId)
+      markAgentMenuReopenUnlessDeclined(created.uiSessionId)
       await refreshPeerHostNativeSessions(
         switcher.uiContext as Parameters<typeof refreshPeerHostNativeSessions>[0],
         { force: true, ensureSessionId: created.uiSessionId },
@@ -194,8 +244,10 @@ export function useCrossHostAgentHost(
       if (switcher.onNavigateSession !== undefined) switcher.onNavigateSession(created.uiSessionId)
       else openCrossHostSession(switcher.uiContext, created.uiSessionId)
       try { requestPeerHostAggregateRefresh() } catch { /* ignore */ }
+      return created.uiSessionId
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error))
+      return undefined
     } finally {
       setBusy(false)
     }
@@ -203,6 +255,7 @@ export function useCrossHostAgentHost(
 
   return {
     currentHostId,
+    workspaceHostId,
     currentName,
     color: hostColor(currentOption, currentHostId, currentName),
     remote: currentHostId !== 'local',

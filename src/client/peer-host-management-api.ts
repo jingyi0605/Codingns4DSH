@@ -91,6 +91,12 @@ export interface PeerHostManagementApi {
     readonly existingAgentSessionId?: string
   }): Promise<CrossHostSessionBinding>
   deleteCrossHostBinding(input: { readonly bindingId?: string; readonly uiSessionId?: string }): Promise<{ readonly removed: boolean }>
+  /** 新建会话时把执行主机切回工作区所在主机：在工作区上新建普通空白会话，并解除原空白跨 Host 会话的绑定。 */
+  createWorkspaceSession(input: {
+    readonly workspaceHostId: CrossHostEndpointId
+    readonly workspaceId: string
+    readonly discardCrossHostUiSessionId?: string
+  }): Promise<{ readonly uiSessionId: string }>
 }
 
 /** PeerHost 管理 RPC 封装；客户端不接受目标凭据字段。 */
@@ -157,5 +163,6 @@ export function createPeerHostManagementApi(rpc: CodingNsRpcClient): PeerHostMan
     createCrossHostSession: (input) => call<{ readonly binding: CrossHostSessionBinding }>('peerHost/createCrossHostSession', input)
       .then((result) => result.binding),
     deleteCrossHostBinding: (input) => call<{ readonly removed: boolean }>('peerHost/deleteCrossHostBinding', input),
+    createWorkspaceSession: (input) => call<{ readonly uiSessionId: string }>('peerHost/createWorkspaceSession', input),
   }
 }
