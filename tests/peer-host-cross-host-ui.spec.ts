@@ -216,10 +216,20 @@ test('AgentSlot shows the adapter name in the Peerhost color when the Agent runs
     const remoteHtml = render(createVirtualSessionId('peer-1', 'remote-blank'))
     assert.match(remoteHtml, /data-codingns-agent-host="peer-1"/)
     assert.match(remoteHtml, /codingns4dsh-agent-label" style="[^"]*color:#10b981/)
+    // 窄屏名称收起后，Peerhost 会话的按钮变成「主机名 + 适配器图标」一体胶囊：
+    // 按钮带远程标记与主机配色变量，第一个子元素是主机名，排在适配器图标左侧。
+    assert.match(remoteHtml, /class="codingns4dsh-agent-trigger"[^>]*data-agent-host-remote="true"[^>]*style="[^"]*--codingns4dsh-agent-host-color:#10b981[^"]*"><span class="codingns4dsh-agent-host-chip" aria-hidden="true" style="[^"]*">Linux Dev<\/span>/)
+    assert.match(remoteHtml, /aria-label="[^"]*Linux Dev/)
 
+    // 本机会话只保留适配器图标，不显示主机名，也不套胶囊。
     const localHtml = render('sess-local')
     assert.match(localHtml, /data-codingns-agent-host="local"/)
     assert.doesNotMatch(localHtml, /codingns4dsh-agent-label" style="[^"]*color:/)
+    assert.doesNotMatch(localHtml, /codingns4dsh-agent-host-chip|data-agent-host-remote|--codingns4dsh-agent-host-color/)
+
+    // 只有本机一台主机时同样不显示，单机用户界面保持原样。
+    setCrossHostAgentHosts([{ hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true }])
+    assert.doesNotMatch(render('sess-local'), /codingns4dsh-agent-host-chip/)
   } finally {
     disposeSwitcher()
     resetCrossHostClientStores()
