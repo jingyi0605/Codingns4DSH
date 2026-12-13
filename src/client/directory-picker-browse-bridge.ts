@@ -40,11 +40,28 @@ interface DirectoryFlowProps {
 }
 
 export interface DirectoryPickerSlotsLike {
+  /** 底层 SlotCore 才有；真实的 `ctx.slots`（SlotRegistry）没有暴露。 */
   factory?(name: string): unknown
+  /** 同上，只在底层 SlotCore 或测试替身上存在。 */
   subscribeFactory?(name: string, listener: () => void): () => void
+  /** SlotRegistry 公开的只读接口；`factory:<name>` 命中时返回该 Factory 节点。 */
+  snapshot?(root?: string): readonly unknown[]
   registerFactory?(options: { readonly name: string; readonly scope: 'root' }, component: (props: DirectoryFlowProps) => ReactNode): () => void
   inject?(slotName: string, callback: () => () => void): () => void
   register?(options: { readonly name: string }, component: (props: DirectoryFlowProps) => ReactNode): () => void
+}
+
+/** 轮询间隔与上限：真实 SlotRegistry 不提供 Factory 变更通知，只能短时间轮询等官方浏览面注册。 */
+export const FACTORY_POLL_INTERVAL_MS = 250
+export const FACTORY_POLL_LIMIT_MS = 30_000
+
+/**
+ * 判断 Factory 是否已注册。优先用公开的 `snapshot('factory:<name>')`；
+ * 只有底层 SlotCore 或测试替身才有 `factory()`。
+ */
+function hasFactory(slots: DirectoryPickerSlotsLike, name: string): boolean {
+  if (typeof slots.snapshot === 'function') return slots.snapshot(`factory:${name}`).length > 0
+  return slots.factory?.(name) !== undefined
 }
 
 function forwardProps(props: DirectoryFlowProps): Record<string, unknown> {
@@ -71,7 +88,7 @@ function BrowseDirectoryFlowOutlet(props: DirectoryFlowProps): ReactNode {
 export function installDirectoryPickerBrowseBridge(rawSlots: unknown): () => void {
   const slots = rawSlots as DirectoryPickerSlotsLike | undefined
   if (
-    typeof slots?.factory !== 'function'
+    (typeof slots?.snapshot !== 'function' && typeof slots?.factory !== 'function')
     || typeof slots.registerFactory !== 'function'
     || typeof slots.inject !== 'function'
     || typeof slots.register !== 'function'
@@ -93,14 +110,14 @@ export function installDirectoryPickerBrowseBridge(rawSlots: unknown): () => voi
 
   const sync = (): void => {
     if (disposed) return
-    const hasWebFactory = slots.factory!(WEB_FACTORY_NAME) !== undefined
+    const hasWebFactory = hasFactory(slots, WEB_FACTORY_NAME)
     if (!hasWebFactory) {
       unmount()
       return
     }
     if (mounted !== null) return
     // 若官方 directory-picker-auto 或其他插件已注册统一 Factory，不重复抢占。
-    if (slots.factory!(UNIFIED_FACTORY_NAME) !== undefined) return
+    if (hasFactory(slots, UNIFIED_FACTORY_NAME)) return
 
     const removers: (() => void)[] = []
     try {
@@ -118,13 +135,25 @@ export function installDirectoryPickerBrowseBridge(rawSlots: unknown): () => voi
 
   sync()
   const subscriptions: (() => void)[] = []
+  let timer: ReturnType<typeof setInterval> | undefined
   if (typeof slots.subscribeFactory === 'function') {
     subscriptions.push(slots.subscribeFactory(WEB_FACTORY_NAME, sync))
     subscriptions.push(slots.subscribeFactory(UNIFIED_FACTORY_NAME, sync))
+  } else if (mounted === null) {
+    // 官方浏览面可能晚于本插件注册；挂上后立即停止轮询。
+    const startedAt = Date.now()
+    timer = setInterval(() => {
+      sync()
+      if (mounted !== null || disposed || Date.now() - startedAt >= FACTORY_POLL_LIMIT_MS) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }, FACTORY_POLL_INTERVAL_MS)
   }
 
   return () => {
     disposed = true
+    if (timer !== undefined) clearInterval(timer)
     for (const unsubscribe of subscriptions) {
       try { unsubscribe() } catch { /* ignore */ }
     }
