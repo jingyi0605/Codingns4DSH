@@ -30,6 +30,8 @@ export interface CodingNsCliSessionProbeInput {
   readonly providerSessionId?: string
   readonly rawStoreRef?: string
   readonly cwd?: string
+  /** 强制探测或 missing 二次确认时绕过短时目录快照缓存，直接读取真实磁盘。 */
+  readonly bypassDirectoryCache?: boolean
   /** 由 Registry 的探测超时控制器提供；网络型驱动应向下传递。 */
   readonly signal?: AbortSignal
 }

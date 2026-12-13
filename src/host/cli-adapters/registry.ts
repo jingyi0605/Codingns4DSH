@@ -1845,25 +1845,26 @@ export class CodingNsCliAdapterRegistry {
     const probeKey = providerProbeKey(record)
     const running = this.probes.get(probeKey)
     if (running !== undefined) return running
-    const probe = this.runProviderProbe(record, driver).finally(() => {
+    const probe = this.runProviderProbe(record, driver, force).finally(() => {
       if (this.probes.get(probeKey) === probe) this.probes.delete(probeKey)
     })
     this.probes.set(probeKey, probe)
     return probe
   }
 
-  private async runProviderProbe(record: CodingNsCliSessionRecord, driver: CodingNsCliDriver): Promise<void> {
+  private async runProviderProbe(record: CodingNsCliSessionRecord, driver: CodingNsCliDriver, force: boolean): Promise<void> {
     const input: CodingNsCliSessionProbeInput = {
       ...(record.providerSessionId ? { providerSessionId: record.providerSessionId } : {}),
       ...(record.rawStoreRef ? { rawStoreRef: record.rawStoreRef } : {}),
       ...(record.cwd ? { cwd: record.cwd } : {}),
+      ...(force ? { bypassDirectoryCache: true } : {}),
     }
     let result
     try {
       result = await this.probeWithTimeout(driver, input)
       if (result.state === 'missing') {
         await delay(this.missingConfirmationDelayMs)
-        result = await this.probeWithTimeout(driver, input)
+        result = await this.probeWithTimeout(driver, { ...input, bypassDirectoryCache: true })
       }
     } catch (error) {
       result = {
