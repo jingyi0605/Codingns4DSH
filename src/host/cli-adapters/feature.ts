@@ -36,7 +36,7 @@ import { DoubaoAppDriver } from './doubao-driver.js'
 import { CodingNsCliAdapterRegistry } from './registry.js'
 import { CliManagementService } from './management.js'
 import { CliUpdateCheckService, type CliUpdateCheckOptions } from './update-check.js'
-import { CodingNsCliSessionStore } from './session-store.js'
+import { CodingNsCliSessionStore, createFileCliSessionPersistence, resolveCliSessionsFilePath } from './session-store.js'
 import { CodingNsDshMessageProjector } from './dsh-message-projector.js'
 import { CommandCodeSubscriptionService } from './command-code-subscription.js'
 import { ProviderSubscriptionService } from './provider-subscription.js'
@@ -131,6 +131,8 @@ export function createCliAdaptersFeature(options: {
   magpieDetection?: MagpieInstallDetectionService
   magpieDetectionOptions?: MagpieDetectionServiceOptions
   magpieCommandStore?: MagpieCommandStore
+  /** 独立状态目录；测试可注入临时目录，避免读写默认用户状态目录。 */
+  stateDirectory?: string
 } = {}): FeatureModule<CodingNsHostServices> {
   return {
     descriptor: {
@@ -229,9 +231,23 @@ export function createCliAdaptersFeature(options: {
         await magpieWeb.dispose()
       })
       let subscriptionSettings = JSON.stringify(context.services.settings?.get().subscriptionUsage ?? null)
-      // 注入的 registry 自带 SessionStore；只有自建时才有本地 store 变量。
+      // 注入的 registry 自带 SessionStore；生产环境落盘到独立状态目录的 cli-sessions.json，
+      // 避免海量历史索引撑大 DSH 的 cordis.patch.yml。
+      const filePersistence = options.registry === undefined
+        && (context.services.settings !== undefined || options.stateDirectory !== undefined)
+        ? createFileCliSessionPersistence(resolveCliSessionsFilePath(options.stateDirectory))
+        : undefined
       const sessionStore = options.registry?.sessionRecords
-        ?? new CodingNsCliSessionStore(context.services.settings === undefined ? {} : { settings: context.services.settings })
+        ?? new CodingNsCliSessionStore({
+          ...(context.services.settings === undefined ? {} : { settings: context.services.settings }),
+          ...(filePersistence === undefined ? {} : { persistence: filePersistence }),
+        })
+      if (typeof context.services.events?.on === 'function') {
+        const disposeRemoved = context.services.events.on('api-session/removed', (removedId: unknown) => {
+          if (typeof removedId === 'string' && removedId !== '') sessionStore.remove(removedId)
+        })
+        if (typeof disposeRemoved === 'function') context.resources.add(() => { (disposeRemoved as () => void)() })
+      }
       const nativeSessions = context.services.nativeSessions
       if (context.services.dshContext !== undefined && context.services.dshVersion !== undefined) {
         const performance = createDshCapabilityRegistry(context.services.dshVersion, 'host', context.services.dshContext)
@@ -946,7 +962,7 @@ export function createCliAdaptersFeature(options: {
           registry.applyEnabledSettings(next.agentAdapters)
           virtualProviders?.setProviders(registry.enabledAdapterIds())
           registry.syncPreferences(next.agentAdapterPreferences)
-          sessionStore.sync(next.cliSessions)
+          if (filePersistence === undefined) sessionStore.sync(next.cliSessions)
           translationRecovery.cancelDisabled(next.sessionTranslation)
           const nextSubscriptionSettings = JSON.stringify(next.subscriptionUsage ?? null)
           if (nextSubscriptionSettings !== subscriptionSettings) {
@@ -1324,6 +1340,8 @@ export function createCliAdaptersFeature(options: {
         if (typeof dispose === 'function') context.resources.add(() => { (dispose as () => void)() })
       }
       context.resources.add(async () => {
+        // 独立索引文件直接落盘且不依赖即将停用的 DSH configEditor，先刷盘再停用，避免丢失最后 200ms 的绑定更新。
+        if (filePersistence !== undefined) await sessionStore.flush()
         // DSH 先停用设置上下文再执行异步资源清理时，旧的写队列不能继续调用
         // configEditor，否则会出现 inactive context 并污染退出日志。
         sessionStore.dispose()

@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import { extractDelegationTitle } from '../../shared/delegation-instruction.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
@@ -17,19 +22,81 @@ import { isValidRoleSlug, parseSessionRoleSnapshot, sameRoleSnapshot, type Sessi
 import { inspectLegacySessionAdapter, type LegacySessionAdapterEvidence } from './legacy-session-adapter.js'
 import { readLegacyImportedSessionRecords } from './legacy-session-settings.js'
 
+const DEFAULT_PERSIST_DEBOUNCE_MS = 200
+const MAX_SESSION_TITLE_CHARS = 240
+const CLI_SESSIONS_FILENAME = 'cli-sessions.json'
+
 /**
  * 可替换的会话持久化后端。
  *
- * 默认实现写入 DSH 的 Codingns4DSH 设置文档；当 DSH 暴露原生 SessionStore
- * 扩展点后，只需替换这个后端，不需要改 Registry 或驱动。
+ * 生产环境落盘到本插件独立状态目录下的 `cli-sessions.json`，避免海量历史索引
+ * 撑大 DSH 的 `cordis.patch.yml` 并触发配置层高频全量深拷贝与前端广播。
  */
 export interface CodingNsCliSessionPersistence {
+  readSync?(): readonly CodingNsCliSessionRecord[]
   write(records: readonly CodingNsCliSessionRecord[]): Promise<void>
 }
 
 export interface CodingNsCliSessionStoreOptions {
   readonly settings?: DshHostSettingsScope<CodingNsSettings>
   readonly persistence?: CodingNsCliSessionPersistence
+  /** 合并短时间内连续的会话状态更新，减少整表落盘频率；`flush()` 会立刻落盘。 */
+  readonly persistDebounceMs?: number
+}
+
+export function resolveCliSessionsFilePath(stateDirectory?: string): string {
+  const configured = stateDirectory?.trim() || process.env.CODINGNS4DSH_STATE_DIR?.trim()
+  const baseDirectory = configured && configured !== '' ? configured : join(homedir(), '.config', 'codingns4dsh')
+  return join(baseDirectory, CLI_SESSIONS_FILENAME)
+}
+
+export function createFileCliSessionPersistence(filePath: string): CodingNsCliSessionPersistence {
+  return {
+    readSync() {
+      try {
+        const raw = readFileSync(filePath, 'utf8')
+        return parsePersistedSessionRecords(JSON.parse(raw) as unknown)
+      } catch {
+        return []
+      }
+    },
+    async write(records) {
+      await writeCliSessionsAtomically(filePath, records)
+    },
+  }
+}
+
+/** 兜底从独立索引文件中删除指定会话记录（用于 cli-adapters 未挂载时的删除清理）。 */
+export async function removeCliSessionRecordFromFile(filePath: string, sessionId: string): Promise<boolean> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const records = parsePersistedSessionRecords(JSON.parse(raw) as unknown)
+    const remaining = records.filter((record) => record.dshSessionId !== sessionId)
+    if (remaining.length === records.length) return false
+    await writeCliSessionsAtomically(filePath, remaining)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function parsePersistedSessionRecords(value: unknown): readonly CodingNsCliSessionRecord[] {
+  if (Array.isArray(value)) return value as readonly CodingNsCliSessionRecord[]
+  if (isRecord(value) && Array.isArray(value.records)) return value.records as readonly CodingNsCliSessionRecord[]
+  return []
+}
+
+async function writeCliSessionsAtomically(filePath: string, records: readonly CodingNsCliSessionRecord[]): Promise<void> {
+  const directory = dirname(filePath)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const tempPath = join(directory, `.${CLI_SESSIONS_FILENAME}.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    await writeFile(tempPath, `${JSON.stringify({ version: 1, records }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    await rename(tempPath, filePath)
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 export interface CodingNsCliSessionPatch {
@@ -81,21 +148,33 @@ export class CodingNsCliSessionStore {
   private readonly records = new Map<string, CodingNsCliSessionRecord>()
   private readonly settings: DshHostSettingsScope<CodingNsSettings> | undefined
   private readonly persistence: CodingNsCliSessionPersistence | undefined
+  private readonly persistDebounceMs: number
   private readonly legacyImportedRecords: readonly CodingNsCliSessionRecord[]
   private writeTail: Promise<void> = Promise.resolve()
+  private persistTimer: ReturnType<typeof setTimeout> | undefined
   private persistPending = false
   private persistRunning = false
+  private clearLegacySettingsAfterPersist = false
   private readonly legacyEvidence = new WeakMap<object, LegacySessionAdapterEvidence | undefined>()
   private disposed = false
 
   constructor(options: CodingNsCliSessionStoreOptions = {}) {
     this.settings = options.settings
     this.persistence = options.persistence
+    this.persistDebounceMs = Math.max(0, options.persistDebounceMs ?? DEFAULT_PERSIST_DEBOUNCE_MS)
     // DSH 升级时会把旧设置保存为 settings.yaml.imported；先恢复其中的
-    // 外部会话索引，再用当前设置覆盖同 ID 记录，保证用户后续修改优先。
+    // 外部会话索引，再用当前设置和独立索引文件覆盖同 ID 记录，保证最新记录优先。
     this.legacyImportedRecords = options.settings === undefined ? [] : readLegacyImportedSessionRecords()
     for (const record of this.legacyImportedRecords) this.hydrateRecord(record, true)
-    for (const record of options.settings?.get().cliSessions ?? []) this.hydrateRecord(record, true)
+    const settingsRecords = options.settings?.get().cliSessions ?? []
+    for (const record of settingsRecords) this.hydrateRecord(record, true)
+    const persistedRecords = options.persistence?.readSync?.() ?? []
+    for (const record of persistedRecords) this.hydrateRecord(record, true, true)
+    // 已有独立持久化后端且旧 cordis.patch.yml 仍残留 cliSessions 时，一次性迁移到独立文件后再清空旧字段。
+    if (this.persistence !== undefined && this.settings !== undefined && settingsRecords.length > 0) {
+      this.clearLegacySettingsAfterPersist = true
+      this.schedulePersist(true)
+    }
   }
 
   /** 将设置变更重新载入内存；非法或不完整记录会被忽略。 */
@@ -300,6 +379,13 @@ export class CodingNsCliSessionStore {
     return { ...record }
   }
 
+  /** 彻底删除已移除会话的外部适配器索引。 */
+  remove(sessionId: string): boolean {
+    if (!this.records.delete(sessionId)) return false
+    this.schedulePersist()
+    return true
+  }
+
   /** 更新 Provider 存在性，不改变会话活动时间，避免后台检查扰乱侧栏排序。 */
   updateProviderState(sessionId: string, patch: CodingNsCliProviderStatePatch): CodingNsCliSessionRecord | undefined {
     const previous = this.records.get(sessionId)
@@ -314,11 +400,23 @@ export class CodingNsCliSessionStore {
     }
     if (sameRecord(previous, record)) return { ...previous }
     this.records.set(sessionId, record)
-    this.schedulePersist()
+    // 仅探测时间戳 providerCheckedAt 变化时只更新内存保鲜，不触发整表落盘。
+    if (
+      previous.providerState !== record.providerState
+      || previous.providerStateReason !== record.providerStateReason
+      || previous.rawStoreRef !== record.rawStoreRef
+    ) {
+      this.schedulePersist()
+    }
     return { ...record }
   }
 
   async flush(): Promise<void> {
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = undefined
+      if (!this.disposed && this.persistPending) this.startPersistLoop()
+    }
     let tail: Promise<void>
     do { tail = this.writeTail; await tail } while (tail !== this.writeTail)
   }
@@ -326,13 +424,21 @@ export class CodingNsCliSessionStore {
   /** 停止上下文销毁后的异步设置写入；内存索引仍保留给当前清理流程读取。 */
   dispose(): void {
     this.disposed = true
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = undefined
+    }
   }
 
-  private hydrateRecord(value: unknown, resetActive: boolean): void {
+  private hydrateRecord(value: unknown, resetActive: boolean, keepNewer = false): void {
     if (!isRecord(value)) return
     if (typeof value.dshSessionId !== 'string' || value.dshSessionId.trim() === '') return
     if (typeof value.adapterId !== 'string' || value.adapterId.trim() === '') return
     if (!isStatus(value.status) || typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') return
+    if (keepNewer) {
+      const existing = this.records.get(value.dshSessionId)
+      if (existing !== undefined && existing.updatedAt.localeCompare(value.updatedAt) > 0) return
+    }
     const origin = isSessionOrigin(value.origin) ? value.origin : undefined
     const antigravityOrchestrator = value.adapterId === 'antigravity'
       ? readAntigravityOrchestratorSelection(value.antigravityOrchestrator) : undefined
@@ -378,10 +484,29 @@ export class CodingNsCliSessionStore {
     })
   }
 
-  private schedulePersist(): void {
+  private schedulePersist(immediate = false): void {
     if (this.disposed) return
+    if (this.persistence === undefined && this.settings === undefined) return
     this.persistPending = true
     if (this.persistRunning) return
+    if (!immediate && this.persistDebounceMs > 0) {
+      if (this.persistTimer !== undefined) return
+      this.persistTimer = setTimeout(() => {
+        this.persistTimer = undefined
+        if (!this.disposed && this.persistPending) this.startPersistLoop()
+      }, this.persistDebounceMs)
+      this.persistTimer.unref?.()
+      return
+    }
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = undefined
+    }
+    this.startPersistLoop()
+  }
+
+  private startPersistLoop(): void {
+    if (this.disposed || this.persistRunning) return
     this.persistRunning = true
     this.writeTail = this.writeTail
       .catch(() => undefined)
@@ -390,12 +515,23 @@ export class CodingNsCliSessionStore {
           this.persistPending = false
           // 到真正写入时才生成最新快照，流式事件只占一个待保存位置。
           const snapshot = this.list({ includeArchived: true })
-          if (this.persistence !== undefined) await this.persistence.write(snapshot)
-          if (this.settings !== undefined) await this.settings.update({ cliSessions: snapshot })
+          if (this.persistence !== undefined) {
+            await this.persistence.write(snapshot)
+            if (this.clearLegacySettingsAfterPersist && this.settings !== undefined && !this.disposed) {
+              try {
+                await this.settings.update({ cliSessions: [] })
+                this.clearLegacySettingsAfterPersist = false
+              } catch (error) {
+                console.warn('codingns4dsh: 清理旧设置中的外部会话索引失败', error)
+              }
+            }
+          } else if (this.settings !== undefined) {
+            await this.settings.update({ cliSessions: snapshot })
+          }
         }
       })
       .catch((error: unknown) => {
-        // 会话索引是辅助缓存；设置服务短暂不可用不能杀死 Host 或模型探测任务。
+        // 会话索引是辅助缓存；持久化短暂不可用不能杀死 Host 或模型探测任务。
         console.warn('codingns4dsh: 外部会话索引持久化失败', error)
       })
       .finally(() => {
@@ -449,7 +585,12 @@ function isProviderState(value: unknown): value is CodingNsCliProviderSessionSta
 
 function normalizeSessionTitle(value: unknown): string | undefined {
   const title = stringValue(value)
-  return title === undefined ? undefined : (extractDelegationTitle(title) ?? title) || undefined
+  if (title === undefined) return undefined
+  const extracted = (extractDelegationTitle(title) ?? title).trim()
+  if (extracted === '') return undefined
+  return extracted.length > MAX_SESSION_TITLE_CHARS
+    ? extracted.slice(0, MAX_SESSION_TITLE_CHARS).trimEnd()
+    : extracted
 }
 
 function stringValue(value: unknown): string | undefined {

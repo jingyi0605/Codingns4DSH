@@ -11,6 +11,7 @@ import {
   type SessionDeletionStatusRequest,
 } from '../../shared/contracts/session-deletion.js'
 import { SessionDeletionService } from '../session-deletion/service.js'
+import { removeCliSessionRecordFromFile, resolveCliSessionsFilePath } from '../cli-adapters/session-store.js'
 import type { CodingNsHostServices } from './types.js'
 
 export interface SessionDeletionFeatureOptions {
@@ -64,6 +65,7 @@ export function createSessionDeletionFeature(
           } catch {
             // Never fail deletion completion if optional adapter index update rejects.
           }
+          await removeCliSessionRecordFromFile(resolveCliSessionsFilePath(stateDirectory), sessionId).catch(() => false)
           try {
             const target = context.services.rpc.resolve('peerHost/deleteCrossHostBinding')
             if (target !== null) await target.handler(target.action, { uiSessionId: sessionId })
