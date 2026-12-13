@@ -98,8 +98,12 @@ export function createViewerStatus(
     const hasComputer = state.computers.length > 0 && state.selectedComputerId !== undefined
 
     if (!hasComputer && state.activePopover !== null) hooks.setActivePopover(null)
-    viewer.emptyStateCard.hidden = hasComputer
-    viewer.emptyStateCard.style.display = hasComputer ? 'none' : 'flex'
+    const loadingList = !hasComputer && !state.listLoaded
+    viewer.loadingCard.hidden = !loadingList
+    viewer.loadingCard.style.display = loadingList ? 'flex' : 'none'
+    const showEmpty = !hasComputer && !loadingList
+    viewer.emptyStateCard.hidden = !showEmpty
+    viewer.emptyStateCard.style.display = showEmpty ? 'flex' : 'none'
     viewerSection.hidden = !hasComputer
     viewerSection.style.display = hasComputer ? 'flex' : 'none'
 

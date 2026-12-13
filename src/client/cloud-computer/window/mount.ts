@@ -54,6 +54,7 @@ export function mountCloudComputerWindow(params: CloudComputerWindowParams): Clo
 
   const state: CloudComputerUiState = {
     computers: [],
+    listLoaded: false,
     selectedComputerId: params.initialComputerId,
     sessions: [],
     sessionsByComputer: new Map(),
@@ -116,7 +117,7 @@ export function mountCloudComputerWindow(params: CloudComputerWindowParams): Clo
 
   const main = h(dom, 'div', 'cc-main')
   main.setAttribute('data-codingns-cc-main', '')
-  main.append(viewer.emptyStateCard, viewerSection)
+  main.append(viewer.loadingCard, viewer.emptyStateCard, viewerSection)
 
   const layout = h(dom, 'div', 'cc-layout')
   layout.setAttribute('data-codingns-cc-layout', '')

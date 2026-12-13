@@ -15,6 +15,8 @@ export type NoticeTone = 'info' | 'success' | 'error'
 /** 窗口的全部可变界面状态；只有 window/ 下的模块会读写它。 */
 export interface CloudComputerUiState {
   computers: readonly CloudComputerClientRecord[]
+  /** 云电脑列表至少完整请求过一次（成功或失败都算）；在此之前画面区显示“加载中”，而不是“请先选择”。 */
+  listLoaded: boolean
   selectedComputerId: string | undefined
   sessions: readonly DesktopSessionInfo[]
   sessionsByComputer: Map<string, readonly DesktopSessionInfo[]>

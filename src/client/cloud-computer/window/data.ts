@@ -77,8 +77,11 @@ export function createDataLoader(ctx: WindowContext): { startPolling(): void; di
         state.controlling = false
         hooks.stopHeartbeat()
       }
+      state.listLoaded = true
       hooks.renderComputers()
       hooks.syncFrameStream()
+      // 先把画面区切出来（带“正在连接”遮罩），不要等会话和快照拉完；机器连不上时那一步可能很慢。
+      hooks.renderViewerStatus()
       await hooks.refreshSelectedComputerDetails()
 
       const others = computers.filter((item) => item.id !== state.selectedComputerId)
@@ -96,7 +99,11 @@ export function createDataLoader(ctx: WindowContext): { startPolling(): void; di
       }
       hooks.renderViewerStatus()
     } catch (error) {
-      if (!state.disposed && !lifetime.signal.aborted) hooks.setNotice(errorText(error))
+      if (!state.disposed && !lifetime.signal.aborted) {
+        state.listLoaded = true
+        hooks.renderViewerStatus()
+        hooks.setNotice(errorText(error))
+      }
     }
   }
 

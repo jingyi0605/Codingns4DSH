@@ -10,6 +10,7 @@ export interface ViewerRefs {
   readonly canvas: HTMLElement
   readonly frameImg: HTMLImageElement
   readonly emptyViewerMsg: HTMLElement
+  readonly loadingCard: HTMLElement
   readonly emptyStateCard: HTMLElement
   readonly emptyStateActions: HTMLElement
   readonly emptyStateText: HTMLElement
@@ -53,7 +54,32 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
   bar.setAttribute('data-codingns-cc-restart-bar', '')
   track.append(bar)
   restartOverlay.append(restartIcon, restartTitle, restartDetail, track)
-  canvas.append(frameImg, emptyViewerMsg, restartOverlay)
+
+  // 刚选中云电脑、第一帧画面还没到时盖在画布上的“正在连接”遮罩（层级低于重启遮罩）。
+  const connectingOverlay = h(dom, 'div', 'cc-restart cc-connecting')
+  connectingOverlay.setAttribute('data-codingns-cc-connecting-overlay', '')
+  setDisplay(connectingOverlay, false)
+  const connectingIcon = h(dom, 'div', 'cc-restart-icon')
+  const connectingPulse = h(dom, 'div', 'cc-restart-pulse')
+  const connectingSpinner = h(dom, 'div', 'cc-restart-spinner')
+  connectingSpinner.setAttribute('data-codingns-cc-connecting-spinner', '')
+  connectingIcon.append(connectingPulse, connectingSpinner, createCloudComputerMonitorSvg(dom, 22))
+  const connectingTitle = h(dom, 'div', 'cc-restart-title', t('cloudComputer.connectingTitle'))
+  const connectingDetail = h(dom, 'div', 'cc-restart-detail', t('cloudComputer.connectingDetail'))
+  connectingDetail.setAttribute('data-codingns-cc-connecting-detail', '')
+  const connectingTrack = h(dom, 'div', 'cc-restart-track')
+  connectingTrack.append(h(dom, 'div', 'cc-restart-bar'))
+  connectingOverlay.append(connectingIcon, connectingTitle, connectingDetail, connectingTrack)
+  canvas.append(frameImg, emptyViewerMsg, connectingOverlay, restartOverlay)
+
+  // ── 加载中：云电脑列表还没返回，避免闪一下“请先选择云电脑” ──
+  const loadingCard = h(dom, 'section', 'cc-empty cc-loading')
+  loadingCard.setAttribute('data-codingns-cc-loading-state', '')
+  loadingCard.hidden = true
+  loadingCard.style.display = 'none'
+  const loadingSpinner = h(dom, 'span', 'cc-loading-spinner')
+  const loadingText = h(dom, 'p', 'cc-empty-text', t('cloudComputer.loadingComputers'))
+  loadingCard.append(loadingSpinner, loadingText)
 
   // ── 空状态：还没有云电脑 ──
   const emptyStateCard = h(dom, 'section', 'cc-empty')
@@ -159,6 +185,31 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
     if (timings.pngPollIntervalMs > 0) pngPollTimer = setInterval(updatePngFrame, timings.pngPollIntervalMs)
   }
 
+  // ── 首帧到达前显示“正在连接”遮罩 ──
+  // 部分浏览器对 MJPEG 不一定触发 load，所以连接期间额外轮询一下图片是否已有尺寸。
+  let connecting = false
+  let connectingWatcher: ReturnType<typeof setInterval> | undefined
+
+  const setConnecting = (next: boolean, slow = false): void => {
+    connectingDetail.textContent = slow ? t('cloudComputer.connectingSlowDetail') : t('cloudComputer.connectingDetail')
+    if (connecting === next) return
+    connecting = next
+    setDisplay(connectingOverlay, next)
+    if (next) canvas.setAttribute('data-connecting', 'true')
+    else canvas.removeAttribute('data-connecting')
+    if (connectingWatcher !== undefined) {
+      clearInterval(connectingWatcher)
+      connectingWatcher = undefined
+    }
+    if (next) {
+      connectingWatcher = setInterval(() => {
+        if (frameImg.naturalWidth > 0) setConnecting(false)
+      }, 250)
+    }
+  }
+
+  frameImg.addEventListener('load', () => setConnecting(false))
+
   const syncFrameStream = (force = false): void => {
     if (state.selectedComputerId === undefined) {
       activeStreamKey = ''
@@ -167,6 +218,7 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
       frameImg.hidden = true
       frameImg.style.display = 'none'
       emptyViewerMsg.hidden = false
+      setConnecting(false)
       return
     }
     const nextKey = `${state.selectedComputerId}\u0000${state.selectedSessionId}\u0000${state.streamMode}`
@@ -175,6 +227,7 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
     frameImg.hidden = false
     frameImg.style.display = 'block'
     emptyViewerMsg.hidden = true
+    setConnecting(true)
     if (state.streamMode === 'png') {
       startPngPolling()
       return
@@ -241,7 +294,9 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
       state.streamMode = 'png'
       hooks.renderViewerStatus()
       syncFrameStream()
+      return
     }
+    if (connecting) setConnecting(true, true)
   })
 
   const remotePoint = (event: Event): { readonly x: number; readonly y: number } | null => {
@@ -297,9 +352,13 @@ export function createViewer(ctx: WindowContext, toolbar: ToolbarRefs): ViewerRe
   })
 
   return {
-    canvas, frameImg, emptyViewerMsg, emptyStateCard, emptyStateActions, emptyStateText,
+    canvas, frameImg, emptyViewerMsg, loadingCard, emptyStateCard, emptyStateActions, emptyStateText,
     dispose() {
       stopPngPolling()
+      if (connectingWatcher !== undefined) {
+        clearInterval(connectingWatcher)
+        connectingWatcher = undefined
+      }
       frameImg.removeAttribute('src')
       frameImg.src = ''
     },

@@ -322,6 +322,7 @@ export const CLOUD_COMPUTER_STYLE_CSS = `
   position: absolute; inset: 0; z-index: 4; box-sizing: border-box; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   padding: 20px; background: ${canvasOverlayBackground}; backdrop-filter: blur(6px); color: ${canvasOverlayText}; text-align: center;
 }
+.cc-connecting { z-index: 3; }
 .cc-restart-icon { position: relative; display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; }
 .cc-restart-pulse { position: absolute; inset: 0; border-radius: 999px; border: 2px solid ${business}; animation: codingnsCcPulseRing 1.8s ease-in-out infinite; }
 .cc-restart-spinner { position: absolute; inset: 4px; border-radius: 999px; border: 2.5px solid rgba(255,255,255,.16); border-top-color: ${business}; animation: codingnsCcSpin 1.1s linear infinite; }
@@ -335,6 +336,7 @@ export const CLOUD_COMPUTER_STYLE_CSS = `
   min-height: 300px; padding: 28px 20px; border-radius: ${radiusLg}; background: ${moduleFill}; text-align: center;
 }
 .cc-empty-icon { color: ${labelTertiary}; }
+.cc-loading-spinner { width: 28px; height: 28px; box-sizing: border-box; border-radius: 999px; border: 2.5px solid ${borderL3}; border-top-color: ${business}; animation: codingnsCcSpin 1s linear infinite; }
 .cc-empty-text { margin: 0; color: ${labelSecondary}; font-size: 13px; line-height: 20px; }
 .cc-empty-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 
