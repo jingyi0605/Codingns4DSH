@@ -935,6 +935,89 @@ test('cloud-computer panel hides desktop viewer until a computer is paired and r
   }
 })
 
+test('cloud-computer panel shows a loading state while the list loads, then the desktop with a connecting overlay until the first frame arrives', async () => {
+  const dom = new FakeDocument()
+  let releaseList: () => void = () => {}
+  let releaseSessions: () => void = () => {}
+  const listGate = new Promise<void>((resolve) => { releaseList = resolve })
+  const sessionsGate = new Promise<void>((resolve) => { releaseSessions = resolve })
+  const computer = {
+    id: 'cc-slow',
+    displayName: 'Slow VM',
+    host: '127.0.0.1',
+    port: 8790,
+    scheme: 'http',
+    isDefault: true,
+    status: 'ready',
+    protocolVersion: 1,
+  }
+
+  const rpc = {
+    call: async (_channel: string, endpoint: string) => {
+      switch (endpoint) {
+        case 'cloudComputer/list':
+          await listGate
+          return { ok: true, value: [computer] }
+        case 'cloudComputer/sessions/list':
+          // 机器连不上或响应很慢：会话列表迟迟不返回。
+          await sessionsGate
+          return { ok: true, value: [] }
+        case 'cloudComputer/snapshots/list':
+          return { ok: true, value: [] }
+        default:
+          return { ok: true, value: {} }
+      }
+    },
+  }
+
+  const panel = startCloudComputerManagementPanel({
+    document: dom as unknown as Document,
+    rpc: rpc as never,
+    pollIntervalMs: 0,
+    pngPollIntervalMs: 0,
+    heartbeatIntervalMs: 0,
+  })
+
+  try {
+    dom.defaultView.dispatchEvent(new CustomEvent(CLOUD_COMPUTER_OPEN_EVENT))
+    await flushMicrotasks()
+
+    const root = dom.querySelector('[data-codingns-cc-panel]')!
+    const loading = root.querySelector('[data-codingns-cc-loading-state]')!
+    const emptyState = root.querySelector('[data-codingns-cc-empty-state]')!
+    const viewer = root.querySelector('[data-codingns-cc-viewer]')!
+    const connecting = root.querySelector('[data-codingns-cc-connecting-overlay]')!
+    const frameImg = root.querySelector('[data-codingns-cc-frame-img]')!
+
+    // 列表还没返回：显示加载中，不能闪“请先选择云电脑”。
+    assert.equal(loading.hidden, false)
+    assert.equal(emptyState.hidden, true)
+    assert.equal(viewer.hidden, true)
+
+    // 列表返回、会话列表仍卡住：直接显示桌面画面区，并盖着“正在连接”遮罩。
+    releaseList()
+    await flushMicrotasks()
+    assert.equal(loading.hidden, true)
+    assert.equal(emptyState.hidden, true)
+    assert.equal(viewer.hidden, false)
+    assert.equal(frameImg.hidden, false)
+    assert.match(frameImg.src, /^\/api\/codingns\/cloud-computer\/frame\?computerId=cc-slow&sessionId=default&mode=mjpeg/)
+    assert.equal(connecting.hidden, false)
+    assert.equal(connecting.style.display, 'flex')
+
+    // 第一帧到达：遮罩撤掉，直接看到云电脑画面。
+    frameImg.dispatchEvent(new Event('load'))
+    assert.equal(connecting.hidden, true)
+    assert.equal(connecting.style.display, 'none')
+    assert.equal(emptyState.hidden, true)
+    assert.equal(viewer.hidden, false)
+  } finally {
+    releaseList()
+    releaseSessions()
+    panel.dispose()
+  }
+})
+
 test('right-sidebar session preview mounts live thumbnail below Environment card for bound conversations and opens targeted Cloud Computer window', async () => {
   const dom = new FakeDocument()
   const convRoot = dom.createElement('div')
