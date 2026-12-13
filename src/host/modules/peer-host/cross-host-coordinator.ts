@@ -271,11 +271,63 @@ export class CrossHostCoordinator {
     }
     await this.options.bindingStore.put(binding)
 
+    // 丢弃切换前的空白会话只是收尾清理，失败也不影响新会话；不让用户等它完成。
+    // 不传请求的 signal：响应返回后请求就结束了，清理不能跟着被取消。
     if (input.discardBlankSessionId !== undefined && input.discardBlankSessionId.trim() !== '') {
-      await this.discardBlankSessionBestEffort(workspaceHostId, anchor.workspaceId, input.discardBlankSessionId.trim(), input.signal)
+      void this.discardBlankSessionBestEffort(workspaceHostId, anchor.workspaceId, input.discardBlankSessionId.trim())
     }
 
     return binding
+  }
+
+  /**
+   * 在工作区所在主机上新建一个普通空白会话（Agent 就在工作区主机上运行，不是跨 Host 会话）。
+   *
+   * 新建会话时用户把执行主机从 Peerhost 滑回工作区主机，走的就是这里：跨 Host 会话不允许
+   * Agent 与工作区在同一台主机，只能换成普通会话。原来的空白跨 Host 会话一并解除绑定。
+   */
+  async createWorkspaceSession(input: {
+    readonly workspaceHostId: CrossHostEndpointId
+    readonly workspaceId: string
+    readonly discardCrossHostUiSessionId?: string
+    readonly signal?: AbortSignal
+  }): Promise<{ readonly uiSessionId: string }> {
+    const workspaceHostId = normalizeHostId(input.workspaceHostId)
+    const workspaceId = input.workspaceId.trim()
+    if (workspaceId === '') throw new CodingNsRpcError('CODINGNS_RPC_INVALID', 'workspaceId cannot be empty')
+    // DSH 0.3.0 起 session/create 只接受 workspaceId 或 cwd 其一，和工作区锚点会话的建法一致。
+    const payload = { args: { request: { workspaceId } } }
+    let created: unknown
+    if (workspaceHostId === 'local') {
+      if (this.options.dshNativeDispatch === undefined) throw new CodingNsRpcError('CODINGNS_RPC_UNSUPPORTED', 'DSH native dispatch is unavailable on this Host')
+      created = await this.options.dshNativeDispatch.rpc('session/create', payload, input.signal)
+    } else {
+      const scope: HostScope = { hostId: this.options.localHostId, targetHostId: workspaceHostId, workspaceId, sessionId: null, scopeGeneration: 0 }
+      const response = await this.options.httpProxy.request(workspaceHostId, {
+        scope,
+        path: '/api/codingns/peerHost/nativeLocal',
+        method: 'POST',
+        body: JSON.stringify({
+          rpcId: `workspace-session-${randomUUID()}`,
+          method: 'peerHost/nativeLocal',
+          payload: { method: 'session/create', scope, payload },
+        }),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      created = readNativeRpcEnvelope(response.body)
+    }
+    const record = typeof created === 'object' && created !== null ? created as Record<string, unknown> : {}
+    const sessionId = typeof record.sessionId === 'string' && record.sessionId.trim() !== ''
+      ? record.sessionId.trim()
+      : typeof record.id === 'string' && record.id.trim() !== '' ? record.id.trim() : null
+    if (sessionId === null) throw new CodingNsRpcError('PEER_HOST_SESSION_CREATE_FAILED', 'DSH session/create did not return a sessionId')
+    const discard = input.discardCrossHostUiSessionId?.trim()
+    if (discard !== undefined && discard !== '') {
+      // 本机的绑定记录先删掉；通知 Agent 主机注销原会话要走一次网络，放到后台，不让用户等。
+      const removed = await this.options.bindingStore.removeByUiSessionId(discard).catch(() => null)
+      if (removed !== null) void this.releaseRemovedBinding(removed).catch(() => undefined)
+    }
+    return { uiSessionId: workspaceHostId === 'local' ? sessionId : createVirtualSessionId(workspaceHostId, sessionId) }
   }
 
   async deleteCrossHostBinding(input: {
@@ -288,17 +340,21 @@ export class CrossHostCoordinator {
         ? await this.options.bindingStore.removeByUiSessionId(input.uiSessionId)
         : null
     if (removed === null) return { removed: false }
+    await this.releaseRemovedBinding(removed)
+    return { removed: true }
+  }
 
+  /** 绑定记录删掉后，让 Agent 主机注销对应的会话。 */
+  private async releaseRemovedBinding(removed: CrossHostSessionBinding): Promise<void> {
     if (removed.agentHostId === 'local') {
       await this.options.agentRuntime.unregisterSession({ bindingId: removed.bindingId, sessionId: removed.agentSessionId })
-    } else {
-      await this.callPeerHostRpc(
-        removed.agentHostId,
-        'peerHost/unregisterCrossHostSession',
-        { bindingId: removed.bindingId, sessionId: removed.agentSessionId },
-      ).catch(() => undefined)
+      return
     }
-    return { removed: true }
+    await this.callPeerHostRpc(
+      removed.agentHostId,
+      'peerHost/unregisterCrossHostSession',
+      { bindingId: removed.bindingId, sessionId: removed.agentSessionId },
+    ).catch(() => undefined)
   }
 
   async handlePeerHostRemovedOrDisabled(peerHostId: string): Promise<void> {

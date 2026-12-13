@@ -615,6 +615,17 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
             })
             return { binding }
           }
+          case 'createWorkspaceSession': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            return await crossHostCoordinator.createWorkspaceSession({
+              workspaceHostId: requiredString(input.workspaceHostId, 'workspaceHostId'),
+              workspaceId: requiredString(input.workspaceId, 'workspaceId'),
+              ...(typeof input.discardCrossHostUiSessionId === 'string' && input.discardCrossHostUiSessionId.trim() !== ''
+                ? { discardCrossHostUiSessionId: input.discardCrossHostUiSessionId.trim() }
+                : {}),
+              ...(signal === undefined ? {} : { signal }),
+            })
+          }
           case 'deleteCrossHostBinding':
             return await crossHostCoordinator.deleteCrossHostBinding({
               ...(typeof input.bindingId === 'string' && input.bindingId.trim() !== '' ? { bindingId: input.bindingId.trim() } : {}),

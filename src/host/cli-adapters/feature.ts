@@ -607,6 +607,13 @@ export function createCliAdaptersFeature(options: {
               ? magpieUsage.enrichModelCatalog(adapterId, catalog, signal ?? lifetime.signal)
               : catalog
           }
+          case 'roles': {
+            // Agent 下拉按 Agent 所在 Host 列出角色；跨 Host 会话借 cli 命名空间转发到目标 Host。
+            // 只读，且不回传角色指令正文，指令仍由运行 Agent 的 Host 按 roleSlug 自行读取。
+            const locale = asRecord(payload)?.locale
+            const listed = await context.services.agentRoles?.list(typeof locale === 'string' ? locale : undefined)
+            return { roles: (listed?.roles ?? []).map((role) => ({ ...role, instructions: '' })) }
+          }
           case 'translation/models': return context.services.sessionTranslation?.catalog() ?? { models: [], default: null, errors: ['翻译模型目录不可用'] }
           case 'translation/pending': return translationRecovery.pending(payload)
           case 'translation/resolve': return translationRecovery.resolve(payload)
