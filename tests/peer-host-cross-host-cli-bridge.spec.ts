@@ -13,6 +13,7 @@ import {
   claudeBridgeArgs,
   codexBridgeDeveloperInstructions,
   commandCodeBridgeArgs,
+  externalPeerWorkspacePromptReminder,
   peerWorkspaceBridgeActive,
   piBridgeArgs,
 } from '../src/host/cli-bridge/injections.js'
@@ -78,6 +79,20 @@ test('cli-bridge exposes /v1/peer-workspace independently of subagentBridge and 
     assert.deepEqual(piBridgeArgs('sess-normal-local'), [])
     assert.ok(commandCodeBridgeArgs(CROSS_META.sessionId).includes('--mod'))
     assert.deepEqual(commandCodeBridgeArgs('sess-normal-local'), [])
+
+    // External CLI prompt reminder covers ACP/other adapters without native system-prompt hooks
+    const agyReminder = externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'antigravity')
+    assert.ok(agyReminder !== undefined && agyReminder.includes('<system-reminder>') && agyReminder.includes('Linux Dev') && agyReminder.includes('call_mcp_tool') && agyReminder.includes('ServerName: "codingns"'))
+    const geminiReminder = externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'gemini')
+    assert.ok(geminiReminder !== undefined && geminiReminder.includes('Linux Dev') && geminiReminder.includes('peer_workspace_list'))
+    const opencodeReminder = externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'opencode')
+    assert.ok(opencodeReminder !== undefined && opencodeReminder.includes('peer_workspace_*'))
+    // Adapters with native system-prompt / developerInstructions hooks are not duplicated
+    assert.equal(externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'claude-code'), undefined)
+    assert.equal(externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'codex'), undefined)
+    assert.equal(externalPeerWorkspacePromptReminder(CROSS_META.sessionId, 'pi'), undefined)
+    // Non-cross-host sessions never receive the reminder
+    assert.equal(externalPeerWorkspacePromptReminder('sess-normal-local', 'antigravity'), undefined)
 
     // Live HTTP call to /v1/peer-workspace succeeds with bearer token and rejects invalid tool name
     const response = await fetch(`${server.runtime.baseUrl}/v1/peer-workspace`, {

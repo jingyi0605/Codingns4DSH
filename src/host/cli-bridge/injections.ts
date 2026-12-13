@@ -585,6 +585,29 @@ export function peerWorkspaceGuidance(sessionId: string, prefix = ''): string | 
   return `${base} Tool names in this environment are prefixed as \`${prefix}peer_workspace_*\`.`
 }
 
+const NATIVE_SYSTEM_PROMPT_PEER_WORKSPACE_ADAPTERS = new Set(['claude-code', 'codex', 'pi'])
+
+/**
+ * Cross-host workspace directive for external CLI adapters that do not support a
+ * dedicated system-prompt or developer-instructions channel (`antigravity`, ACP
+ * adapters, `command-code`, `zcode`, `kimi`, `opencode`).
+ *
+ * Prepended to the driver prompt (never to the user-visible DSH message) so the
+ * external agent uses `peer_workspace_*` instead of its local `cross-host-cwd`
+ * placeholder directory.
+ */
+export function externalPeerWorkspacePromptReminder(sessionId: string, adapterId: string): string | undefined {
+  if (NATIVE_SYSTEM_PROMPT_PEER_WORKSPACE_ADAPTERS.has(adapterId)) return undefined
+  if (!peerWorkspaceBridgeActive(sessionId)) return undefined
+  const prefix = adapterId === 'opencode' ? `${openCodeBridgeServerName(sessionId)}_` : ''
+  const base = peerWorkspaceGuidance(sessionId, prefix)
+  if (base === undefined) return undefined
+  const extra = adapterId === 'antigravity'
+    ? 'In this environment, the `peer_workspace_*` tools are exposed by the `codingns` MCP server: invoke them via `call_mcp_tool` with `ServerName: "codingns"` and `ToolName: "peer_workspace_list" | "peer_workspace_read" | "peer_workspace_write" | "peer_workspace_edit" | "peer_workspace_search" | "peer_workspace_git" | "peer_workspace_exec" | "peer_workspace_info"` (for example, to list the current directory, call `call_mcp_tool` with `ServerName: "codingns"`, `ToolName: "peer_workspace_list"`, `Arguments: {}`). NEVER run `run_command`, `read_file`, `write_file`, or `edit_file` against the local `cross-host-cwd` placeholder directory.'
+    : 'NEVER run built-in local shell or filesystem tools against the local `cross-host-cwd` placeholder directory.'
+  return `<system-reminder>\n${base}\n${extra}\n</system-reminder>`
+}
+
 export function agentRolesGuidance(prefix = ''): string {
   return `When asked to inspect or update Codingns4DSH custom Agent roles, prefer \`${prefix}${AGENT_ROLE_TOOL_NAMES.LIST}\`, \`${prefix}${AGENT_ROLE_TOOL_NAMES.GET}\`, and \`${prefix}${AGENT_ROLE_TOOL_NAMES.UPDATE}\` instead of editing role Markdown files directly. Every \`${prefix}${AGENT_ROLE_TOOL_NAMES.UPDATE}\` call triggers a user confirmation popup; if the user rejects or cancels, stop and inform them.`
 }

@@ -95,6 +95,7 @@ import { hostBrowserText, resolveHostPushLocale, type HostLocale } from '../brow
 import { createRoleSnapshot, formatRoleInstructions, isValidRoleSlug, parseSessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { getPeerWorkspaceBridge, subscribePeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import { externalPeerWorkspacePromptReminder } from '../cli-bridge/injections.js'
 import { getAgentRoleBridge, subscribeAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
 import { CROSS_HOST_ERROR_CODES, supportsCrossHostAdapter } from '../../shared/contracts/cross-host-agent.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
@@ -1098,8 +1099,12 @@ export function createCliAdaptersFeature(options: {
               ...(shouldPrependRolePrompt ? { roleInstructionsDelivered: true } : {}),
             }, { rememberPreference: false })
           }
+          const crossHostPromptReminder = !externalTurn && !turnInput.stepContinuation
+            ? externalPeerWorkspacePromptReminder(sessionId, config.adapterId)
+            : undefined
           const prompt = [
             shouldPrependRolePrompt ? formattedRoleInstructions : '',
+            crossHostPromptReminder ?? '',
             formatCredentialUsageNotice(credentialResolution),
             effectiveUserPrompt,
           ]
