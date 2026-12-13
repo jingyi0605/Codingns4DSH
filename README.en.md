@@ -2,10 +2,10 @@
 
 # CodingNS for DeepSeek Harness
 
-**Use multiple coding Agents, manage projects, talk with your assistant, and access your DSH workbench remotely.**
+**Use 17 coding Agents, manage projects and multiple Hosts, and access your DSH workbench remotely.**
 
 [![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm)](https://www.npmjs.com/package/@jingyi0605/codingns4dsh)
-[![DSH compatibility](https://img.shields.io/badge/DSH-0.2.1--rc.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH compatibility](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--alpha.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.9-3C873A?logo=node.js&logoColor=white)](https://nodejs.org)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 
@@ -45,12 +45,15 @@ The CodingNS workbench brings the conversation, Agent picker and Git sidebar tog
 
 ## What is Codingns4DSH
 
-**Codingns4DSH** is a plugin for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) that brings coding Agents, project tools and a personal assistant into one workbench. Manage all modules in **Settings → Codingns4DSH**.
+**Codingns4DSH** is a plugin for [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) that brings coding Agents, project tools, multiple Hosts and cloud computers into one workbench. Manage all modules in **Settings → Codingns4DSH**.
 
 | Module | What you can do | Default |
 | --- | --- | :---: |
-| **External Agent integration** | Use coding Agents in DSH, switch models and follow their work | On |
-| **Workspace session enhancement** | Identify Agents, manage archived sessions and view subscription usage | Off |
+| **External Agent integration** | Use 17 coding Agents in DSH, switch models, follow their work and delegate tasks between Agents | On |
+| **Custom Agent roles** | Give an Agent a name, avatar and standing instructions, and use it by role in chats, delegation and teams | On |
+| **Credential management** | Store usernames, passwords and API keys on the Host and hand them to external Agents without exposing them to the conversation | On |
+| **Workspace session enhancement** | Identify Agents, manage archived sessions, optimize automatic titles, view subscription usage and permanently delete sessions (opt-in) | Off |
+| **Session translation** | Translate requests, thinking and replies for selected external Agents | Off |
 | **Mobile access enhancements** | Use a mobile layout, sidebar gestures, home-screen access and notifications | On |
 | **Terminal enhancement** | Use persistent terminals and customize their appearance | Off |
 | **LAN access to DSH** | Open your workbench from other devices on the same network | Always available |
@@ -60,16 +63,25 @@ The CodingNS workbench brings the conversation, Agent picker and Git sidebar tog
 | **Git repository management** | Review changes, stage, commit, switch branches and browse history | On |
 | **File management enhancement** | Create, edit, rename, move, copy and delete files | Off |
 | **Workspace MCP and Webhooks** | Let local Agents queue session messages, inspect workspace files and Git, and receive session notifications. See the [integration guide](SKILL.md). | Off |
-| **PeerHost workbench** | Use other DSH Hosts' workspaces and sessions in your current workbench | Off |
-| **Global assistant (experimental)** | Chat by text or voice, follow project progress and customize your assistant | Off |
+| **PeerHost workbench** | Use other DSH Hosts' workspaces and sessions, and let any Host's Agent work on another Host's workspace | Off |
+| **Cloud computer** | Give Agents an isolated computer with a desktop, browser and terminal that you can watch or take over | Off |
+| **Magpie management** | View Magpie gateway usage, requests, providers and routing from the sidebar | Off |
 
 Agents, terminals and project files run on the computer hosting DSH (the Host). The browser provides a shared interface, with remote access available when needed.
+
+> **The global assistant is now a separate plugin** (`@jingyi0605/dsh-global-assistant`) and is no longer part of this plugin. After upgrading, its module no longer appears in settings.
 
 ---
 
 ## Supported Agents
 
 Install and sign in to an Agent with its own tools, and Codingns4DSH will detect it. The built-in **DeepSeek Harness** Agent remains available. Choose models and view streaming replies in one interface, with session resume, tool calls and thinking controls where supported.
+
+Open **Settings → Codingns4DSH → External Agent integration → Agent list** to switch between this Host and registered PeerHosts, check install status, version, command path and models, and re-detect one or all Agents. Remote queries need the PeerHost module and a connected LAN Host; a remote Agent's enabled state is read-only and managed on its own Host. Agents that are not installed can be installed or updated right from the list.
+
+<div align="center">
+  <img width="70%" src="assets/screenshots/agent-list.jpg" alt="External Agent list: install status, version, update check and enable switches">
+</div>
 
 The table highlights selected capabilities; availability depends on the Agent and its version. Skills are reusable workflows, and steering lets you add a message while an Agent is working.
 
@@ -93,6 +105,8 @@ The table highlights selected capabilities; availability depends on the Agent an
 | **Qoder CN** | Approvals, questions, thinking controls | CodexHost contributors: [gy212](https://github.com/gy212), [BytePioneer-AI (ChongWen)](https://github.com/BytePioneer-AI)<br>PR #289 merge: [8926130](https://github.com/BytePioneer-AI/codex-host/commit/8926130af1426a467747b66d8d2dbf68f7764a7b) |
 | **Antigravity** | Session resume, tool calls, thinking controls, native tool approvals | Select Default, Accept edits, Plan or Full access. New agy conversations reuse the last selected mode. Full access runs commands and file operations without prompting.<br>CodexHost contributor: [gy212](https://github.com/gy212)<br>Initial integration: [ed4e785](https://github.com/BytePioneer-AI/codex-host/commit/ed4e785116642eafc08e4186e92e83f3816c7765) |
 
+There is also the **Doubao app** (experimental): it connects directly to the installed, signed-in Doubao desktop app and supports quick chat, expert thinking, cloud work tasks and resuming conversations. It has only been tested on macOS so far; Windows is pending acceptance, and attachment upload and usage queries are not supported.
+
 Each Agent handles its own installation and login. See the [Agent adapter documentation](specs/spec007.1-外部Agent适配器扩展/README.md) (Chinese) for integration details.
 
 On Windows, the plugin automatically runs the official `agy update` command in the background when querying Antigravity models or running a conversation, checking the same installation at most once every 15 minutes during a Host run to avoid the native background updater's flashing terminal window. agy still handles downloading, verification and installation. Setting `AGY_CLI_DISABLE_AUTO_UPDATE=true` explicitly disables automatic updates. macOS/Linux retain agy's native automatic updates.
@@ -107,7 +121,12 @@ ZCode keeps personal/team Coding Plan and Start Plan models grouped by source, i
 
 ### External Agent Integration
 
-Choose an Agent and model to start coding. Replies, tool calls, approvals and questions appear directly in the DSH conversation. Model and thinking preferences are remembered per Agent, and you can delegate tasks to other connected Agents.
+Choose an Agent and model to start coding. Replies, tool calls, approvals and questions appear directly in the DSH conversation. Model and thinking preferences are remembered per Agent.
+
+- **Delegation**: type `#` or `/delegate` in the composer, choose a target and describe the task in plain language. The current Agent breaks it down and hands work to other connected Agents. Delegations appear as task cards with status; one session can delegate to the same Agent repeatedly, even after a restart.
+- **Team collaboration**: external Agents can join a DSH team as members or Lead, while DSH manages members, tasks and permissions.
+- **Background and terminal tasks**: when a Claude Code background task finishes, the session receives its follow-up reply automatically. Running background and terminal tasks appear in the environment card, with live output and a stop button.
+- **Session forking**: Pi, Codex, Claude Code and Command Code can fork a new session from an earlier turn.
 
 On DSH `>=0.2.1-rc.5`, run `/compact` without arguments while a Codex or Claude Code session is idle to compact its existing native Agent conversation. Codex waits for its native completion notification. Claude Code resumes the original conversation, runs its native command, and distinguishes actual compaction from outcomes such as insufficient messages. The command does not create a conversation, submit a regular summarization prompt, or replace the history displayed by DSH. The built-in DSH Agent retains DSH's own compaction; other external Agents do not yet have native compaction through this entry point.
 
@@ -128,6 +147,10 @@ Ask ZCode to create a native workflow, then open progress beside the session tit
 
 Identify sessions by Agent icons, access archived conversations, and hide or restore workspaces. Supported Agents can show subscription allowances, reset times, usage and costs.
 
+The environment card shows a remaining-allowance ring for each subscription. Hover over one for an instant card with that subscription's allowance, plan, account and balance, or open it for full details. Claude Code shows the subscription tier and weekly allowances grouped by model.
+
+After turning on "Permanently delete sessions" in settings, the session context menu offers "Delete session" for local sessions. Sessions with subagents or still running are refused, and an interrupted deletion is completed automatically after a restart.
+
 <div align="center">
   <table>
     <tr>
@@ -137,17 +160,53 @@ Identify sessions by Agent icons, access archived conversations, and hide or res
   </table>
 </div>
 
-### Global Assistant (Experimental)
+### Custom Agent Roles
 
-Create a personal assistant with your choice of name, personality, model and avatar. Open the same workbench from the sidebar or floating avatar.
+Create a role for an Agent: a name, an avatar and standing instructions, such as "Code reviewer" or "Test engineer". Roles are created and edited in settings; avatars can be built-in, uploaded or AI-generated.
 
-- **Continuous conversations**: text and live voice share one history, so you can switch input methods and keep talking.
-- **Project follow-up**: check progress in selected projects, look up sessions and send follow-up messages at your request.
-- **Web search**: use your configured DSH search service for weather, news and other current information.
-- **Attachments**: ask about images and text files; image understanding requires a vision-capable model.
-- **Avatars and voices**: use built-in or third-party avatars, customize portraits and voices, and keep calls in a floating view with captions and mute controls.
+- **In conversations**: pick a role when starting a session and its instructions go to the Agent with the session.
+- **Delegation and teams**: type `@role` in the composer to hand a task to that role, or create DSH team members by role.
+- **Agents need your approval to change roles**: an Agent can look up roles, but any edit opens a confirmation dialog with a before/after comparison.
 
-Browser speech playback is the default, with local MOSS speech available as an option. The assistant handles conversation and coordination; it does not execute commands or edit code directly.
+### Credential Management
+
+Store usernames, passwords, API keys and other secrets on the Host for external Agents to use when running commands. Secret values are encrypted on the Host and never shown again in the page, sent to the model, or written to conversation history or logs.
+
+Pick saved credentials in the composer with `/` or `+`. Before the turn starts, the Host passes the selected fields to the Agent process as environment variables. Settings has a separate "Credential management" entry for adding, editing and deleting.
+
+<div align="center">
+  <img width="60%" src="assets/screenshots/credentials-add.jpg" alt="Add credential: name plus username and token fields with masked values">
+</div>
+
+### Cloud Computer
+
+Give an Agent a computer of its own: an isolated Docker container with a desktop, browser, terminal and file manager. The Agent can open web pages, run commands and edit files there without touching your own machine.
+
+- **Watch and take over**: open "Cloud computer management" from the lower-left account menu to see the live desktop. The view is read-only while an Agent works; click "Take control" to act yourself and the Agent's writes stop immediately. Only one operator can write at a time, so nobody fights over the mouse.
+- **Multiple cloud computers**: add one with an address, port and pairing code; set a default, edit or remove it. Multiple desktop sessions with live thumbnails are supported, plus picture-in-picture on phones.
+- **Snapshots**: create, jump to and delete snapshots to return to earlier software and file state.
+- **Which Agents**: native DSH Agents and external Agents with bridge support; subagent support does not need to be on.
+- **Deploy and upgrade**: install, upgrade or roll back with local Docker in one click from the management page, or copy a command to deploy on a remote server. The image is `ghcr.io/jingyi0605/codingns4dsh-cloud-computer`; to build it yourself see [docker/cloud-computer](docker/cloud-computer/).
+
+<div align="center">
+  <img width="90%" src="assets/screenshots/cloud-computer.jpg" alt="Cloud computer management: an Agent working in the cloud computer's browser, with watch and take-over controls">
+</div>
+
+Implementation and verification: [cloud computer implementation record](docs/开发记录/20261211-云电脑容器与Agent操控实现记录.md) (Chinese).
+
+### Magpie Management
+
+If you use Magpie as your model gateway, enable this module to get a "Magpie Management" page below "Plugins" in the DSH sidebar:
+
+- **Overview and usage**: see tokens, requests, cost, output speed and time to first token for today, 7 days, 30 days or all time, grouped by Agent, model and session.
+- **Providers and routing**: view and toggle providers, adjust which accounts take part in routing, and edit routing groups' model order and stickiness. Changes that affect existing Agents ask for confirmation first.
+- **Session context**: for Magpie-backed sessions, the context panel beside the composer shows Magpie's category breakdown and cache information. Other sessions are unchanged.
+
+The Host starts a loopback-only Magpie Web service automatically; no access key needs to be configured.
+
+<div align="center">
+  <img width="90%" src="assets/screenshots/magpie-dashboard.jpg" alt="Magpie Management: token, cache and request overview with Agent and model breakdowns">
+</div>
 
 ### Terminals and Log Sharing
 
@@ -179,6 +238,8 @@ Create, edit, rename, move, copy or delete files and directories directly in the
 ### PeerHost Workbench
 
 Add other DSH Hosts on your LAN to access their workspaces, sessions, files, Git and terminals from the current workbench. Hosts remain independent, so a disconnected peer does not interrupt local work. PeerHost aggregation through the relay service is not currently supported.
+
+**Cross-Host Agents**: when starting a session, choose which Host's Agent handles it from the Host bar at the top of the Agent menu. A workspace on Host A can use an Agent on Host B: the conversation, model and sign-in come from B, while files, Git, terminals, the debug panel and the Agent's own file, search and command operations still act on A, where the workspace lives. Any local or PeerHost workspace can be paired with any local or PeerHost Agent. After the first message the execution Host is locked and shown as a read-only badge. Both sides must load the new plugin version. See the [implementation record](docs/开发记录/20261212-PeerHost跨Host调用Agent实现记录.md) (Chinese).
 
 ### Mobile Access
 
@@ -229,7 +290,7 @@ The relay needs no public IP, port forwarding or VPN. Register at the [Codingns4
   <img width="70%" src="assets/screenshots/relay-status.jpg" alt="Account status popover: access path, latency, CPU and memory">
 </div>
 
-The account menu shows login status, access method, connection latency and Host load.
+The account menu shows login status, access method, connection latency and Host load. The settings card also shows the "Local connection" state (online / interrupted and recovering / not connected). After a drop the Host reconnects automatically with backoff, and "Reconnect" retries immediately.
 
 ---
 
@@ -263,8 +324,8 @@ Restart an existing DSH instance after installation or upgrade. To upgrade, repl
 1. Open **Settings → Codingns4DSH** and enable the modules you need.
 2. Install and sign in to an Agent on the DSH Host, then choose the Agent and model in the composer.
 3. Use the right sidebar for terminals, Git, files and workspace debugging.
-4. Enable the global assistant, create your character and start chatting; prepare voice resources in voice settings for live calls.
-5. For access from other devices, configure LAN or relay access and enable login protection as needed.
+4. To let an Agent use an account or API key, save it in "Credential management" and pick it with `/`; for an isolated environment, enable Cloud computer and add one.
+5. For access from other devices, configure LAN or relay access and enable login protection as needed; with several computers, add them as PeerHosts to use one workbench.
 
 ---
 
@@ -273,7 +334,8 @@ Restart an existing DSH instance after installation or upgrade. To upgrade, repl
 - **Installation fails**: check the required DSH, Node.js and plugin versions; create separate profiles from the Web template.
 - **Agent not detected**: make sure it is installed, signed in, and its command is available to the process running DSH.
 - **Terminal is not persistent**: enable Terminal enhancement and restart DSH; macOS/Linux require tmux.
-- **Voice unavailable**: check resource status in voice settings and allow browser microphone access.
+- **Cloud computer unreachable**: check that the container is running, port `8790` is reachable and the pairing code is correct; for local Docker installs, make sure Docker is running.
+- **Magpie page will not open**: make sure Magpie is installed and the module is enabled.
 - **Remote connection fails**: check the network and firewall for LAN access, or login status and Host binding for relay access.
 
 When reporting an issue, include DSH and plugin versions, your OS and the full error: [GitHub Issues](https://github.com/jingyi0605/Codingns4DSH/issues) or the [community groups](#community).
@@ -316,9 +378,17 @@ pnpm typecheck
 
 Source links and development runs are for Stage0 only. Desktop uses published versions, not source links or local development packages. See the [Stage0 development notes](docs/开发记录/20261007-Stage0自动编译与热重载接入记录.md) (Chinese) for setup.
 
-Design and implementation details live in the [specifications](specs/), [development records](docs/开发记录/) and [development guidelines](docs/开发规范/) (Chinese). The [avatar catalog](assets/assistant-avatar-catalog.md) and [screenshot list](assets/screenshots/README.md) are also available separately.
+Design and implementation details live in the [specifications](specs/), [development records](docs/开发记录/) and [development guidelines](docs/开发规范/) (Chinese). The [screenshot list](assets/screenshots/README.md) is also available separately.
 
-Development proposal: [Spec 016 — Quick Apps and controlled static HTTP hosting](specs/spec016-快捷应用与受控静态HTTP托管/README.md) documents the draft requirements, design, tasks, and existing-change review. Implementation has not started.
+Specs for recent features (Chinese):
+
+- [Spec022 Cloud computer and Agent control](specs/spec022-云电脑容器与Agent操控/README.md)
+- [Spec023 Custom Agent roles and delegation](specs/spec023-自定义Agent角色与委派集成/README.md)
+- [Spec024 Cross-Host Agent invocation for PeerHost](specs/spec024-PeerHost跨Host调用Agent/README.md)
+- [Spec020 Credential management and Agent environment variables](specs/spec020-凭据管理与Agent环境变量/README.md)
+- [Spec018.1 Magpie management and usage panel](specs/spec018.1-Magpie模型管理与用量面板/README.md)
+- [Spec007.4 External Agent team collaboration](specs/spec007.4-外部Agent团队协作与管理/README.md): external Agents join DSH teams as members or Lead; requires DSH `0.2.1-alpha.2` or later.
+- [Spec019 Global assistant extraction](specs/spec019-全局智能助理独立化与性能治理/README.md): the assistant has moved out of this plugin; final acceptance is still in progress.
 
 ---
 
