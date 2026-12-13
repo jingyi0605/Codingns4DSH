@@ -32,6 +32,10 @@ const POPOVER_Z_INDEX = 10_020
 const POPOVER_WIDTH = 312
 const POPOVER_MAX_HEIGHT = 520
 const POPOVER_MARGIN = 10
+const TIP_WIDTH = 264
+const TIP_GAP = 8
+const TIP_SHOW_DELAY_MS = 60
+const TIP_FLIP_MIN_ROOM = 200
 const DEFAULT_REFRESH_INTERVAL_MINS = 15
 /** Far-future sentinel timestamps (e.g., year 9999 "never expires") are omitted from countdowns. */
 const MAX_COUNTDOWN_HORIZON_MS = 10 * 365 * 24 * 60 * 60 * 1000
@@ -78,6 +82,20 @@ export interface OverviewPopoverPlacement {
   readonly top: number
   readonly width: number
   readonly maxHeight: number
+}
+
+export interface AdapterTipPlacement {
+  readonly left: number
+  readonly width: number
+  /** Distance from the viewport top when the tip opens below the badge. */
+  readonly top?: number
+  /** Distance from the viewport bottom when the tip opens above the badge. */
+  readonly bottom?: number
+}
+
+interface AdapterTipTarget {
+  readonly adapterId: string
+  readonly placement: AdapterTipPlacement
 }
 
 export interface EnvironmentSubscriptionStripOptions {
@@ -262,6 +280,24 @@ export function computeOverviewPopoverPosition(
   const availableAbove = Math.max(160, Math.min(maxHeight, triggerRect.top - POPOVER_MARGIN * 2))
   const top = Math.max(POPOVER_MARGIN, Math.round(triggerRect.top - availableAbove - 8))
   return { left, top, width, maxHeight: availableAbove }
+}
+
+/** Places the hover tip centered under a ring badge, flipping above it when the space below is tight. */
+export function computeAdapterTipPlacement(
+  badgeRect: { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  tipWidth: number = TIP_WIDTH,
+): AdapterTipPlacement {
+  const safeViewportW = Math.max(240, viewportWidth)
+  const width = Math.min(tipWidth, safeViewportW - POPOVER_MARGIN * 2)
+  const center = (badgeRect.left + badgeRect.right) / 2
+  const left = Math.max(POPOVER_MARGIN, Math.min(safeViewportW - width - POPOVER_MARGIN, Math.round(center - width / 2)))
+  const roomBelow = viewportHeight - badgeRect.bottom - TIP_GAP - POPOVER_MARGIN
+  if (roomBelow >= TIP_FLIP_MIN_ROOM || roomBelow >= badgeRect.top) {
+    return { left, width, top: Math.round(badgeRect.bottom + TIP_GAP) }
+  }
+  return { left, width, bottom: Math.round(viewportHeight - badgeRect.top + TIP_GAP) }
 }
 
 /** Projects one Host overview entry into normalized windows, balances, and ring percentages. */
@@ -576,7 +612,15 @@ function formatCurrency(amount: number, currency: string): string {
 }
 
 /** Circular ring badge representing one adapter's remaining quota (single or concentric dual rings). */
-function AdapterRingBadge({ item }: { readonly item: PresentedAdapterOverview }): ReactElement {
+function AdapterRingBadge({
+  item,
+  onTipEnter,
+  onTipLeave,
+}: {
+  readonly item: PresentedAdapterOverview
+  readonly onTipEnter?: (adapterId: string, badge: HTMLElement) => void
+  readonly onTipLeave?: (adapterId: string) => void
+}): ReactElement {
   const size = 28
   const center = size / 2
   const outerR = 12.2
@@ -589,9 +633,14 @@ function AdapterRingBadge({ item }: { readonly item: PresentedAdapterOverview })
 
   return createElement('span', {
     className: 'codingns-env-quota-badge',
-    title: item.tooltip,
+    'aria-label': item.tooltip,
     'data-adapter-id': item.adapterId,
     style: ringBadgeStyle,
+    onPointerEnter: (event: { readonly pointerType?: string; readonly currentTarget: HTMLElement }) => {
+      if (event.pointerType === 'touch') return
+      onTipEnter?.(item.adapterId, event.currentTarget)
+    },
+    onPointerLeave: () => onTipLeave?.(item.adapterId),
   },
     createElement('svg', {
       width: size,
@@ -735,6 +784,115 @@ function ChevronIcon({ expanded }: { readonly expanded: boolean }): ReactElement
   )
 }
 
+/** Lightweight hover card showing just one subscription; never takes pointer events itself. */
+export function AdapterHoverTip({
+  item,
+  placement,
+  nowMs,
+  t,
+}: {
+  readonly item: PresentedAdapterOverview
+  readonly placement: AdapterTipPlacement
+  readonly nowMs: number
+  readonly t: CodingNsTranslator
+}): ReactElement {
+  return createElement('div', {
+    className: 'codingns-env-quota-tip',
+    role: 'tooltip',
+    'data-quota-tip': item.adapterId,
+    style: {
+      ...tipSurfaceStyle,
+      left: placement.left,
+      width: placement.width,
+      ...(placement.top === undefined ? {} : { top: placement.top }),
+      ...(placement.bottom === undefined ? {} : { bottom: placement.bottom }),
+    },
+  },
+    createElement(AdapterOverviewSection, { item, variant: 'tip', nowMs, t }),
+  )
+}
+
+/** One adapter's identity, quota windows, and balances; shared by the full popover and the hover tip. */
+function AdapterOverviewSection({
+  item,
+  variant,
+  nowMs,
+  t,
+}: {
+  readonly item: PresentedAdapterOverview
+  readonly variant: 'first' | 'following' | 'tip'
+  readonly nowMs: number
+  readonly t: CodingNsTranslator
+}): ReactElement {
+  return createElement('section', {
+    'data-quota-adapter': item.adapterId,
+    style: variant === 'tip' ? adapterTipSectionStyle : variant === 'first' ? adapterSectionFirstStyle : adapterSectionStyle,
+  },
+    createElement('div', { style: adapterHeadingRowStyle },
+      item.iconUrl !== undefined
+        ? createElement('img', {
+            src: item.iconUrl,
+            alt: '',
+            width: 17,
+            height: 17,
+            style: adapterHeadingIconStyle,
+          })
+        : createElement('span', { 'aria-hidden': true, style: adapterHeadingFallbackIconStyle }, item.fallbackInitial),
+      createElement('div', { style: adapterHeadingMetaStyle },
+        createElement('div', { style: adapterHeadingTitleLineStyle },
+          createElement('strong', { style: adapterHeadingNameStyle }, item.displayName),
+          item.planLabel !== null && createElement('span', {
+            'data-quota-plan': item.planLabel,
+            title: item.planLabel,
+            style: adapterHeadingPlanBadgeStyle,
+          }, item.planLabel),
+        ),
+        item.accountName !== null && createElement('div', {
+          'data-quota-account': item.accountName,
+          title: item.accountName,
+          style: adapterHeadingAccountStyle,
+        }, item.accountName),
+      ),
+    ),
+    ...item.windows.map((window) => {
+      const countdown = formatCompactResetCountdown(window.resetsAt, t, nowMs)
+      const severity = classifyQuotaSeverity(window.remainingPercent)
+      const percentColor = severity === 'healthy' ? dshThemeColor.labelPrimary : quotaToneColor(window.remainingPercent)
+      const percentText = `${formatWholePercent(window.remainingPercent)}%`
+      return createElement('div', { key: window.key, style: windowItemStyle },
+        createElement('div', { style: windowLabelRowStyle },
+          createElement('span', { style: windowLabelGroupStyle },
+            createElement('span', { style: windowNameStyle }, window.label),
+            countdown !== null && createElement('span', { style: windowCountdownStyle }, countdown),
+            countdown === null && window.detail !== undefined && createElement('span', { style: windowCountdownStyle }, window.detail),
+          ),
+          createElement('span', { style: { ...windowPercentStyle, color: percentColor } }, percentText),
+        ),
+        createElement('div', {
+          role: 'progressbar',
+          'aria-label': t('usage.windowRemaining', { label: window.label, percent: formatWholePercent(window.remainingPercent) }),
+          'aria-valuemin': 0,
+          'aria-valuemax': 100,
+          'aria-valuenow': Math.round(window.remainingPercent),
+          style: progressTrackStyle,
+        },
+          createElement('span', {
+            style: {
+              ...progressFillStyle,
+              width: `${clampPercent(window.remainingPercent)}%`,
+              background: quotaToneColor(window.remainingPercent),
+            },
+          }),
+        ),
+      )
+    }),
+    ...item.balances.map((balance) => createElement('div', { key: balance.key, style: balanceRowStyle },
+      createElement('span', { style: windowNameStyle }, balance.label),
+      createElement('strong', { style: balanceValueStyle }, balance.value),
+    )),
+  )
+}
+
 export function EnvironmentSubscriptionPopover({
   items,
   refreshing,
@@ -783,74 +941,13 @@ export function EnvironmentSubscriptionPopover({
     createElement('div', { style: popoverBodyStyle },
       items.length === 0
         ? createElement('div', { style: popoverEmptyStyle }, t('usage.overviewEmpty'))
-        : items.map((item, index) => createElement('section', {
+        : items.map((item, index) => createElement(AdapterOverviewSection, {
             key: item.adapterId,
-            'data-quota-adapter': item.adapterId,
-            style: index === 0 ? adapterSectionFirstStyle : adapterSectionStyle,
-          },
-            createElement('div', { style: adapterHeadingRowStyle },
-              item.iconUrl !== undefined
-                ? createElement('img', {
-                    src: item.iconUrl,
-                    alt: '',
-                    width: 17,
-                    height: 17,
-                    style: adapterHeadingIconStyle,
-                  })
-                : createElement('span', { 'aria-hidden': true, style: adapterHeadingFallbackIconStyle }, item.fallbackInitial),
-              createElement('div', { style: adapterHeadingMetaStyle },
-                createElement('div', { style: adapterHeadingTitleLineStyle },
-                  createElement('strong', { style: adapterHeadingNameStyle }, item.displayName),
-                  item.planLabel !== null && createElement('span', {
-                    'data-quota-plan': item.planLabel,
-                    title: item.planLabel,
-                    style: adapterHeadingPlanBadgeStyle,
-                  }, item.planLabel),
-                ),
-                item.accountName !== null && createElement('div', {
-                  'data-quota-account': item.accountName,
-                  title: item.accountName,
-                  style: adapterHeadingAccountStyle,
-                }, item.accountName),
-              ),
-            ),
-            ...item.windows.map((window) => {
-              const countdown = formatCompactResetCountdown(window.resetsAt, t, nowMs)
-              const severity = classifyQuotaSeverity(window.remainingPercent)
-              const percentColor = severity === 'healthy' ? dshThemeColor.labelPrimary : quotaToneColor(window.remainingPercent)
-              const percentText = `${formatWholePercent(window.remainingPercent)}%`
-              return createElement('div', { key: window.key, style: windowItemStyle },
-                createElement('div', { style: windowLabelRowStyle },
-                  createElement('span', { style: windowLabelGroupStyle },
-                    createElement('span', { style: windowNameStyle }, window.label),
-                    countdown !== null && createElement('span', { style: windowCountdownStyle }, countdown),
-                    countdown === null && window.detail !== undefined && createElement('span', { style: windowCountdownStyle }, window.detail),
-                  ),
-                  createElement('span', { style: { ...windowPercentStyle, color: percentColor } }, percentText),
-                ),
-                createElement('div', {
-                  role: 'progressbar',
-                  'aria-label': t('usage.windowRemaining', { label: window.label, percent: formatWholePercent(window.remainingPercent) }),
-                  'aria-valuemin': 0,
-                  'aria-valuemax': 100,
-                  'aria-valuenow': Math.round(window.remainingPercent),
-                  style: progressTrackStyle,
-                },
-                  createElement('span', {
-                    style: {
-                      ...progressFillStyle,
-                      width: `${clampPercent(window.remainingPercent)}%`,
-                      background: quotaToneColor(window.remainingPercent),
-                    },
-                  }),
-                ),
-              )
-            }),
-            ...item.balances.map((balance) => createElement('div', { key: balance.key, style: balanceRowStyle },
-              createElement('span', { style: windowNameStyle }, balance.label),
-              createElement('strong', { style: balanceValueStyle }, balance.value),
-            )),
-          )),
+            item,
+            variant: index === 0 ? 'first' : 'following',
+            nowMs,
+            t,
+          })),
     ),
   )
 }
@@ -1066,6 +1163,8 @@ export function EnvironmentSubscriptionOverview({
     width: POPOVER_WIDTH,
     maxHeight: POPOVER_MAX_HEIGHT,
   }))
+  const [tipTarget, setTipTarget] = useState<AdapterTipTarget | null>(null)
+  const tipTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const requestIdRef = useRef(0)
@@ -1182,6 +1281,37 @@ export function EnvironmentSubscriptionOverview({
     return () => globalThis.clearInterval(timer)
   }, [dom, getRefreshIntervalMins, loadOverview])
 
+  const clearTipTimer = useCallback((): void => {
+    if (tipTimerRef.current === null) return
+    globalThis.clearTimeout(tipTimerRef.current)
+    tipTimerRef.current = null
+  }, [])
+
+  const handleTipEnter = useCallback((adapterId: string, badge: HTMLElement): void => {
+    clearTipTimer()
+    tipTimerRef.current = globalThis.setTimeout(() => {
+      tipTimerRef.current = null
+      const win = dom.defaultView
+      const viewW = win?.innerWidth || dom.documentElement?.clientWidth || 1280
+      const viewH = win?.innerHeight || dom.documentElement?.clientHeight || 800
+      setNowMs(Date.now())
+      setTipTarget({ adapterId, placement: computeAdapterTipPlacement(badge.getBoundingClientRect(), viewW, viewH) })
+    }, TIP_SHOW_DELAY_MS)
+  }, [clearTipTimer, dom])
+
+  const handleTipLeave = useCallback((adapterId: string): void => {
+    clearTipTimer()
+    setTipTarget((current) => (current !== null && current.adapterId === adapterId ? null : current))
+  }, [clearTipTimer])
+
+  useEffect(() => clearTipTimer, [clearTipTimer])
+
+  useEffect(() => {
+    if (!open) return
+    clearTipTimer()
+    setTipTarget(null)
+  }, [open, clearTipTimer])
+
   const updatePlacement = useCallback((): void => {
     const trigger = triggerRef.current
     if (trigger === null) return
@@ -1224,6 +1354,10 @@ export function EnvironmentSubscriptionOverview({
   if (!hasItems) return null
 
   const portalTarget = dom.body ?? dom.documentElement
+  const tipItem = !open && tipTarget !== null ? items.find((item) => item.adapterId === tipTarget.adapterId) : undefined
+  const tip = tipItem !== undefined && tipTarget !== null
+    ? createElement(AdapterHoverTip, { item: tipItem, placement: tipTarget.placement, nowMs, t })
+    : null
   const popover = open
     ? createElement(EnvironmentSubscriptionPopover, {
         items,
@@ -1249,11 +1383,17 @@ export function EnvironmentSubscriptionOverview({
       },
     },
       createElement('span', { className: 'codingns-env-quota-rings' },
-        ...items.map((item) => createElement(AdapterRingBadge, { key: item.adapterId, item })),
+        ...items.map((item) => createElement(AdapterRingBadge, {
+          key: item.adapterId,
+          item,
+          onTipEnter: handleTipEnter,
+          onTipLeave: handleTipLeave,
+        })),
       ),
       createElement(ChevronIcon, { expanded: open }),
     ),
     popover !== null && portalTarget !== null && createPortal(popover, portalTarget),
+    tip !== null && portalTarget !== null && createPortal(tip, portalTarget),
   )
 }
 
@@ -1436,6 +1576,19 @@ const popoverSurfaceStyle: CSSProperties = {
   overflow: 'hidden',
 }
 
+const tipSurfaceStyle: CSSProperties = {
+  position: 'fixed',
+  zIndex: POPOVER_Z_INDEX + 1,
+  boxSizing: 'border-box',
+  padding: '10px 12px',
+  background: dshThemeColor.menuBackground,
+  color: dshThemeColor.labelPrimary,
+  border: `1px solid ${dshThemeColor.menuBorder}`,
+  borderRadius: 10,
+  boxShadow: dshThemeColor.prominentShadow,
+  pointerEvents: 'none',
+}
+
 const popoverHeaderStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -1484,6 +1637,12 @@ const adapterSectionFirstStyle: CSSProperties = {
   flexDirection: 'column',
   gap: 10,
   padding: '6px 0 12px',
+}
+
+const adapterTipSectionStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
 }
 
 const adapterSectionStyle: CSSProperties = {
