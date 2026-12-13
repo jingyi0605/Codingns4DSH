@@ -3,7 +3,7 @@ import type { AgentRoleService } from '../roles/service.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { hostBrowserText, type HostLocale } from '../browser-text.js'
 import { subagentBridgeActive } from '../cli-bridge/injections.js'
-import { getDelegationAttachmentContext, getDelegationModel, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationEffort, getDelegationModel, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { dispatchNativeSubagent, type NativeParentAgent } from './native-subagent-dispatch.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart } from './native-team-subagent.js'
@@ -152,7 +152,7 @@ export async function dispatchDelegateSubagent(
     const modelId = getDelegationModel(parentId, adapterId)
       ?? (request.modelId?.trim() || undefined)
       ?? (sameRoleAdapter ? resolvedRole?.modelId : undefined)
-    const effortId = sameRoleAdapter ? resolvedRole?.effortId : undefined
+    const effortId = getDelegationEffort(parentId, adapterId) ?? (sameRoleAdapter ? resolvedRole?.effortId : undefined)
     const serviceTierId = sameRoleAdapter ? resolvedRole?.serviceTierId : undefined
     const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const effectivePrompt = adapterId === 'dsh' && resolvedRole !== undefined && resolvedRole.instructions.trim() !== ''
@@ -166,6 +166,7 @@ export async function dispatchDelegateSubagent(
       turnWatcher,
       delegation,
       modelId,
+      effortId,
       background: true,
       // 委派是异步的：父会话不等首轮结果，但创建阶段仍必须串行化。
       select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, async () => {

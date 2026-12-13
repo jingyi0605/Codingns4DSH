@@ -136,6 +136,11 @@ export function getDelegationModel(sessionId: string, adapterId: string): string
   return authorizations.get(sessionId.trim())?.targets.get(adapterId.trim())
 }
 
+export function getDelegationEffort(sessionId: string, adapterId: string): string | undefined {
+  return authorizations.get(sessionId.trim())?.orderedTargets.find(target =>
+    target.adapterId === adapterId.trim() && target.roleSlug === undefined)?.effortId
+}
+
 export function getDelegationAttachmentContext(sessionId: string, adapterId: string): DelegationAttachmentContext | undefined {
   const authorization = authorizations.get(sessionId.trim())
   return authorization?.targets.has(adapterId.trim()) && authorization.attachments.length > 0 ? authorization : undefined

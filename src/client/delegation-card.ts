@@ -139,7 +139,8 @@ export function createDelegationCard(services: DelegationCardServices): (props: 
           return h('span', { key: target.adapterId, 'data-part': 'target' },
             icon ? h('img', { src: icon, alt: '', 'aria-hidden': true }) : null,
             h('span', { 'data-part': 'target-name' }, target.label),
-            target.modelId === undefined ? null : h('span', { 'data-part': 'model', title: target.modelId }, target.modelId))
+            target.modelId === undefined ? null : h('span', { 'data-part': 'model', title: target.modelId }, target.modelId),
+            target.effortId === undefined ? null : h('span', { 'data-part': 'effort' }, target.effortId))
         })),
       children.length === 0 ? null : h('span', { 'data-part': 'children' },
         ...children.map((child) => {

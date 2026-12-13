@@ -966,22 +966,68 @@ test('all delegation entry points prefer the carrier model when forwarding attac
   const sessionId = 'delegate-authorized-model'
   const agent = { id: sessionId }
   const deps = { agents: { get: () => agent }, nativeSessions }
-  const starts: { prompt: readonly unknown[]; model: string }[] = []
+  const starts: { prompt: readonly unknown[]; effort?: string; model: string }[] = []
   setNativeSubagents({ startActivation: async ({ request }: {
-    request: { prompt: readonly unknown[]; agentOptions: { model: string } }
+    request: { prompt: readonly unknown[]; agentOptions: { reasoningEffort: string; model: string } }
   }) => {
-    starts.push({ prompt: request.prompt, model: request.agentOptions.model })
+    starts.push({ prompt: request.prompt, model: request.agentOptions.model, effort: request.agentOptions.reasoningEffort })
     return { childId: `delegate-test-child-model-${starts.length}`, messageId: 'child-message' }
   } } as never)
   try {
-    const carrier = encodeDelegationCarrier('dsh', 'DeepSeek Harness', 'deepseek/vision-model')
+    const carrier = encodeDelegationCarrier('dsh', 'DeepSeek Harness', 'deepseek/vision-model', 'high')
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [text(carrier), image] }]
     await hooks.get('agent/pre-step')!({ agent, messages, step: 1 }, async () => ({ kind: 'enter', messages }))
     assert.equal((await tool.execute({ agent: 'dsh', prompt: 'tool task', model: 'alternate-model' }, { agent })).ok, true)
     assert.equal((await dispatchBridgeSubagent({ sessionId, agent: 'dsh', prompt: 'bridge task', model: 'alternate-model', runInBackground: true }, deps)).ok, true)
     assert.equal((await dispatchDelegateSubagent({ sessionId, adapterId: 'dsh', prompt: 'direct task', modelId: 'alternate-model' }, deps)).ok, true)
-    assert.deepEqual(starts, ['tool task', 'bridge task', 'direct task'].map(task => ({ prompt: [text(task), image], model: 'vision-model' })))
+    assert.deepEqual(starts, ['tool task', 'bridge task', 'direct task'].map(task => ({ prompt: [text(task), image], model: 'vision-model', effort: 'high' })))
   } finally {
+    setNativeSubagents(undefined)
+    await features.disable('cliAdapters')
+  }
+})
+
+test('Codex provider receives the selected model and effort before the child starts', async () => {
+  const { features, hooks, registry, nativeSessions, tool } = await startHarness()
+  const parent = { id: 'delegate-codex-effort' }
+  const deps = { agents: { get: () => parent }, nativeSessions }
+  const tree = { namesOf: () => ({ self: 'lead' }), rootOf: () => parent }
+  type Provider = Parameters<NonNullable<NativeSubagentService['registerProvider']>>[0]
+  const providers = new Map<string, Provider>()
+  const dispose = registerNativeTeamSubagentProviders({
+    ...tree,
+    startActivation: async () => ({ childId: 'test-child' }),
+    registerProvider: provider => { providers.set(provider.name, provider) },
+  })
+  const selections: unknown[] = []
+  const routes: unknown[] = []
+  setNativeSubagents({ ...tree, startActivation: async ({ signal, agentOptions }: { signal: AbortSignal; agentOptions: unknown }) => {
+    routes.push(agentOptions)
+    const childId = `delegate-effort-child-${selections.length}`
+    await providers.get('codingns-external-codex')!.prepareContinuable({ sessionId: childId, parent, signal })
+    const { modelId, effortId } = registry.getSession(childId)
+    selections.push({ modelId, effortId })
+    return { childId, messageId: 'child-message' }
+  } } as never)
+  try {
+    const carrier = encodeDelegationCarrier('codex', 'Codex', 'hl/gpt-6.1-sol', 'max')
+    const messages = [{ role: 'user', source: { kind: 'user' }, content: [text(`review ${carrier}`)] }]
+    await hooks.get('agent/pre-step')!({ agent: parent, messages, step: 1 }, async () => ({ kind: 'enter', messages }))
+    const request = { sessionId: parent.id, agent: 'codex', prompt: 'review', model: 'other', runInBackground: true }
+    assert.equal((await tool.execute({ ...request, prompt: 'tool review' }, { agent: parent })).ok, true)
+    const bridge = await dispatchBridgeSubagent(request, deps)
+    assert.equal(bridge.ok, true, JSON.stringify(bridge))
+    assert.equal((await dispatchDelegateSubagent({ sessionId: parent.id, adapterId: 'codex', prompt: 'direct review' }, deps)).ok, true)
+    clearDelegationAuthorization(parent.id)
+    assert.equal((await dispatchBridgeSubagent({ ...request, prompt: 'another model' }, deps)).ok, true)
+    const selected = { modelId: 'hl/gpt-6.1-sol', effortId: 'max' }
+    assert.deepEqual(selections, [selected, selected, selected, { modelId: 'other', effortId: undefined }])
+    assert.equal(providers.get('codingns-external-codex')?.capabilities.agentOptions, true)
+    assert.deepEqual(routes, [selected.modelId, selected.modelId, selected.modelId, 'other'].map(model => ({
+      provider: 'codingns-cli-codex', model,
+    })))
+  } finally {
+    dispose()
     setNativeSubagents(undefined)
     await features.disable('cliAdapters')
   }

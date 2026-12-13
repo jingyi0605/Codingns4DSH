@@ -1103,6 +1103,8 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
     addEventListener: events.addEventListener.bind(events),
     removeEventListener: () => undefined,
   })
+  const preferences = new Map<string, string>()
+  Object.assign(view, { localStorage: { getItem: preferences.get.bind(preferences), setItem: preferences.set.bind(preferences) } })
   Object.assign(view, { innerWidth: 800, innerHeight: 600, getSelection: () => null, removeEventListener: () => undefined })
   for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name)
@@ -1114,20 +1116,31 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
   }
   const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'session-roles' }))
   const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  let inserted: { ref: string; label: string } | undefined
+  let serialize!: (ref: string) => Promise<string>
+  let select!: (option: { id: string; label: string }, session: { sessionId: string }) => Promise<void>
   const input = {
+    insertReference(value: { ref: string; label: string }) {
+      inserted = value
+      return true
+    },
     state: { getSnapshot: () => ({ draft: '#', draftRev: 1, phase: 'plain' }) },
     caretSpan: () => ({ start: 1, end: 1, draftRev: 1 }),
     notify: () => undefined,
   }
   const ctx = new Context()
-  ctx.provide('commandUi', { register: () => () => undefined })
-  ctx.provide('inputTriggers', { registerSource: () => () => undefined })
+  ctx.provide('commandUi', { register: (command: { ui: { onSelect: typeof select } }) => { select = command.ui.onSelect; return () => undefined } })
+  ctx.provide('inputTriggers', { registerSource: (source: { codec: { serialize: typeof serialize } }) => { serialize = source.codec.serialize; return () => undefined } })
   ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
   const dispose = registerDelegateCommand(ctx, {
     rpc: {
       call: async (_channel, action) => {
         if (action === 'cli/delegate/capability') {
           return { ok: true, value: { supported: true, code: 'OK', message: '' } }
+        }
+        if (action === 'cli/models') {
+          const model = { id: 'hl/sol', name: 'Sol', efforts: ['low', 'max'], effortLabels: { max: 'Maximum' } }
+          return { ok: true, value: { groups: [{ id: 'hl', name: 'HL', models: [model] }] } }
         }
         if (action === 'cli/catalog') {
           return {
@@ -1212,6 +1225,42 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
     assert.equal(agentIcon.style.height, '16px')
     assert.equal(agentIcon.style.borderRadius, '3px')
     assert.equal(agentRow.children.at(-1)?.textContent, '0.159.2')
+    agentRow.dispatchEvent({ type: 'click' })
+    await nextTurn()
+    assert.doesNotMatch(popup.textContent, /cli.defaultEffort|delegate.agentOnly/u)
+    assert.equal(popup.querySelector('[data-codingns-delegate-recent]'), null)
+    const back = popup.querySelector('[aria-label="delegate.backToAgents"]')
+    assert.ok(back)
+    back.dispatchEvent({ type: 'click' })
+    await nextTurn()
+    assert.equal(inserted, undefined)
+    const codex = popup.querySelectorAll('[role="option"]').find(row => row.dataset.value === 'codex')
+    assert.ok(codex)
+    codex.dispatchEvent({ type: 'click' })
+    await nextTurn()
+    const modelTitle = popup.querySelectorAll('span').find(node => node.textContent === 'Sol')
+    assert.ok(modelTitle)
+    modelTitle.parent!.dispatchEvent({ type: 'click' })
+    assert.equal(inserted, undefined)
+    const max = popup.querySelector('[aria-label="Sol · Maximum"]')
+    assert.ok(max)
+    max.dispatchEvent({ type: 'click' })
+    assert.equal(inserted?.label, 'Codex · Sol · Maximum')
+    assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:max:codex:hl%2Fsol:Codex-->')
+    await select({ id: 'codex', label: 'Codex' }, { sessionId: 'session-roles' })
+    await nextTurn()
+    const recent = dom.querySelector('[data-codingns-delegate-recent]')
+    assert.ok(recent)
+    assert.match(recent.textContent, /Sol · Maximum/u)
+    inserted = undefined
+    recent.dispatchEvent({ type: 'click' })
+    assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:max:codex:hl%2Fsol:Codex-->')
+    await select({ id: 'codex', label: 'Codex' }, { sessionId: 'session-roles' })
+    await nextTurn()
+    const low = dom.querySelector('[aria-label="Sol · low"]')
+    assert.ok(low)
+    low.dispatchEvent({ type: 'click' })
+    assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:low:codex:hl%2Fsol:Codex-->')
   } finally {
     dispose()
     await nextTurn()

@@ -318,7 +318,7 @@ test('/委派 命令已打入 Client 入口或分块，并由选择动作写入 
   assert.match(commandSource, /commandUi\.register/u)
   assert.match(commandSource, /setDraft/u)
   // `#` 快捷入口必须独立于可选的 inputTriggers 服务；移动端服务晚加载时仍要能弹出适配器列表。
-  assert.match(commandSource, /const disposeHashShortcut = registerDelegateHashShortcut\(ctx, options\)/u)
+  assert.match(commandSource, /const shortcut = registerDelegateHashShortcut\(ctx, options\)/u)
   assert.match(commandSource, /inputTriggers !== undefined && typeof inputTriggers\.registerSource === 'function'/u)
   // codingns-delegate 只保留 ReferenceChip 的内部 codec，不再向 `@` 菜单提供候选项。
   assert.match(commandSource, /registerDelegateReferenceCodec\(ctx, options\)/u)

@@ -117,6 +117,7 @@ export function rewriteDelegationMessages(
       adapterId: descriptor.id,
       label: carrier.label || descriptor.name,
       capabilities: descriptor.capabilities ?? [],
+      ...(carrier.effortId === undefined ? {} : { effortId: carrier.effortId }),
       ...(carrier.modelId === undefined ? {} : { modelId: carrier.modelId }),
     })
   }

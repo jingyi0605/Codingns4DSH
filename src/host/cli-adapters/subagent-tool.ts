@@ -3,7 +3,7 @@ import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from './native-team-subagent.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, NATIVE_SUBAGENT_TIMEOUT_MS, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from './native-subagent-dispatch.js'
-import { getDelegationAttachmentContext, getDelegationModel, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationEffort, getDelegationModel, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { getAdapterRegistry } from './registry-holder.js'
 
 export function createAgentSubagentTool(options: { readonly nativeSessions?: CodingNsNativeSessionBridge | undefined } = {}): Record<string, unknown> {
@@ -127,6 +127,8 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
       const authorizedModelId = getDelegationModel(parentId, adapterId)
       const requestedModelId = typeof args.model === 'string' && args.model.trim() !== '' ? args.model.trim() : undefined
       const modelId = authorizedModelId ?? requestedModelId ?? modelFromAgent ?? rememberedTarget?.modelId
+      const effortId = getDelegationEffort(parentId, adapterId)
+        ?? (rememberedTarget?.modelId === modelId ? rememberedTarget?.effortId : undefined)
       const dependsOn = Array.isArray(args.depends_on)
         ? args.depends_on.filter((value): value is string => typeof value === 'string' && value.trim() !== '').map((value) => value.trim())
         : []
@@ -155,12 +157,13 @@ export function createAgentSubagentTool(options: { readonly nativeSessions?: Cod
         parentId,
         turnWatcher,
         delegation: getDelegationAttachmentContext(parentId, adapterId),
+        effortId,
         ...(modelId === undefined ? {} : { modelId }),
         ...(cwd === undefined ? {} : { cwd }),
         background: args.run_in_background !== false,
         // dsh-tools 可能在同一轮并发执行多个 agent_subagent；不能再用旧的
         // 直接拒绝式单飞守卫，否则并行调用会随机收到“创建正在进行中”。
-        select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, action),
+        select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, action, effortId ? { effortId } : {}),
         signal: exec.signal,
       }).finally(turnWatcher.dispose)
       if (result.background) {
