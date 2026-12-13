@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import childProcess from 'node:child_process'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { PassThrough } from 'node:stream'
 import {
   MagpieInstallDetectionService,
   normalizeCustomCommand,
@@ -77,6 +81,55 @@ function serviceFor(fixture: Fixture): MagpieInstallDetectionService {
 function okVersion(text: string): MagpieCliRunResult {
   return { status: 0, stdout: text, stderr: '', timedOut: false }
 }
+
+test('injected Windows detection prefers the EXE from where output and retains COM/CMD/BAT fallbacks', async t => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { value: 'linux' })
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platformDescriptor)
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  // Exercise the alternate-platform resolver without requiring a real Windows system directory.
+  t.mock.method(fsPromises, 'stat', async (path: string) => {
+    assert.match(path, /where\.exe$/iu)
+    return { isFile: () => true }
+  })
+  t.mock.method(fsPromises, 'access', async (path: string) => { assert.match(path, /where\.exe$/iu) })
+  syncBuiltinESMExports()
+  let whereOutput = ''
+  t.mock.method(childProcess.ChildProcess.prototype, 'spawn', function(this: childProcess.ChildProcess, options: { file: string }) {
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    this.stdout = stdout
+    this.stderr = stderr
+    const isWhere = /where\.exe$/iu.test(options.file)
+    assert.ok(isWhere || /powershell\.exe$/iu.test(options.file))
+    process.nextTick(() => {
+      stdout.end(isWhere ? whereOutput : '{}')
+      stderr.end()
+      this.emit('close', 0, null)
+    })
+    return 0
+  })
+  for (const [entries, expected] of [
+    [['magpie.com', 'magpie.exe', 'magpie.cmd'], 'magpie.exe'],
+    [['magpie.com', 'magpie.cmd', 'magpie.bat'], 'magpie.com'],
+    [['magpie.cmd', 'magpie.bat'], 'magpie.cmd'],
+    [['magpie.bat'], 'magpie.bat'],
+    [['C:\\First\\magpie.cmd', 'D:\\Second\\magpie.exe'], 'C:\\First\\magpie.cmd'],
+  ] as const) {
+    whereOutput = entries.map(entry => entry.includes('\\') ? entry : `C:\\Magpie\\${entry}`).join('\r\n')
+    const service = new MagpieInstallDetectionService({
+      platform: 'win32', environment: {}, pathEntries: emptyPath,
+      listDirectory: async () => [], isExecutable: async () => true,
+      runVersion: async () => okVersion('magpie 0.1.1330'),
+    })
+    const detection = await service.detect()
+    assert.equal(detection.command, expected.includes('\\') ? expected : `C:\\Magpie\\${expected}`)
+    assert.equal(detection.source, 'path')
+  }
+})
 
 test('macOS detection follows the login-shell PATH and reports the Homebrew Magpie version', async () => {
   const service = serviceFor({

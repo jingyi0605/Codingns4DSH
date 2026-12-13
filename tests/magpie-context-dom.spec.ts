@@ -35,7 +35,11 @@ class ContextElement extends EventTarget {
   }
   querySelectorAll(selector: string): ContextElement[] {
     return this.children.flatMap(child => {
-      const matches = selector === '[style]' ? child.styleValues.size > 0 : child.selector === selector
+      const matches = selector === '[style]'
+        ? child.styleValues.size > 0
+        : selector === 'button[aria-haspopup="dialog"]'
+          ? child.selector.startsWith('button') && child.attributes.get('aria-haspopup') === 'dialog'
+          : child.selector === selector
       return [...(matches ? [child] : []), ...child.querySelectorAll(selector)]
     })
   }
@@ -761,4 +765,39 @@ test('the native popup stays available until Magpie is ready and is restored whe
   const nativeClick = new Event('click', { cancelable: true })
   trigger.dispatchEvent(nativeClick)
   assert.equal(nativeClick.defaultPrevented, false)
+})
+
+test('Magpie context meter binds to native ContextMeter regardless of CSS module hash without hijacking other dialog buttons', async t => {
+  const { dock, anchor, restore } = setupDom()
+  const turnUsageRoot = new ContextElement('.BI5uFG_root')
+  turnUsageRoot.styleValues.set('anchor-name', '--dsh-turn-usage-1')
+  const turnUsageButton = new ContextElement('button.BI5uFG_trigger')
+  turnUsageButton.setAttribute('aria-haspopup', 'dialog')
+  turnUsageButton.setAttribute('aria-expanded', 'false')
+  turnUsageRoot.append(turnUsageButton)
+  dock.append(turnUsageRoot)
+
+  const desktopContext = nativeContext(dock, 'A6Bq1a')
+  desktopContext.setAttribute('aria-haspopup', 'dialog')
+  desktopContext.parentElement!.styleValues.set('anchor-name', '--dsh-context-r1')
+
+  const rpc = { call: async () => ({ ok: true as const, value: contextValue() }) }
+  const view = createHookRenderer(() => {
+    const output = MagpieContextMeter({ rpc, sessionId: 'desktop-hash-session' })!
+    ;(output as unknown as { ref: { current: ContextElement } }).ref.current = anchor
+    return output
+  }, {}, { checkHookOrder: true })
+  t.after(() => { view.dispose(); restore() })
+  view.render()
+  await setImmediate()
+  view.render()
+
+  const otherClick = new Event('click', { cancelable: true })
+  turnUsageButton.dispatchEvent(otherClick)
+  assert.equal(otherClick.defaultPrevented, false, 'other dialog triggers in the same dock must stay native')
+
+  const contextClick = new Event('click', { cancelable: true })
+  desktopContext.dispatchEvent(contextClick)
+  assert.equal(contextClick.defaultPrevented, true, 'ContextMeter with a different CSS module hash must still open the Magpie panel')
+  assert.equal((portalOf(view.render()).children as ReactElement).props.role, 'dialog')
 })

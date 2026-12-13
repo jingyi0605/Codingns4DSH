@@ -312,8 +312,11 @@ async function resolveCommandPathForPlatform(command: string, platform: NodeJS.P
     const whereExe = `${root}\\System32\\where.exe`
     if (!(await defaultIsExecutable(whereExe, 'win32'))) return null
     const result = await runAsyncCommand(spawnSync, whereExe, [command], { timeout: 3_000, encoding: 'utf8' }).catch(() => null)
-    const hit = `${result?.stdout ?? ''}`.split(/\r?\n/u).map((line) => line.trim()).find((line) => EXECUTABLE_ENTRY.test(line))
-    return hit ?? null
+    const candidates = `${result?.stdout ?? ''}`.split(/\r?\n/u).map((line) => line.trim()).filter((line) => EXECUTABLE_ENTRY.test(line))
+    const first = candidates[0]
+    if (first === undefined) return null
+    const directory = win32.dirname(first).toLowerCase()
+    return candidates.find((line) => win32.dirname(line).toLowerCase() === directory && /\.exe$/iu.test(line)) ?? first
   }
   return null
 }

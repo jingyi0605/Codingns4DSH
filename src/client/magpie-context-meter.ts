@@ -182,6 +182,15 @@ export function MagpieContextMeter({ rpc, sessionId, locale, useSession, useProj
 const hiddenEnhancerStyle: CSSProperties = { display: 'none' }
 
 function findNativeContextTrigger(dock: HTMLElement): HTMLButtonElement | null {
+  for (const root of dock.querySelectorAll<HTMLElement>('[style]')) {
+    if (root.closest('[data-composer-dock]') !== dock
+      || root.closest('[data-codingns-magpie-context-enhancer]') !== null
+      || !root.style.getPropertyValue('anchor-name').startsWith('--dsh-context-')) continue
+    for (const button of root.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')) {
+      if (button.closest('[data-composer-dock]') === dock
+        && button.closest('[data-codingns-magpie-context-enhancer]') === null) return button
+    }
+  }
   for (const button of dock.querySelectorAll<HTMLButtonElement>('button.JObwrW_trigger')) {
     if (button.closest('[data-composer-dock]') === dock
       && button.closest('[data-codingns-magpie-context-enhancer]') === null

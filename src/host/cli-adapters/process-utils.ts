@@ -15,6 +15,8 @@ export type CodingNsChildProcess = ChildProcessByStdio<Writable | null, Readable
 
 interface KillableChild {
   readonly pid?: number | undefined
+  readonly exitCode?: number | null
+  readonly signalCode?: NodeJS.Signals | null
   kill(signal?: number | NodeJS.Signals): boolean
 }
 
@@ -183,8 +185,14 @@ export async function resolveCommandPath(command: string, run: typeof spawnSync 
       .split(/\r?\n/u)
       .map((line) => line.trim())
       .filter((line) => line.length > 0)
-    // where 按 PATH 优先级输出；优先可启动的 exe/cmd/bat，跳过 npm 的无后缀 POSIX shim。
-    if (WINDOWS) return lines.find((line) => isAbsoluteCommand(line) && /\.(?:exe|com|cmd|bat)$/iu.test(line)) ?? null
+    // 保留 where 的 PATH 目录优先级，只在首个目录内优先直接运行 exe。
+    if (WINDOWS) {
+      const candidates = lines.filter((line) => isAbsoluteCommand(line) && /\.(?:exe|com|cmd|bat)$/iu.test(line))
+      const first = candidates[0]
+      if (first === undefined) return null
+      const directory = win32.dirname(first).toLowerCase()
+      return candidates.find((line) => win32.dirname(line).toLowerCase() === directory && /\.exe$/iu.test(line)) ?? first
+    }
     for (const line of lines.reverse()) {
       if (isAbsoluteCommand(line)) return line
     }
@@ -230,14 +238,22 @@ function isAbsoluteCommand(value: string): boolean {
  * 最小进程树清理手段，失败时再回退到 Node 自身的 kill。
  */
 export function terminateChildProcess(child: KillableChild, signal: NodeJS.Signals = 'SIGTERM'): void {
-  if (WINDOWS && typeof child.pid === 'number' && child.pid > 0) {
+  if (WINDOWS && typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0) {
+    let fallbackCalled = false
+    const fallback = (): void => {
+      if (fallbackCalled || child.exitCode != null || child.signalCode != null) return
+      fallbackCalled = true
+      try { child.kill(signal) } catch { /* 进程可能已经退出 */ }
+    }
     try {
       const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3_000, stdio: 'ignore' })
-      killer.on('error', () => undefined)
+      killer.once('error', fallback)
+      killer.once('exit', (code) => { if (code !== 0) fallback() })
       killer.unref()
     } catch {
-      // taskkill 不可用时继续尝试 Node 的兼容终止路径。
+      fallback()
     }
+    return
   }
   try { child.kill(signal) } catch { /* 进程可能已经退出 */ }
 }

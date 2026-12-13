@@ -753,8 +753,10 @@ test('Magpie Host RPCs stay gated until the module setting is enabled', async (t
   assert.equal(managementCalls, 4)
 })
 
-test('Magpie Web starts and stops automatically with the management setting and is disposed with the Host feature', async (t) => {
-  let settings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { magpieManagement: true } }
+for (const enabled of [false, true]) test(`Magpie Web preserves on-demand context across unrelated settings with management initially ${enabled}`, async (t) => {
+  const sessionStore = new CodingNsCliSessionStore()
+  sessionStore.upsert('dsh-session', { adapterId: 'claude-code', modelId: 'magpie/model', providerSessionId: 'provider-session' })
+  let settings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { magpieManagement: enabled }, cliSessions: sessionStore.list() }
   let onSettingsChange: ((value: typeof settings) => void) | undefined
   const calls: string[] = []
   const web = {
@@ -769,7 +771,7 @@ test('Magpie Web starts and stops automatically with the management setting and 
     watch(listener: (value: typeof settings) => void) { onSettingsChange = listener; return () => { onSettingsChange = undefined } },
   } } as never)
   registry.register(createCliAdaptersFeature({
-    registry: new CodingNsCliAdapterRegistry([]),
+    registry: new CodingNsCliAdapterRegistry([], {}, { sessionStore }),
     magpieDetection: { detect: async () => ({
       installed: true,
       platform: 'linux',
@@ -780,18 +782,38 @@ test('Magpie Web starts and stops automatically with the management setting and 
       checkedAt: 'test',
     }) } as never,
     magpieWeb: web as unknown as MagpieWebService,
-    magpieUsage: { async readDashboard() { throw new Error('unused') } } as never,
+    magpieUsage: {
+      async readModelMetadata() { return {} },
+      async readContext() { return { sessionId: 'provider-session' } },
+    } as never,
     magpieManagement: { async readSnapshot() { throw new Error('unused') } } as never,
   }))
   t.after(() => registry.disable('cliAdapters'))
   await registry.start('cliAdapters')
   await new Promise(resolve => setImmediate(resolve))
-  assert.ok(calls.includes('start'))
+  assert.equal(calls.includes('start'), enabled)
 
-  settings = { ...settings, modules: { magpieManagement: false } }
+  const context = table.resolve('magpie/context')!
+  assert.deepEqual(await context.handler(context.action, { sessionId: 'dsh-session' }), { sessionId: 'provider-session' })
+  assert.equal(calls.at(-1), 'start', 'context starts Web even when management is disabled')
+  const beforeSettingsUpdate = [...calls]
+  settings = { ...settings, cliSessions: settings.cliSessions.map(session => ({ ...session, title: 'Updated title' })) }
   onSettingsChange?.(settings)
   await new Promise(resolve => setImmediate(resolve))
-  assert.ok(calls.includes('stop'))
+  assert.deepEqual(calls, beforeSettingsUpdate, 'unrelated settings must neither stop nor restart Web')
+
+  if (!enabled) {
+    settings = { ...settings, modules: { magpieManagement: true } }
+    onSettingsChange?.(settings)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.filter(call => call === 'start').length, 2)
+  }
+
+  settings = { ...settings, modules: { magpieManagement: false } }
+  const stopsBeforeDisable = calls.filter(call => call === 'stop').length
+  onSettingsChange?.(settings)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(calls.filter(call => call === 'stop').length > stopsBeforeDisable)
 
   await registry.disable('cliAdapters')
   assert.equal(calls.at(-1), 'dispose')
