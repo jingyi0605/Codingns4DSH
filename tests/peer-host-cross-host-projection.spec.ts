@@ -751,3 +751,34 @@ test('W=peer A=local reconciles pre-seeded ProjectionStore workingDirectory and 
     resetCrossHostClientStores()
   }
 })
+
+test('orphaned cross-host-cwd scratch workspaces are always hidden from the sidebar even without active bindings', () => {
+  resetCrossHostClientStores()
+  const projection = createPeerHostNativeProjection()
+  const baseSnapshot = {
+    items: [
+      { workspaceId: 'ws-orphan', title: 'fe80ec5c-184d-4fa2-8b7f-32e1e921b9e4', path: 'C:\\Users\\jackson\\.config\\codingns4dsh\\stage0-020\\cross-host-cwd\\fe80ec5c-184d-4fa2-8b7f-32e1e921b9e4', sessionIds: [] },
+      { workspaceId: 'ws-real', title: 'atrust-manager', path: 'C:\\Code\\atrust-manager', sessionIds: ['s-1'] },
+    ],
+    archivedSessionIds: [],
+  }
+  const store = {
+    listeners: new Set<() => void>(),
+    getSnapshot() { return baseSnapshot },
+    subscribe(listener: () => void) {
+      this.listeners.add(listener)
+      return () => { this.listeners.delete(listener) }
+    },
+  }
+  const fakeUiContext = {
+    get(name: string) { return name === 'workspaces' ? { list: store } : undefined },
+  }
+  const dispose = installPeerHostNativeStoreProjection({ uiContext: fakeUiContext, projection })
+  try {
+    const merged = store.getSnapshot() as { items: Array<{ workspaceId: string }> }
+    assert.deepEqual(merged.items.map((w) => w.workspaceId), ['ws-real'])
+  } finally {
+    dispose()
+    resetCrossHostClientStores()
+  }
+})

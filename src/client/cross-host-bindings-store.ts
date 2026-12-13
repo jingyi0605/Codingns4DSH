@@ -163,6 +163,7 @@ export function getCrossHostBinding(uiSessionId: string): CrossHostSessionBindin
 export function isHiddenCrossHostScratchWorkspace(workspaceId: string, workspacePath?: string): boolean {
   if (hiddenScratchWorkspaceIds.has(workspaceId) || localHiddenWorkspaceIds.has(workspaceId)) return true
   if (typeof workspacePath === 'string' && workspacePath.trim() !== '') {
+    if (/[\\/]cross-host-cwd[\\/]/iu.test(workspacePath)) return true
     return localHiddenWorkspacePaths.has(normalizeComparablePath(workspacePath))
   }
   return false

@@ -306,7 +306,12 @@ function applyCrossHostWorkspaceProjection(
   readonly archivedSessionIds: readonly string[] | undefined
   readonly archivedChanged: boolean
 } {
-  if (bindings.length === 0 && !hasHiddenCrossHostLocalResources()) {
+  const hasScratchPath = items.some((item) => {
+    const rec = asRecord(item)
+    const wsPath = typeof rec?.path === 'string' ? rec.path : undefined
+    return wsPath !== undefined && /[\\/]cross-host-cwd[\\/]/iu.test(wsPath)
+  })
+  if (bindings.length === 0 && !hasHiddenCrossHostLocalResources() && !hasScratchPath) {
     return { items, archivedSessionIds: undefined, archivedChanged: false }
   }
   const boundSessionIds = new Set(bindings.map((b) => b.uiSessionId))
