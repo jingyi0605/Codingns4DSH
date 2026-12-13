@@ -58,6 +58,8 @@ type PrimitiveExports = typeof primitives & {
   readonly IconNowrapFillRegular?: IconComponent
   readonly IconTrashOutlineRegular?: IconComponent
   readonly IconTrashOutlineMedium?: IconComponent
+  readonly IconTerminalOutlineRegular?: IconComponent
+  readonly IconTerminalOutlineMedium?: IconComponent
   readonly ShortcutKeys?: ShortcutKeysComponent
 }
 
@@ -117,6 +119,56 @@ export function resolveTrashIcon(): IconComponent {
   const value = primitives as PrimitiveExports
   return value.IconTrashOutlineRegular ?? value.IconTrashOutlineMedium ?? TrashOutlineIcon
 }
+
+export function resolveTerminalIcon(): IconComponent {
+  const value = primitives as PrimitiveExports
+  return value.IconTerminalOutlineRegular ?? value.IconTerminalOutlineMedium ?? TerminalOutlineIcon
+}
+
+function TerminalOutlineIcon({ size = 16, className }: { readonly size?: number; readonly className?: string }) {
+  return createElement('svg', {
+    width: size, height: size, className, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true, focusable: false,
+    stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+  },
+  createElement('rect', { x: 1.75, y: 2.5, width: 12.5, height: 11, rx: 2 }),
+  createElement('path', { d: 'M4.75 6.25 7 8 4.75 9.75M8.25 10h3' }))
+}
+
+export interface DshTerminalBlockLabels {
+  readonly commandLine: (line: number) => string
+  readonly signal: (signal: string) => string
+  readonly exitCode: (exitCode: number) => string
+  readonly noExitCode: string
+  readonly running: string
+  readonly failed: string
+  readonly done: string
+  readonly copy: string
+  readonly copied: string
+  readonly noOutput: string
+  readonly collapseAria: string
+  readonly collapse: string
+  readonly expandAria: (hidden: number) => string
+  readonly expand: (hidden: number) => string
+}
+
+export interface DshTerminalBlockProps {
+  readonly command: string
+  readonly output?: string
+  readonly running?: boolean
+  readonly copyText?: string
+  readonly runStateDot?: boolean
+  readonly maxLines?: number
+  readonly labels: DshTerminalBlockLabels
+}
+
+/** Native DSH TerminalBlock when exported by the host runtime, with a clean monospace fallback for older DSH versions. */
+export const DshTerminalBlock: ComponentType<DshTerminalBlockProps> =
+  ((primitives as { readonly TerminalBlock?: ComponentType<DshTerminalBlockProps> }).TerminalBlock)
+  ?? function FallbackTerminalBlock({ command, output, labels }: DshTerminalBlockProps) {
+    return createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, fontFamily: 'var(--dsw-font-family-mono, monospace)' } },
+      createElement('code', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: 0.9 } }, `$ ${command}`),
+      createElement('pre', { style: { margin: 0, maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: output ? 1 : 0.65 } }, output || labels.noOutput))
+  }
 
 function TrashOutlineIcon({ size = 14, className }: { readonly size?: number; readonly className?: string }) {
   return createElement('svg', { width: size, height: size, className, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true, focusable: false,

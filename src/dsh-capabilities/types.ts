@@ -32,6 +32,7 @@ export type DshCapabilityId =
   | 'conversation.interaction-translation'
   | 'conversation.message-presentation'
   | 'conversation.user-text'
+  | 'session.panel-activities'
   | 'sidebar.right'
   | 'sidebar.global-panel'
   | 'ui.context-menu'

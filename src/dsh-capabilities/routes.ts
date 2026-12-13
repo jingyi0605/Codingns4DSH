@@ -6,6 +6,11 @@ import { createTerminalSharingBridge, supportsTerminalSharing } from './client/t
 import { createInteractionPresentationBridge, supportsInteractionPresentation } from './client/interaction-presentation-adapter.js'
 import { supportsFactoryMessagePresentation, createFactoryMessagePresentation } from './client/message-presentation-adapter.js'
 import { createUserTextBridge, supportsUserText } from './client/user-text-adapter.js'
+import {
+  createSessionPanelActivitiesAdapter,
+  supportsLegacySessionActivities,
+  supportsSessionPanelActivities,
+} from './client/session-panel-activities-adapter.js'
 import { createSessionModelSelectionAdapter, supportsSessionModelSelection } from './host/session-model-selection-adapter.js'
 import { createSessionCompactionAdapter, supportsSessionCompaction } from './host/session-compaction-adapter.js'
 import { createExternalCompactionPressureAdapter, supportsExternalCompactionPressure } from './host/external-compaction-pressure-adapter.js'
@@ -119,6 +124,10 @@ export function createDshCapabilityRegistry(
     add({ id: 'conversation-user-text-022', capability: 'conversation.user-text', supportedDsh: '>=0.2.2-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.2-alpha.2',
       detect: ctx => supportsUserText({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }),
       create: ctx => createUserTextBridge({ slots: read(ctx, 'slots'), uiConversation: read(ctx, 'uiConversation') }) })
+    add({ id: 'session-panel-activities-030', capability: 'session.panel-activities', supportedDsh: '>=0.3.0-alpha.1', runtime, priority: 20, status: 'supported', introducedIn: '0.3.0-alpha.1',
+      detect: supportsSessionPanelActivities, create: ctx => createSessionPanelActivitiesAdapter(ctx, 'sessionPanelActivities') })
+    add({ id: 'session-panel-activities-023', capability: 'session.panel-activities', supportedDsh: '>=0.2.3-alpha.1 <=0.2.3-alpha.4', runtime, priority: 10, status: 'deprecated', replacement: 'session.panel-activities', introducedIn: '0.2.3-alpha.1', removableAfter: '0.4.0-0',
+      detect: supportsLegacySessionActivities, create: ctx => createSessionPanelActivitiesAdapter(ctx, 'sessionActivities') })
     add({ id: 'interaction-presentation-021', capability: 'conversation.interaction-translation', supportedDsh: range020, runtime, priority: 10,
       status: 'supported', introducedIn: '0.2.0-rc.2', detect: ctx => supportsInteractionPresentation({ slots: read(ctx, 'slots') }), create: createInteractionPresentationBridge })
     addDsh020ClientRoutes(add, range020, facts)
