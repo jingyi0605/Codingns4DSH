@@ -214,7 +214,7 @@ test('Codex 订阅快照映射重置次数、到期明细与点数余额', async
       { id: 'RateLimitResetCredit_1', expiresAt: 1_784_000_000, title: 'Rate-limit reset', description: null },
     ])
     assert.deepEqual(usage?.credits, { hasCredits: true, unlimited: false, balance: '123.45' })
-    assert.deepEqual(methods, ['initialize', 'account/rateLimits/read'])
+    assert.deepEqual(methods, ['initialize', 'account/rateLimits/read', 'account/read'])
   })
 })
 

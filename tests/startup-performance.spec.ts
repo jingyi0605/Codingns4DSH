@@ -95,13 +95,15 @@ test('PeerHost 启动不等待远端，停用取消请求且迟到响应不再�
   try {
     assert.equal(start, undefined, '慢远端不能阻塞 FeatureRegistry 后续模块')
     await tick()
-    assert.deepEqual(calls, ['peerHost/aggregate'])
+    // 聚合、跨 Host 绑定与候选主机并行发出，避免慢远端拖慢页面重载后的会话恢复。
+    const startupCalls = ['peerHost/aggregate', 'peerHost/listCrossHostBindings', 'peerHost/agentHosts']
+    assert.deepEqual(calls, startupCalls)
     const refresh = requestPeerHostAggregateRefresh()
     for (const dispose of disposers.reverse()) dispose()
     assert.equal(signal?.aborted, true)
     release({ ok: true, value: [] })
     await refresh
-    assert.deepEqual(calls, ['peerHost/aggregate'])
+    assert.deepEqual(calls, startupCalls)
     assert.equal(requestPeerHostAggregateRefresh(), undefined)
   } finally {
     release({ ok: true, value: [] })

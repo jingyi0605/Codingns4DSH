@@ -87,7 +87,11 @@ for (const adapterId of ['codex', 'opencode']) {
       const history: CodingNsCliMessage[] = [original]
       for (const messages of [[original], [completion]]) {
         const assembly = { sections: [{ name: 'host', text: 'Host instructions' }], tools: [] }
-        assert.equal(await hooks.get('system-prompt/assemble')(assembly, { agent }, async () => assembly), assembly)
+        // DSH 0.3 要求每个提示词段带有限数值 order；适配器会补齐缺省值，但不能增删段落或工具。
+        assert.deepEqual(
+          await hooks.get('system-prompt/assemble')(assembly, { agent }, async () => assembly),
+          { sections: [{ name: 'host', order: 9000, text: 'Host instructions' }], tools: [] },
+        )
         const decision = await hooks.get('agent/pre-step')({ agent, messages }, async () => ({ kind: 'enter', messages }))
         assert.equal(decision.kind, 'enter')
         if (messages[0] === completion) history.push({ role: 'assistant', content: 'Waiting for teammate' }, completion)
