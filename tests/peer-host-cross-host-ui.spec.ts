@@ -4,13 +4,22 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
 import type { CrossHostAgentHostOption, CrossHostSessionBinding } from '../src/shared/contracts/cross-host-agent.js'
-import { registerCrossHostAgentSwitcher, useCrossHostAgentHost } from '../src/client/cross-host-agent-selector.js'
+import {
+  clearAgentMenuReopen,
+  markAgentMenuReopen,
+  registerCrossHostAgentSwitcher,
+  shouldReopenAgentMenu,
+  useCrossHostAgentHost,
+  type CrossHostAgentHostState,
+} from '../src/client/cross-host-agent-selector.js'
 import { AgentSlot } from '../src/client/cli-slots.js'
 import {
+  isCrossHostBlankSession,
   resetCrossHostClientStores,
   setCrossHostAgentHosts,
   setCrossHostBindings,
 } from '../src/client/cross-host-bindings-store.js'
+import { refreshPeerHostNativeSessions } from '../src/client/peer-host-native-store-projection.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from '../src/client/locale.js'
 import {
   PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE,
@@ -213,6 +222,190 @@ test('AgentSlot shows the adapter name in the Peerhost color when the Agent runs
     assert.doesNotMatch(localHtml, /codingns4dsh-agent-label" style="[^"]*color:/)
   } finally {
     disposeSwitcher()
+    resetCrossHostClientStores()
+    if (originalDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
+    else Object.defineProperty(globalThis, 'document', originalDocument)
+  }
+})
+
+test('切换 Peerhost 会在目标会话打上「重新展开 Agent 下拉」标记并跳转，用户关闭后标记失效', async () => {
+  resetCrossHostClientStores()
+  clearAgentMenuReopen()
+  const created: CrossHostSessionBinding = {
+    bindingId: 'b-new',
+    agentHostId: 'peer-1',
+    agentSessionId: 'agent-sess',
+    agentScratchWorkspaceId: 'scratch',
+    agentScratchCwd: '/tmp/scratch',
+    uiSessionId: createVirtualSessionId('peer-1', 'agent-sess'),
+    workspaceHostId: 'local',
+    workspaceId: 'ws-local',
+    workspacePath: '/srv/app',
+    workspacePlatform: 'linux',
+    workspaceAnchorSessionId: 'anchor',
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const requests: unknown[] = []
+  const navigated: string[] = []
+  const disposeSwitcher = registerCrossHostAgentSwitcher({
+    management: { async createCrossHostSession(input) { requests.push(input); return created } },
+    resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
+    onNavigateSession: (id) => { navigated.push(id) },
+  })
+  try {
+    setCrossHostAgentHosts([
+      { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
+      { hostId: 'peer-1', displayName: 'Linux Dev', status: 'ready', supportsCrossHost: true },
+    ])
+    let captured: CrossHostAgentHostState | null = null
+    const Probe = (): ReturnType<typeof createElement> => {
+      captured = useCrossHostAgentHost('sess-1', locale)
+      return createElement('span')
+    }
+    renderToStaticMarkup(createElement(Probe))
+    assert.ok(captured !== null)
+    await (captured as CrossHostAgentHostState).select('peer-1')
+
+    assert.equal(requests.length, 1)
+    assert.deepEqual(navigated, [created.uiSessionId])
+    assert.equal(isCrossHostBlankSession(created.uiSessionId), true)
+    assert.equal(shouldReopenAgentMenu(created.uiSessionId), true)
+    assert.equal(shouldReopenAgentMenu('sess-1'), false)
+    clearAgentMenuReopen()
+    assert.equal(shouldReopenAgentMenu(created.uiSessionId), false)
+  } finally {
+    disposeSwitcher()
+    clearAgentMenuReopen()
+    resetCrossHostClientStores()
+  }
+})
+
+test('switching PeerHost forces native session refresh past cooldown and navigates via uiWorkspace.openSession', async () => {
+  resetCrossHostClientStores()
+  clearAgentMenuReopen()
+  const created: CrossHostSessionBinding = {
+    bindingId: 'b-open-native',
+    agentHostId: 'peer-1',
+    agentSessionId: 'agent-sess-native',
+    agentScratchWorkspaceId: 'scratch-native',
+    agentScratchCwd: '/tmp/scratch-native',
+    uiSessionId: createVirtualSessionId('peer-1', 'agent-sess-native'),
+    workspaceHostId: 'local',
+    workspaceId: 'ws-local',
+    workspacePath: '/srv/app',
+    workspacePlatform: 'linux',
+    workspaceAnchorSessionId: 'anchor',
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  let refreshCalls = 0
+  let knownIds: string[] = ['sess-1']
+  const opened: string[] = []
+  const fakeUiContext = {
+    get(name: string): unknown {
+      if (name === 'sessions') {
+        return {
+          list: {
+            getSnapshot: () => ({
+              ids: knownIds,
+              byId: Object.fromEntries(knownIds.map((id) => [id, { id, blank: true }])),
+            }),
+            subscribe: () => () => undefined,
+          },
+          async refresh(): Promise<void> {
+            refreshCalls += 1
+            // Simulate a coalesced stale refresh on the 2nd call; the 3rd follow-up pull brings in the new session.
+            if (refreshCalls >= 3) knownIds = ['sess-1', created.uiSessionId]
+          },
+        }
+      }
+      if (name === 'uiWorkspace') {
+        return {
+          openSession(target: string): void {
+            // Mirror DSH sessions.retain precondition: target must already be in sessions.list.
+            assert.ok(knownIds.includes(target), `expected ${target} to be refreshed before openSession`)
+            opened.push(target)
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  const disposeSwitcher = registerCrossHostAgentSwitcher({
+    management: { async createCrossHostSession() { return created } },
+    uiContext: fakeUiContext,
+    resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
+  })
+  try {
+    setCrossHostAgentHosts([
+      { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
+      { hostId: 'peer-1', displayName: 'Linux Dev', status: 'ready', supportsCrossHost: true },
+    ])
+    // Prime the 5-second throttle before switching hosts.
+    await refreshPeerHostNativeSessions(fakeUiContext as never)
+    assert.equal(refreshCalls, 1)
+
+    let captured: CrossHostAgentHostState | null = null
+    const Probe = (): ReturnType<typeof createElement> => {
+      captured = useCrossHostAgentHost('sess-1', locale)
+      return createElement('span')
+    }
+    renderToStaticMarkup(createElement(Probe))
+    assert.ok(captured !== null)
+    await (captured as CrossHostAgentHostState).select('peer-1')
+
+    assert.equal(refreshCalls, 3)
+    assert.deepEqual(opened, [created.uiSessionId])
+    assert.equal(isCrossHostBlankSession(created.uiSessionId), true)
+  } finally {
+    disposeSwitcher()
+    clearAgentMenuReopen()
+    resetCrossHostClientStores()
+  }
+})
+
+test('带重新展开标记的会话直接展开 Agent 下拉：标题右侧是主机按钮，新会话的 Agent 目录到达前显示加载中', () => {
+  resetCrossHostClientStores()
+  clearAgentMenuReopen()
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      querySelector: () => null,
+      createElement: () => ({ dataset: {}, textContent: '' }),
+      head: { appendChild: () => undefined },
+    },
+  })
+  const disposeSwitcher = registerCrossHostAgentSwitcher({
+    management: { async createCrossHostSession(): Promise<CrossHostSessionBinding> { throw new Error('unexpected') } },
+    resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
+  })
+  try {
+    setCrossHostAgentHosts([
+      { hostId: 'local', displayName: 'Local', status: 'ready', supportsCrossHost: true },
+      { hostId: 'peer-1', displayName: 'Linux Dev', color: '#10b981', status: 'ready', supportsCrossHost: true },
+    ])
+    const sessionId = createVirtualSessionId('peer-1', 'fresh')
+    markAgentMenuReopen(sessionId)
+    const rpc = { call: async () => ({ ok: false, error: { code: 'E', message: 'stub' } }) }
+    const html = renderToStaticMarkup(createElement(AgentSlot, {
+      sessionId,
+      rpc: rpc as never,
+      locale: locale as never,
+      useSession: (selector: (value: never) => unknown) => selector({ sessionId, blank: true, running: false } as never),
+    } as never))
+
+    assert.match(html, /role="menu"/)
+    assert.match(html, /<button[^>]*data-codingns-cross-host-heading="peer-1"[^>]*>/)
+    assert.match(html, /color:#10b981[^>]*>Linux Dev/)
+    assert.match(html, /正在加载 Agent…/)
+    // 主机弹层默认收起，列表只在点击主机按钮后弹出。
+    assert.doesNotMatch(html, /data-codingns-cross-host-popover/)
+    assert.doesNotMatch(html, /data-cross-host-option/)
+  } finally {
+    disposeSwitcher()
+    clearAgentMenuReopen()
     resetCrossHostClientStores()
     if (originalDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
     else Object.defineProperty(globalThis, 'document', originalDocument)

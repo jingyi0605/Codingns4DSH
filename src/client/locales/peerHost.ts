@@ -93,6 +93,7 @@ export const en: Record<string, string> = {
   'peerHost.crossHostUpgradeHint': 'Upgrade plugin to support cross-host Agent',
   'peerHost.crossHostOfflineHint': 'Host unavailable',
   'peerHost.crossHostSwitching': 'Switching…',
+  'peerHost.crossHostAgentsLoading': 'Loading Agents…',
   'peerHost.crossHostAdapterUnsupported': 'Unsupported cross-host',
 }
 
@@ -185,5 +186,6 @@ export const zh: Record<string, string> = {
   'peerHost.crossHostUpgradeHint': '请升级目标 Host 插件以支持跨 Host',
   'peerHost.crossHostOfflineHint': '主机暂不可用',
   'peerHost.crossHostSwitching': '切换中…',
+  'peerHost.crossHostAgentsLoading': '正在加载 Agent…',
   'peerHost.crossHostAdapterUnsupported': '不支持跨 Host',
 }
