@@ -2,10 +2,10 @@
 
 # CodingNS for DeepSeek Harness
 
-**在 DSH 中使用多种编程 Agent、管理项目、与智能助理交流，并随时远程访问工作台。**
+**在 DSH 中使用 17 种编程 Agent、管理项目与多台 Host，并随时远程访问工作台。**
 
 [![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm)](https://www.npmjs.com/package/@jingyi0605/codingns4dsh)
-[![DSH compatibility](https://img.shields.io/badge/DSH-0.2.1--rc.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH compatibility](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--alpha.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.9-3C873A?logo=node.js&logoColor=white)](https://nodejs.org)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 
@@ -45,12 +45,15 @@ CodingNS 工作台把会话、Agent 选择器与右侧 Git 面板放在同一界
 
 ## 这是什么
 
-**Codingns4DSH** 是 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 的扩展插件，把多种编程 Agent、项目工具和智能助理整合到同一个工作台。所有模块都可以在 **设置 → Codingns4DSH** 中管理。
+**Codingns4DSH** 是 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 的扩展插件，把多种编程 Agent、项目工具、多台 Host 和云电脑整合到同一个工作台。所有模块都可以在 **设置 → Codingns4DSH** 中管理。
 
 | 模块 | 能做到什么 | 默认 |
 | --- | --- | :---: |
-| **外部 Agent 集成** | 在 DSH 内使用多种编程 Agent，切换模型并查看执行过程 | 开 |
-| **工作区会话增强** | 识别会话所属 Agent，管理归档会话，优化自动标题，查看订阅与用量 | 关 |
+| **外部 Agent 集成** | 在 DSH 内使用 17 种编程 Agent，切换模型、查看执行过程，并把任务委派给其他 Agent | 开 |
+| **自定义 Agent 角色** | 给 Agent 设定名称、头像和长期指令，在对话、委派与团队中按角色使用 | 开 |
+| **凭据管理** | 在 Host 上保存用户名、密码和 API Key，按需交给外部 Agent 使用，不进入对话 | 开 |
+| **工作区会话增强** | 识别会话所属 Agent，管理归档会话，优化自动标题，查看订阅与用量，永久删除会话（需单独开启） | 关 |
+| **会话翻译** | 为选定的外部 Agent 翻译请求、思考与回复 | 关 |
 | **移动端访问增强** | 手机布局、侧栏手势、添加到主屏幕与通知 | 开 |
 | **终端强化** | 使用持久终端，自定义终端外观 | 关 |
 | **局域网访问 DSH** | 让同一网络的其他设备访问工作台 | 入口常驻 |
@@ -60,10 +63,13 @@ CodingNS 工作台把会话、Agent 选择器与右侧 Git 面板放在同一界
 | **Git 仓库管理** | 查看改动、暂存、提交、切换分支与浏览历史 | 开 |
 | **文件管理增强** | 创建、编辑、重命名、移动、复制和删除文件 | 关 |
 | **工作区 MCP 与 Webhook** | 让本机 Agent 提交会话消息、管理排队顺序、查看工作区文件与 Git，并接收会话通知。参见 [接入说明](SKILL.md)和[变更记录](docs/开发记录/20261119-工作区MCP与OutcomeGo接入变更.md) | 关 |
-| **PeerHost 聚合工作台** | 在当前工作台使用其他 DSH Host 的工作区与会话 | 关 |
-| **全局智能助理（测试中）** | 文字与语音交流、了解项目进展、跟进任务、自定义形象 | 关 |
+| **PeerHost 聚合工作台** | 在当前工作台使用其他 DSH Host 的工作区与会话，并让任意一台 Host 的 Agent 处理另一台 Host 的工作区 | 关 |
+| **云电脑** | 给 Agent 一台带桌面、浏览器和终端的隔离电脑，你可以随时旁观或接管 | 关 |
+| **Magpie 管理** | 在侧栏查看 Magpie 网关的用量、请求、提供商与路由 | 关 |
 
 Agent、终端和项目文件在运行 DSH 的电脑（Host）上处理；浏览器提供统一操作界面，远程访问按需开启。
+
+> **全局智能助理已独立成单独插件**（包名 `@jingyi0605/dsh-global-assistant`），不再随本插件提供。升级后设置中不再有对应模块。
 
 ---
 
@@ -71,7 +77,11 @@ Agent、终端和项目文件在运行 DSH 的电脑（Host）上处理；浏览
 
 安装并登录对应 Agent 后，Codingns4DSH 会自动检测并接入；内置 **DeepSeek Harness** Agent 仍可使用。你可以在同一界面选择模型、查看流式回复，并使用各 Agent 提供的会话续接、工具调用和思考强度设置。
 
-在 **设置 → Codingns4DSH → 外部 Agent 集成 → 代理列表** 中，可以切换本机 Host 和已登记的 PeerHost，查看安装状态、版本、命令路径与模型详情，并重新检测单个或全部 Agent。远端查询需要开启 PeerHost 模块并连接局域网 Host；远端启用状态只读，启用设置在所属 Host 管理。
+在 **设置 → Codingns4DSH → 外部 Agent 集成 → 代理列表** 中，可以切换本机 Host 和已登记的 PeerHost，查看安装状态、版本、命令路径与模型详情，并重新检测单个或全部 Agent。远端查询需要开启 PeerHost 模块并连接局域网 Host；远端启用状态只读，启用设置在所属 Host 管理。未安装的 Agent 可以直接在列表里安装或更新。
+
+<div align="center">
+  <img width="70%" src="assets/screenshots/agent-list.jpg" alt="外部 Agent 列表：安装状态、版本、检查更新与启用开关">
+</div>
 
 下表列出部分主要能力，具体支持取决于 Agent 及其版本。Skill 指可复用的技能，插话指在执行过程中追加消息。
 
@@ -95,6 +105,8 @@ Agent、终端和项目文件在运行 DSH 的电脑（Host）上处理；浏览
 | **Qoder CN** | 权限确认、提问、思考强度 | CodexHost 上游贡献者：[gy212](https://github.com/gy212)、[BytePioneer-AI（ChongWen）](https://github.com/BytePioneer-AI)<br>PR #289 合并 [8926130](https://github.com/BytePioneer-AI/codex-host/commit/8926130af1426a467747b66d8d2dbf68f7764a7b) |
 | **Antigravity** | 会话续接、工具调用、思考强度、原生工具审批 | agy 支持「默认」「自动接受编辑」「规划」和「完全访问」。新建普通 agy 会话自动沿用上次选择。完全访问会免确认执行命令和文件操作。<br>CodexHost 上游贡献者：[gy212](https://github.com/gy212)<br>首次适配 [ed4e785](https://github.com/BytePioneer-AI/codex-host/commit/ed4e785116642eafc08e4186e92e83f3816c7765) |
 
+另有 **豆包 App**（实验性）：直接连接已安装并登录的豆包桌面应用，支持快速对话、专家思考、云端工作任务和续聊。目前只在 macOS 上完成实测，Windows 尚待验收；暂不支持附件上传和用量查询。
+
 Agent 的安装与登录由各自工具完成。适配细节见[外部 Agent 文档](specs/spec007.1-外部Agent适配器扩展/README.md)。
 
 Windows 上，插件会在查询 Antigravity 模型或执行对话时自动在后台运行官方 `agy update`，Host 运行期间同一安装最多每 15 分钟检查一次，避开原生后台更新器的终端闪窗问题。下载、校验和安装仍由 agy 完成；显式设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 时不自动更新。macOS/Linux 保留 agy 原生自动更新。
@@ -109,7 +121,12 @@ ZCode 模型菜单区分个人／团队 Coding Plan 与 Start Plan，同名模�
 
 ### 外部 Agent 集成
 
-选择 Agent 和模型即可开始编程，回复、工具调用、权限确认与提问直接显示在 DSH 对话中。模型与思考强度按 Agent 记忆，也可将任务委派给其他已接入的 Agent。
+选择 Agent 和模型即可开始编程，回复、工具调用、权限确认与提问直接显示在 DSH 对话中。模型与思考强度按 Agent 记忆。
+
+- **委派**：在输入框输入 `#` 或 `/委派` 选择目标，用自然语言描述任务，当前 Agent 会拆分后交给其他已接入的 Agent。委派以带状态的任务卡片显示，同一会话可反复委派给同一个 Agent，重启后仍可接着用。
+- **团队协作**：外部 Agent 可以作为 DSH 团队成员或团队 Lead 参与协作，由 DSH 负责成员、任务和权限。
+- **后台任务与终端任务**：Claude Code 启动的后台任务结束后，会话会自动收到后续回复；Agent 正在运行的后台与终端任务会显示在环境卡片里，可实时查看输出并随时停止。
+- **会话分叉**：Pi、Codex、Claude Code 和 Command Code 支持从某一轮分叉出新会话。
 
 在 DSH `>=0.2.1-rc.5` 中，Codex 和 Claude Code 会话可在空闲时执行 `/compact`（不带参数），压缩对应 Agent 已建立的原生会话。Codex 等待原生压缩完成通知；Claude Code 恢复原会话执行原生命令，并区分实际压缩与“消息不足”等未压缩结果。命令不会新建对话、提交普通总结提示或替换 DSH 展示的历史。内置 DSH Agent 继续使用 DSH 自身的压缩机制；其他外部 Agent 尚未通过此入口接入原生压缩。
 
@@ -130,6 +147,10 @@ ZCode 模型菜单区分个人／团队 Coding Plan 与 Start Plan，同名模�
 
 通过 Agent 图标快速识别会话，访问归档记录，隐藏或恢复工作区。支持的 Agent 可查看订阅额度、重置时间、用量和费用，便于掌握使用情况。
 
+环境卡片底部为每个订阅显示一个余量圆环，鼠标悬停立即弹出该订阅的额度、套餐、账号与余额；点开可查看完整详情。Claude Code 会显示订阅等级与各模型的周额度分组。
+
+在设置中开启「永久删除会话」后，会话右键菜单会出现「删除会话」，只对本机会话生效。有子代理或仍在运行的会话会被拒绝，删除过程中断电或重启也会自动补完清理。
+
 <div align="center">
   <table>
     <tr>
@@ -146,19 +167,53 @@ ZCode 模型菜单区分个人／团队 Coding Plan 与 Start Plan，同名模�
 DSH 原生会话的翻译默认关闭，可在会话模型选择菜单中开启「翻译对话」。开启后，请求在发送前翻译，思考与回复在界面中显示译文；AI 原文保留在历史中，翻译详情可查看原文、译文及实际发送文本。
 
 
-### 全局智能助理（测试中）
+### 自定义 Agent 角色
 
-创建自己的助理，自定义名称、性格、模型与形象，从侧栏或悬浮形象进入同一工作台。
+给 Agent 建一个“角色”：设置名称、头像和长期指令，比如“代码审查员”“测试工程师”。角色可以在设置里创建和编辑，头像可用内置图、上传图片，或让 AI 生成。
 
-- **连续交流**：文字和实时语音共用历史，切换输入方式后可继续追问。
-- **项目跟进**：了解所选项目的进展，查询会话内容，并按你的要求发送跟进消息。
-- **联网查询**：通过已配置的 DSH 搜索服务查询天气、新闻等实时信息。
-- **附件交流**：发送图片和文本文件，结合材料提问；图片理解需要视觉模型。
-- **形象与声音**：使用内置或第三方形象，自定义头像和音色；通话支持字幕、静音与收起悬浮。
-- **会话提醒**：悬浮气泡提示会话完成、出错、提问与审批；顶部「一键清理」清掉堆积的会话通知（完成与出错），仍有效的提问与审批保留展示等待响应，DSH 会话自身的未读与待处理状态不受影响。
-- **通知已读联动**：从任意入口打开对应会话，自动标记匹配通知已读；本地与 PeerHost 会话按 Host、工作区和会话身份隔离。实现见 [通知联动会话已读实现记录](docs/开发记录/20261011-通知联动会话已读实现记录.md)。
+- **对话中使用**：新建会话时选择角色，角色指令会随会话一起交给 Agent。
+- **委派与团队**：在输入框用 `@角色` 把任务交给对应角色；DSH 团队里也可以按角色创建成员。
+- **Agent 自己改角色要你点头**：Agent 可以查询角色，想修改时会弹出确认窗，并列出修改前后的差异，由你批准。
 
-默认使用浏览器语音播报，可选本地 MOSS 语音。助理负责交流与管理，不直接执行命令或修改代码。
+### 凭据管理
+
+在 Host 上保存用户名、密码、API Key 等机密，供外部 Agent 运行命令时使用。机密值加密保存在 Host，不会回显到页面，也不会进入模型、对话记录或日志。
+
+在输入框用 `/` 或 `+` 选择已保存的凭据，Host 会在这一轮开始前，把选中的字段作为环境变量交给 Agent 进程。设置菜单中有独立的「凭据管理」入口，可以添加、编辑和删除。
+
+<div align="center">
+  <img width="60%" src="assets/screenshots/credentials-add.jpg" alt="添加凭据：名称与用户名、令牌字段，值以掩码显示">
+</div>
+
+### 云电脑
+
+给 Agent 一台自己的电脑：独立的 Docker 容器，自带桌面、浏览器、终端和文件管理器。Agent 可以在里面打开网页、运行命令、读写文件，不会碰到你本机的环境。
+
+- **旁观与接管**：从左下角账户菜单打开「云电脑管理」，实时查看桌面；Agent 工作时画面只读，点「接管控制」即可自己动手，Agent 的写入会立即停止。同一时间只有一个操作者能写入，避免互相抢鼠标。
+- **多台云电脑**：用地址、端口和配对码添加，可设默认机、编辑与删除；支持多个桌面会话和实时缩略图，手机上可使用画中画。
+- **快照**：可创建、跳转和删除快照，回到之前的软件与文件状态。
+- **适用 Agent**：原生 DSH Agent 和已接入桥接的外部 Agent 都能使用，不需要开启子代理。
+- **部署与升级**：可在管理页一键在本机用 Docker 安装、升级或回滚，也可复制命令到远端服务器部署。镜像为 `ghcr.io/jingyi0605/codingns4dsh-cloud-computer`，自行构建见 [docker/cloud-computer](docker/cloud-computer/)。
+
+<div align="center">
+  <img width="90%" src="assets/screenshots/cloud-computer.jpg" alt="云电脑管理：Agent 正在云电脑浏览器中操作，用户可旁观或接管">
+</div>
+
+实现与验证见 [云电脑实现记录](docs/开发记录/20261211-云电脑容器与Agent操控实现记录.md)。
+
+### Magpie 管理
+
+如果你使用 Magpie 作为模型网关，可启用该模块，在 DSH 侧栏「插件」下方看到「Magpie 管理」页面：
+
+- **总览与用量**：按今天、近 7 天、近 30 天查看 Token、请求数、费用、输出速度和首字耗时，并按 Agent、模型、会话汇总。
+- **提供商与路由**：查看并开关提供商、调整账号参与路由的方式、编辑路由组的模型顺序与粘性策略；影响已有 Agent 的改动会先让你确认。
+- **会话上下文**：走 Magpie 的会话，输入框旁的上下文面板会显示 Magpie 记录的分类占用与缓存情况；其他会话不受影响。
+
+页面由 Host 自动启动一个仅本机可访问的 Magpie Web 服务，无需手动配置访问密钥。
+
+<div align="center">
+  <img width="90%" src="assets/screenshots/magpie-dashboard.jpg" alt="Magpie 管理：Token、缓存、请求总览与按 Agent、按模型统计">
+</div>
 
 ### 终端与日志分享
 
@@ -190,6 +245,8 @@ DSH 原生会话的翻译默认关闭，可在会话模型选择菜单中开启�
 ### PeerHost 多 Host 工作区
 
 将局域网中的其他 DSH Host 加入当前工作台，统一访问远端工作区、会话、文件、Git 和终端。各 Host 保持独立，单个远端断开不会影响本地工作。当前不支持通过中转服务聚合 PeerHost。
+
+**跨 Host 调用 Agent**：新建会话时，可在 Agent 下拉顶部的主机栏选择由哪台 Host 的 Agent 来处理。工作区在 Host A、Agent 在 Host B 也可以：对话、模型和登录状态用 B 的，文件、Git、终端和调试面板，以及 Agent 读写文件、搜索、执行命令，仍然作用在工作区所在的 A。本机或任意 PeerHost 的工作区，都可以搭配本机或任意 PeerHost 的 Agent；会话首条消息发出后，执行主机锁定为只读标签。要使用这项功能，两端都需要加载新版插件。实现见 [跨 Host 调用 Agent 实现记录](docs/开发记录/20261212-PeerHost跨Host调用Agent实现记录.md)。
 
 已添加的远端工作区与会话列表会缓存在本机。断线后工作区置灰，仍可展开缓存列表；点击灰色行末的 `×` 可临时移除记录，重连后按添加状态恢复。断线期间每 5 秒复检，成功重连后恢复正常配色和最新列表。缓存不包含会话正文。实现与验证见 [PeerHost 断线工作区缓存与恢复记录](docs/开发记录/20261009-PeerHost断线工作区缓存与恢复记录.md)。
 
@@ -248,7 +305,7 @@ DSH 原生会话的翻译默认关闭，可在会话模型选择菜单中开启�
   <img width="70%" src="assets/screenshots/relay-status.jpg" alt="账户状态弹层：访问路径、延迟、CPU 与内存">
 </div>
 
-账户入口可查看登录状态、当前访问方式、连接延迟和 Host 负载。
+账户入口可查看登录状态、当前访问方式、连接延迟和 Host 负载。设置卡片会显示「本机接入」状态（在线 / 连接中断，正在自动恢复 / 未连接），断线后会按退避间隔自动重连，也可点「重新连接」立即重试。
 
 ---
 
@@ -282,8 +339,8 @@ dsh codingns
 1. 打开 **设置 → Codingns4DSH**，启用需要的模块。
 2. 在运行 DSH 的电脑上安装并登录 Agent，在输入框选择 Agent 与模型开始对话。
 3. 通过右侧栏使用终端、Git、文件与调试工具。
-4. 启用全局智能助理，创建角色后开始交流；实时语音可在声音管理中准备资源。
-5. 需要跨设备使用时，配置局域网或中转访问，并按需启用登录保护。
+4. 需要让 Agent 使用账号密码时，在「凭据管理」保存后用 `/` 选择；需要隔离环境时，启用云电脑并添加一台。
+5. 需要跨设备使用时，配置局域网或中转访问，并按需启用登录保护；有多台电脑时，用 PeerHost 把它们放进同一个工作台。
 
 ---
 
@@ -292,7 +349,8 @@ dsh codingns
 - **安装失败**：确认 DSH、Node.js 和插件版本符合要求；独立配置需从 Web 模板创建。
 - **检测不到 Agent**：确认 Agent 已安装、已登录，且启动 DSH 的环境能够找到它的命令。
 - **终端未持久化**：启用终端强化后重启 DSH；macOS/Linux 需安装 tmux。
-- **语音不可用**：在声音管理中检查资源状态，并允许浏览器使用麦克风。
+- **云电脑连不上**：确认容器已启动、`8790` 端口可访问，并核对配对码；本机 Docker 安装失败时先确认 Docker 已运行。
+- **Magpie 管理页打不开**：确认已安装 Magpie，并已在设置中启用该模块。
 - **远程连接失败**：局域网访问检查网络和防火墙；中转访问检查登录状态及 Host 绑定。
 
 反馈问题时，请附上 DSH 与插件版本、操作系统和完整错误：[GitHub Issues](https://github.com/jingyi0605/Codingns4DSH/issues) 或 [交流群](#交流群)。
@@ -337,9 +395,15 @@ pnpm typecheck
 
 功能设计与实现细节见 [Spec 文档](specs/)、[开发记录](docs/开发记录/)和[开发规范](docs/开发规范/)；[截图清单](assets/screenshots/README.md)也可单独查阅。
 
-[Spec019: Global Assistant Extraction and Performance Governance](specs/spec019-全局智能助理独立化与性能治理/README.md) tracks the proposal to make the global assistant an independently installable plugin, remove assistant-specific runtime from the base plugin, and verify idle/active performance with reproducible budgets.
+近期功能对应的 Spec：
 
-[Spec007.4: External Agent Team collaboration and management](specs/spec007.4-外部Agent团队协作与管理/README.md) adds native DSH Team tools for eligible external collaborators and Leads from DSH `0.2.1-alpha.2` onward when structural capability probes succeed. Headless reference acceptance covers native/external and mixed Codex/Claude workflows on alpha.2 and alpha.3; the plugin-wide compatibility floor is now `>=0.2.2-alpha.2`. Newer hosts are enabled but remain unverified until tested. See the Spec for adapter eligibility, recovery evidence, and validation limits.
+- [Spec022 云电脑容器与 Agent 操控](specs/spec022-云电脑容器与Agent操控/README.md)
+- [Spec023 自定义 Agent 角色与委派集成](specs/spec023-自定义Agent角色与委派集成/README.md)
+- [Spec024 PeerHost 跨 Host 调用 Agent](specs/spec024-PeerHost跨Host调用Agent/README.md)
+- [Spec020 凭据管理与 Agent 环境变量](specs/spec020-凭据管理与Agent环境变量/README.md)
+- [Spec018.1 Magpie 模型管理与用量面板](specs/spec018.1-Magpie模型管理与用量面板/README.md)
+- [Spec007.4 外部 Agent 团队协作与管理](specs/spec007.4-外部Agent团队协作与管理/README.md)：外部 Agent 作为 DSH 团队成员或 Lead 参与协作，要求 DSH `0.2.1-alpha.2` 及以上。
+- [Spec019 全局智能助理独立化](specs/spec019-全局智能助理独立化与性能治理/README.md)：助理已从本插件移出，最终验收仍在进行。
 
 ---
 
