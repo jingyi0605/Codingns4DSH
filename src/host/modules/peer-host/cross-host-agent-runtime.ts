@@ -369,17 +369,16 @@ export class CrossHostAgentRuntime {
     )
 
     let sessionId = input.existingSessionId?.trim() ?? ''
-    let scratchWorkspaceId = ''
+    const scratchWorkspaceId = ''
 
     if (sessionId === '') {
       if (input.nativeDispatch === undefined) {
         throw new Error('Current Agent Host does not provide DSH Typert Gateway for session creation')
       }
-      // Create or reuse a hidden scratch workspace on Agent Host so DSH session/create has a valid workspace.
-      scratchWorkspaceId = await createOrReuseScratchWorkspace(input.nativeDispatch, scratchCwd, input.signal)
-      sessionId = await createAgentSession(input.nativeDispatch, scratchWorkspaceId, scratchCwd, input.signal)
-    } else {
-      scratchWorkspaceId = `cross-host-scratch-${safeBindingDir}`
+      // Create the Agent Host session directly with `{ cwd: scratchCwd }` without registering
+      // a scratch workspace in DSH's workspaceRegistry, preventing UUID workspaces from
+      // polluting the Agent Host's sidebar.
+      sessionId = await createAgentSession(input.nativeDispatch, scratchCwd, input.signal)
     }
 
     const meta: CrossHostAgentSessionMeta = {
@@ -494,50 +493,15 @@ export class CrossHostAgentRuntime {
   }
 }
 
-async function createOrReuseScratchWorkspace(
-  nativeDispatch: DshNativeDispatch,
-  scratchCwd: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  try {
-    const created = await nativeDispatch.rpc('workspace/create', {
-      args: {
-        request: {
-          path: scratchCwd,
-          title: 'CodingNS Cross-Host Scratch',
-        },
-      },
-    }, signal)
-    const rec = asRecord(created)
-    const id = readId(rec, ['workspaceId', 'id'])
-    if (id !== null) return id
-  } catch {
-    // Fallback if DSH expects top-level args or default workspace.
-    try {
-      const created = await nativeDispatch.rpc('workspace/create', {
-        args: { path: scratchCwd },
-      }, signal)
-      const id = readId(asRecord(created), ['workspaceId', 'id'])
-      if (id !== null) return id
-    } catch {
-      // Fall through to default workspace placeholder.
-    }
-  }
-  return ''
-}
-
 async function createAgentSession(
   nativeDispatch: DshNativeDispatch,
-  scratchWorkspaceId: string,
   scratchCwd: string,
   signal?: AbortSignal,
 ): Promise<string> {
   const created = await nativeDispatch.rpc('session/create', {
     args: {
-      request: {
-        ...(scratchWorkspaceId !== '' ? { workspaceId: scratchWorkspaceId } : {}),
-        cwd: scratchCwd,
-      },
+      // DSH 0.3.0 起 session/create 只接受 workspaceId 或 cwd 其一；直接传隔离目录，避免在 Agent Host 注册多余工作区。
+      request: { cwd: scratchCwd },
     },
   }, signal)
   const sessionId = readId(asRecord(created), ['sessionId', 'id'])

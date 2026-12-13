@@ -139,7 +139,15 @@ export function installCrossHostNativeTools(
       const hasSection = assembly.sections.some((section) => section.name === CROSS_HOST_PROMPT_SECTION_NAME)
       const sections = hasSection
         ? assembly.sections
-        : [...assembly.sections, { name: CROSS_HOST_PROMPT_SECTION_NAME, text: buildCrossHostSystemPrompt(meta) }]
+        : [
+            ...assembly.sections,
+            {
+              name: CROSS_HOST_PROMPT_SECTION_NAME,
+              order: nextPromptSectionOrder(assembly.sections),
+              interpolate: false,
+              text: buildCrossHostSystemPrompt(meta),
+            },
+          ]
       return {
         ...assembly,
         sections,
@@ -154,6 +162,16 @@ export function installCrossHostNativeTools(
       try { dispose() } catch { /* ignore cleanup error */ }
     }
   }
+}
+
+function nextPromptSectionOrder(sections: readonly { readonly order?: unknown }[]): number {
+  let maxOrder: number | undefined
+  for (const section of sections) {
+    if (typeof section.order === 'number' && Number.isFinite(section.order)) {
+      maxOrder = maxOrder === undefined ? section.order : Math.max(maxOrder, section.order)
+    }
+  }
+  return maxOrder === undefined ? 9000 : maxOrder + 10
 }
 
 function readAgentSessionId(agent: unknown): string {

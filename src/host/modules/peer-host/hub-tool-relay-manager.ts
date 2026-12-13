@@ -43,6 +43,8 @@ export interface HubToolRelayManagerOptions {
 
 interface ActiveHostLoop {
   readonly controller: AbortController
+  pullController: AbortController | null
+  bindingKey: string
   state: HubToolRelayState
   readonly promise: Promise<void>
 }
@@ -84,8 +86,15 @@ export class HubToolRelayManager {
     }
 
     for (const hostId of activeRemoteAgentHosts) {
-      if (!this.loops.has(hostId)) {
-        this.startHostLoop(hostId)
+      const nextBindingKey = this.bindingKeyForHost(hostId)
+      const existing = this.loops.get(hostId)
+      if (existing === undefined) {
+        this.startHostLoop(hostId, nextBindingKey)
+      } else if (existing.bindingKey !== nextBindingKey) {
+        // Wake the active long-poll immediately so newly created bindings are included
+        // in toolRelayPull without aborting any in-flight tool executions.
+        existing.bindingKey = nextBindingKey
+        existing.pullController?.abort()
       }
     }
   }
@@ -111,10 +120,20 @@ export class HubToolRelayManager {
     this.loops.clear()
   }
 
-  private startHostLoop(agentHostId: string): void {
+  private bindingKeyForHost(agentHostId: string): string {
+    return this.options.bindingStore
+      .listByAgentHostSync(agentHostId)
+      .map((item) => item.bindingId)
+      .sort()
+      .join(',')
+  }
+
+  private startHostLoop(agentHostId: string, initialBindingKey: string): void {
     const controller = new AbortController()
     const loop: ActiveHostLoop = {
       controller,
+      pullController: null,
+      bindingKey: initialBindingKey,
       state: 'polling',
       promise: Promise.resolve(),
     }
@@ -127,10 +146,15 @@ export class HubToolRelayManager {
         const bindings = this.options.bindingStore.listByAgentHostSync(agentHostId)
         if (bindings.length === 0) break
         const bindingIds = bindings.map((item) => item.bindingId)
+        loop.bindingKey = [...bindingIds].sort().join(',')
         loop.state = 'polling'
         const startedAt = Date.now()
+        const pullController = new AbortController()
+        loop.pullController = pullController
+        const onLoopAbort = (): void => pullController.abort()
+        controller.signal.addEventListener('abort', onLoopAbort, { once: true })
         try {
-          const calls = await this.options.pullFromAgentHost(agentHostId, bindingIds, waitMs, controller.signal)
+          const calls = await this.options.pullFromAgentHost(agentHostId, bindingIds, waitMs, pullController.signal)
           failureCount = 0
           for (const call of calls) {
             // Dispatch each tool call concurrently so independent reads/searches do not head-of-line block.
@@ -145,10 +169,14 @@ export class HubToolRelayManager {
           }
         } catch {
           if (controller.signal.aborted || this.disposed) break
+          if (pullController.signal.aborted) continue
           loop.state = 'backoff'
           const delay = delays[Math.min(failureCount, delays.length - 1)] ?? 15_000
           failureCount += 1
           await sleepAbortable(delay, controller.signal)
+        } finally {
+          controller.signal.removeEventListener('abort', onLoopAbort)
+          if (loop.pullController === pullController) loop.pullController = null
         }
       }
 

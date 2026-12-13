@@ -331,7 +331,14 @@ export class PiAgentDriver implements CodingNsCliDriver {
     const args = ['--mode', 'rpc', ...bridgeArgs]
     if (resumeStoreRef?.trim()) args.push('--session', resumeStoreRef.trim())
     else if (resumeProviderSessionId?.trim()) args.push('--session-id', resumeProviderSessionId.trim())
-    const rpc = new JsonRpcProcess({ command, args, cwd, env: { ...bridgeEnvironment, ...(runtimeEnv ?? {}) }, spawn: this.runSpawn })
+    const rpc = new JsonRpcProcess({
+      command,
+      args,
+      cwd,
+      env: { ...bridgeEnvironment, ...(runtimeEnv ?? {}) },
+      spawn: this.runSpawn,
+      explicitWindowsShell: true,
+    })
     this.processes.add(rpc)
     const session = {
       rpc,

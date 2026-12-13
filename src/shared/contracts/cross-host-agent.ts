@@ -65,8 +65,21 @@ export interface CrossHostSessionBinding {
   readonly workspaceAnchorSessionId: string
   /** Mirrored archive state for sidebar projection. */
   readonly archived?: boolean
+  /** Optional live summary metadata hydrated from Agent Host A on list queries (not persisted). */
+  readonly sessionTitle?: string | null
+  readonly sessionUpdatedAt?: number
+  readonly sessionRunning?: boolean
+  readonly sessionBlank?: boolean
+  readonly sessionAdapterId?: string
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+/** Internal cross-host helper resources hosted on the current machine that should be hidden in its own UI. */
+export interface CrossHostLocalHiddenResources {
+  readonly sessionIds: readonly string[]
+  readonly workspaceIds: readonly string[]
+  readonly workspacePaths: readonly string[]
 }
 
 /** Agent-Host-local metadata identifying a local session as cross-host bound. */
@@ -296,6 +309,7 @@ export const WORKSPACE_PLANE_NATIVE_METHODS = Object.freeze([
   'workspaceFiles/list',
   'workspaceFiles/read',
   'workspaceFiles/readBytes',
+  'workspaceFiles/search',
   'workspaceFiles/stat',
   'terminal/close',
   'terminal/create',
@@ -326,22 +340,34 @@ export const AGENT_PLANE_NATIVE_METHODS = Object.freeze([
   'userQuestions/attachWait',
   'models/catalog',
   'models/initializeDefaultModel',
+  'permissionPresets/catalog',
+  'permissionPresets/set',
+  'agentPresets/composed',
+  'agentPresets/list',
+  'agentPresets/read',
+  'agentPresets/select',
   'session/attachment',
   'session/cancel',
   'session/control',
   'session/create',
+  'session/events',
   'session/follow',
   'session/fork',
   'session/initializeDefaultModel',
   'session/list',
   'session/modelCatalog',
+  'session/observeEvent',
+  'session/observeProjections',
+  'session/observeState',
   'session/page',
   'session/projections',
   'session/prompt',
   'session/rename',
   'session/search',
   'session/selectModel',
+  'session/state',
   'session/updateQueue',
+  'session/wait',
   'sessionReferenceResolver/candidates',
   'messageFeedback/list',
   'messageFeedback/put',
@@ -349,6 +375,20 @@ export const AGENT_PLANE_NATIVE_METHODS = Object.freeze([
   'sessionFeedback/record',
   'subagents/prompt',
   'subagents/interruptByParent',
+  'subagents/interruptByUser',
+  'subagents/selectModelByUser',
+  'goals/clear',
+  'goals/complete',
+  'goals/create',
+  'goals/edit',
+  'goals/get',
+  'goals/pause',
+  'goals/resume',
+  'actionCards/act',
+  'toolResults/watch',
+  'job/follow',
+  'job/kill',
+  'job/list',
   'commands/list',
   'commands/execute',
   'fileUploads/upload',

@@ -94,7 +94,8 @@ import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/h
 import { hostBrowserText, resolveHostPushLocale, type HostLocale } from '../browser-text.js'
 import { createRoleSnapshot, formatRoleInstructions, isValidRoleSlug, parseSessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
-import { getPeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import { getPeerWorkspaceBridge, subscribePeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import { getAgentRoleBridge, subscribeAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
 import { CROSS_HOST_ERROR_CODES, supportsCrossHostAdapter } from '../../shared/contracts/cross-host-agent.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
 import { createSessionPromptTranslation } from '../features/session-prompt-translation.js'
@@ -505,11 +506,22 @@ export function createCliAdaptersFeature(options: {
               const role = roles.getCached(session.roleSlug) ?? await roles.get(session.roleSlug)
               if (role === null || role.instructions.trim() === '') return assembly
               if (assembly.sections.some((section) => section.name === 'codingns-role')) return assembly
+              const maxOrder = assembly.sections.reduce<number | undefined>(
+                (max, section) => typeof section.order === 'number' && Number.isFinite(section.order)
+                  ? (max === undefined ? section.order : Math.max(max, section.order))
+                  : max,
+                undefined,
+              )
               return {
                 ...assembly,
                 sections: [
                   ...assembly.sections,
-                  { name: 'codingns-role', text: formatRoleInstructions(role) },
+                  {
+                    name: 'codingns-role',
+                    order: maxOrder === undefined ? 9000 : maxOrder + 10,
+                    interpolate: false,
+                    text: formatRoleInstructions(role),
+                  },
                 ],
               }
             }, { includeSubagents: true }))
@@ -847,7 +859,12 @@ export function createCliAdaptersFeature(options: {
       let bridgeSync: Promise<void> = Promise.resolve()
       let subagentBridgeDesired = false
       const syncBridgeServer = async (): Promise<void> => {
-        const enabled = !lifetime.signal.aborted && (subagentBridgeDesired || getCloudComputerBridge() !== undefined)
+        const enabled = !lifetime.signal.aborted && (
+          subagentBridgeDesired
+          || getCloudComputerBridge() !== undefined
+          || getPeerWorkspaceBridge() !== undefined
+          || getAgentRoleBridge() !== undefined
+        )
         if (enabled === (bridgeServer !== undefined)) return
         if (!enabled) {
           const server = bridgeServer
@@ -895,6 +912,14 @@ export function createCliAdaptersFeature(options: {
         scheduleBridgeSync()
       })
       context.resources.add(unsubscribeCloudComputerBridge)
+      const unsubscribePeerWorkspaceBridge = subscribePeerWorkspaceBridge(() => {
+        scheduleBridgeSync()
+      })
+      context.resources.add(unsubscribePeerWorkspaceBridge)
+      const unsubscribeAgentRoleBridge = subscribeAgentRoleBridge(() => {
+        scheduleBridgeSync()
+      })
+      context.resources.add(unsubscribeAgentRoleBridge)
       // 初始值必须在任何派发之前落地：桥接开启后第一批并行调用就会读取上限。
       syncSubagentBridgeSettings(context.services.settings?.get().subagentBridge)
       await bridgeSync

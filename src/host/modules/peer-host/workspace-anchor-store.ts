@@ -143,7 +143,7 @@ export class WorkspaceAnchorStore {
       this.anchors.delete(workspaceId)
     }
 
-    const createdSessionId = await createAnchorSession(input.nativeDispatch, workspaceId, workspacePath.trim(), input.signal)
+    const createdSessionId = await createAnchorSession(input.nativeDispatch, workspaceId, input.signal)
     // Archive immediately so the anchor never appears in active workspace session lists.
     await archiveAnchorSessionBestEffort(input.nativeDispatch, workspaceId, createdSessionId, input.signal)
 
@@ -203,15 +203,12 @@ async function sessionExistsOnHost(
 async function createAnchorSession(
   nativeDispatch: DshNativeDispatch,
   workspaceId: string,
-  workspacePath: string,
   signal?: AbortSignal,
 ): Promise<string> {
   const result = await nativeDispatch.rpc('session/create', {
     args: {
-      request: {
-        workspaceId,
-        cwd: workspacePath,
-      },
+      // DSH 0.3.0 起 session/create 只接受 workspaceId 或 cwd 其一；锚点会话落在该工作区自己的路径上。
+      request: { workspaceId },
     },
   }, signal)
   const record = asRecord(result)

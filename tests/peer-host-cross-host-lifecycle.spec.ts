@@ -26,13 +26,17 @@ function createFakeNativeDispatch(prefix: string): DshNativeDispatch {
   let seq = 0
   const live = new Set<string>()
   return {
-    async rpc(method) {
+    async rpc(method, payload) {
       if (method === 'session/list') return { items: [...live].map((sessionId) => ({ sessionId })) }
       if (method === 'workspace/create') {
-        seq += 1
-        return { workspaceId: `${prefix}-scratch-ws-${seq}` }
+        throw new Error('Cross-host agent session creation must not register scratch workspaces in DSH workspaceRegistry')
       }
       if (method === 'session/create') {
+        // 与 DSH 0.3.0 一致：workspaceId 与 cwd 只能传其一。
+        const request = ((payload as { args?: { request?: Record<string, unknown> } }).args?.request) ?? {}
+        if (request.workspaceId !== undefined && request.cwd !== undefined) {
+          throw new Error('session.create accepts workspaceId or cwd, not both')
+        }
         seq += 1
         const sessionId = `${prefix}-sess-${seq}`
         live.add(sessionId)
@@ -213,6 +217,86 @@ test('CrossHostCoordinator orchestrates all 3 N-to-M topologies, persists bindin
     assert.equal(deleted.removed, true)
     await assert.rejects(() => access(b1.agentScratchCwd))
     assert.equal(localAgentRuntime.getBySessionId(b1.agentSessionId), undefined)
+
+    // listLocalHiddenResources hides local anchor sessions and locally hosted hub-relay agent sessions.
+    const hubHidden = await coordinator.listLocalHiddenResources()
+    assert.ok(hubHidden.sessionIds.includes(b2.workspaceAnchorSessionId))
+
+    const peer2Coordinator = new CrossHostCoordinator({
+      localHostId: peer2.id,
+      store,
+      httpProxy,
+      bindingStore: new CrossHostBindingStore(join(baseDir, 'p2-bindings.json')),
+      anchorStore: new WorkspaceAnchorStore(join(baseDir, 'p2-anchors.json')),
+      agentRuntime: peer2Runtime,
+      toolExecutor: localExecutor,
+      resolveLocalWorkspaceRoot: () => null,
+    })
+    try {
+      const peer2Hidden = await peer2Coordinator.listLocalHiddenResources()
+      assert.ok(peer2Hidden.sessionIds.includes(b2.agentSessionId))
+      assert.ok(peer2Hidden.workspacePaths.includes(b2.agentScratchCwd))
+    } finally {
+      peer2Coordinator.dispose()
+    }
+
+    // listBindings enriches remote bindings with live session title/updatedAt/running/adapterId when PeerHost answers.
+    const enrichedCoordinator = new CrossHostCoordinator({
+      localHostId: 'local',
+      store,
+      httpProxy: {
+        async request(peerHostId, req) {
+          if (peerHostId === peer2.id && req.path === '/api/codingns/peerHost/nativeLocal') {
+            return {
+              status: 200,
+              headers: [],
+              body: JSON.stringify({
+                result: {
+                  ok: true,
+                  value: {
+                    items: [{
+                      sessionId: b2.agentSessionId,
+                      updatedAt: 999_999,
+                      running: true,
+                      blank: false,
+                      projections: { kind: 'cached', asOfSeq: 5, values: { title: 'Remote Codex Session' } },
+                    }],
+                  },
+                },
+              }),
+            }
+          }
+          if (peerHostId === peer2.id && req.path === '/api/codingns/cli/session/adapter-map') {
+            return {
+              status: 200,
+              headers: [],
+              body: JSON.stringify({
+                result: {
+                  ok: true,
+                  value: [{ sessionId: b2.agentSessionId, adapterId: 'codex' }],
+                },
+              }),
+            }
+          }
+          return httpProxy.request(peerHostId, req)
+        },
+      },
+      bindingStore,
+      anchorStore: localAnchors,
+      agentRuntime: localAgentRuntime,
+      toolExecutor: localExecutor,
+      resolveLocalWorkspaceRoot: (id) => (id === 'local-ws' ? localWsDir : null),
+    })
+    try {
+      const enriched = await enrichedCoordinator.listBindings()
+      const b2Live = enriched.find((item) => item.bindingId === b2.bindingId)
+      assert.equal(b2Live?.sessionTitle, 'Remote Codex Session')
+      assert.equal(b2Live?.sessionUpdatedAt, 999_999)
+      assert.equal(b2Live?.sessionRunning, true)
+      assert.equal(b2Live?.sessionAdapterId, 'codex')
+    } finally {
+      enrichedCoordinator.dispose()
+    }
   } finally {
     coordinator.dispose()
     peer2Runtime.dispose()

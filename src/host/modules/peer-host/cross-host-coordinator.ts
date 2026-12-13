@@ -5,6 +5,7 @@ import {
   isPeerWorkspaceToolName,
   type CrossHostAgentHostOption,
   type CrossHostEndpointId,
+  type CrossHostLocalHiddenResources,
   type CrossHostRelayMode,
   type CrossHostSessionBinding,
   type CrossHostWorkspacePlatform,
@@ -106,8 +107,57 @@ export class CrossHostCoordinator {
     this.options.agentRuntime.dispose()
   }
 
-  async listBindings(): Promise<readonly CrossHostSessionBinding[]> {
-    return this.options.bindingStore.list()
+  async listBindings(signal?: AbortSignal): Promise<readonly CrossHostSessionBinding[]> {
+    const bindings = await this.options.bindingStore.list()
+    if (bindings.length === 0) return bindings
+    const remoteAgentHosts = [...new Set(bindings.filter((b) => b.agentHostId !== 'local').map((b) => b.agentHostId))]
+    if (remoteAgentHosts.length === 0) return bindings
+
+    const metadataByHost = new Map<string, Map<string, RemoteSessionMetadata>>()
+    await Promise.all(remoteAgentHosts.map(async (agentHostId) => {
+      const meta = await this.fetchRemoteSessionMetadata(agentHostId, signal)
+      if (meta.size > 0) metadataByHost.set(agentHostId, meta)
+    }))
+    if (metadataByHost.size === 0) return bindings
+
+    return bindings.map((binding) => {
+      if (binding.agentHostId === 'local') return binding
+      const live = metadataByHost.get(binding.agentHostId)?.get(binding.agentSessionId)
+      if (live === undefined) return binding
+      return {
+        ...binding,
+        ...(live.title === undefined ? {} : { sessionTitle: live.title }),
+        ...(live.updatedAt === undefined ? {} : { sessionUpdatedAt: live.updatedAt }),
+        ...(live.running === undefined ? {} : { sessionRunning: live.running }),
+        ...(live.blank === undefined ? {} : { sessionBlank: live.blank }),
+        ...(live.adapterId === undefined ? {} : { sessionAdapterId: live.adapterId }),
+      }
+    })
+  }
+
+  /**
+   * Return locally hosted cross-host helper resources (hub-relay agent sessions,
+   * workspace anchor sessions, and legacy scratch workspaces) so this Host's own UI
+   * keeps them hidden from its sidebar.
+   */
+  async listLocalHiddenResources(): Promise<CrossHostLocalHiddenResources> {
+    await Promise.all([
+      this.options.agentRuntime.load(),
+      this.options.anchorStore.load(),
+    ])
+    const sessionIds = new Set<string>(this.options.anchorStore.listAnchorSessionIds())
+    const workspaceIds = new Set<string>()
+    const workspacePaths = new Set<string>()
+    for (const meta of this.options.agentRuntime.listSessions()) {
+      if (meta.relayMode === 'hub-relay') sessionIds.add(meta.sessionId)
+      if (meta.scratchWorkspaceId.trim() !== '') workspaceIds.add(meta.scratchWorkspaceId.trim())
+      if (meta.scratchCwd.trim() !== '') workspacePaths.add(meta.scratchCwd.trim())
+    }
+    return {
+      sessionIds: [...sessionIds],
+      workspaceIds: [...workspaceIds],
+      workspacePaths: [...workspacePaths],
+    }
   }
 
   async listAgentHosts(): Promise<readonly CrossHostAgentHostOption[]> {
@@ -416,6 +466,86 @@ export class CrossHostCoordinator {
     return readNativeRpcEnvelope(response.body) as T
   }
 
+  private async fetchRemoteSessionMetadata(
+    agentHostId: string,
+    signal?: AbortSignal,
+  ): Promise<Map<string, RemoteSessionMetadata>> {
+    const result = new Map<string, RemoteSessionMetadata>()
+    const record = await this.options.store.get(agentHostId).catch(() => null)
+    if (record === null || record.status === 'disabled') return result
+    const scope: HostScope = {
+      hostId: this.options.localHostId,
+      targetHostId: agentHostId,
+      workspaceId: '__cross_host__',
+      sessionId: null,
+      scopeGeneration: 0,
+    }
+    const timeout = AbortSignal.timeout(2_500)
+    const callSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+    const [listRes, adapterRes] = await Promise.all([
+      this.options.httpProxy.request(agentHostId, {
+        scope,
+        path: '/api/codingns/peerHost/nativeLocal',
+        method: 'POST',
+        body: JSON.stringify({
+          rpcId: `cross-host-meta-list-${randomUUID()}`,
+          method: 'peerHost/nativeLocal',
+          payload: { method: 'session/list', scope, payload: { args: { _request: {} } } },
+        }),
+        signal: callSignal,
+      }).then((res) => readNativeRpcEnvelope(res.body)).catch(() => undefined),
+      this.options.httpProxy.request(agentHostId, {
+        scope,
+        path: '/api/codingns/cli/session/adapter-map',
+        method: 'POST',
+        body: JSON.stringify({
+          rpcId: `cross-host-meta-adapters-${randomUUID()}`,
+          method: 'cli/session/adapter-map',
+          payload: {},
+        }),
+        signal: callSignal,
+      }).then((res) => readNativeRpcEnvelope(res.body)).catch(() => undefined),
+    ])
+
+    const adapterBySession = new Map<string, string>()
+    if (Array.isArray(adapterRes)) {
+      for (const raw of adapterRes) {
+        const row = asRecord(raw)
+        const sessionId = typeof row?.sessionId === 'string' ? row.sessionId : ''
+        const adapterId = typeof row?.adapterId === 'string' ? row.adapterId : ''
+        if (sessionId !== '' && adapterId !== '') adapterBySession.set(sessionId, adapterId)
+      }
+    }
+
+    const items = asRecord(listRes)?.items
+    if (Array.isArray(items)) {
+      for (const raw of items) {
+        const item = asRecord(raw)
+        const sessionId = typeof item?.sessionId === 'string' ? item.sessionId : typeof item?.id === 'string' ? item.id : ''
+        if (sessionId === '') continue
+        const projectionsValues = asRecord(asRecord(item?.projections)?.values)
+        const rawTitle = projectionsValues?.title ?? item?.title
+        const title = typeof rawTitle === 'string' ? rawTitle : rawTitle === null ? null : undefined
+        const updatedAt = typeof item?.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined
+        const running = typeof item?.running === 'boolean' ? item.running : undefined
+        const blank = typeof item?.blank === 'boolean' ? item.blank : undefined
+        const adapterId = adapterBySession.get(sessionId)
+        result.set(sessionId, {
+          ...(title === undefined ? {} : { title }),
+          ...(updatedAt === undefined ? {} : { updatedAt }),
+          ...(running === undefined ? {} : { running }),
+          ...(blank === undefined ? {} : { blank }),
+          ...(adapterId === undefined ? {} : { adapterId }),
+        })
+      }
+    } else if (adapterBySession.size > 0) {
+      for (const [sessionId, adapterId] of adapterBySession) {
+        result.set(sessionId, { adapterId })
+      }
+    }
+    return result
+  }
+
   private async discardBlankSessionBestEffort(
     workspaceHostId: CrossHostEndpointId,
     workspaceId: string,
@@ -455,6 +585,14 @@ export class CrossHostCoordinator {
       // Discarding the previous empty session is best-effort.
     }
   }
+}
+
+interface RemoteSessionMetadata {
+  readonly title?: string | null
+  readonly updatedAt?: number
+  readonly running?: boolean
+  readonly blank?: boolean
+  readonly adapterId?: string
 }
 
 export function supportsCrossHostCapability(record: PeerHostRecord): boolean {

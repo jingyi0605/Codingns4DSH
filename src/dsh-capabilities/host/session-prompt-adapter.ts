@@ -1,5 +1,11 @@
 export interface SessionPromptAssembly {
-  readonly sections: readonly { readonly name: string; readonly text: string; readonly [key: string]: unknown }[]
+  readonly sections: readonly {
+    readonly name: string
+    readonly text: string
+    readonly order?: number
+    readonly interpolate?: boolean
+    readonly [key: string]: unknown
+  }[]
   readonly tools?: readonly { readonly name: string; readonly description?: string; readonly parameters?: unknown; readonly [key: string]: unknown }[]
   readonly [key: string]: unknown
 }
@@ -62,7 +68,17 @@ export function createSessionPromptAdapter(value: unknown): SessionPromptAdapter
         const input = hasTools ? assembly : { ...assembly, tools: [] }
         const transformed = await transform(input, scope)
         if (context !== null && typeof context === 'object') transformedByWaterfall.set(context, hasTools)
-        return transformed
+        const normalizedSections = Array.isArray(transformed?.sections)
+          ? normalizePromptSections(transformed.sections)
+          : transformed?.sections
+        const withSections = normalizedSections === transformed?.sections
+          ? transformed
+          : { ...transformed, sections: normalizedSections }
+        if (!hasTools && withSections !== null && typeof withSections === 'object' && Object.hasOwn(withSections, 'tools')) {
+          const { tools: _syntheticTools, ...rest } = withSections
+          return rest as SessionPromptAssembly
+        }
+        return withSections
       }, { global: true, prepend: true })
       const wrapped = async function (this: unknown, context?: any): Promise<SessionPromptAssembly> {
         const assembly = await original.call(this, context)
@@ -85,4 +101,33 @@ export function createSessionPromptAdapter(value: unknown): SessionPromptAdapter
       }
     },
   }
+}
+
+const DEFAULT_APPENDED_SECTION_ORDER = 9000
+const APPENDED_SECTION_ORDER_STEP = 10
+
+/**
+ * DSH 0.3+ writes each section's `order` directly into `system/message` source metadata
+ * and rejects `undefined` as non-JSON-serializable. Assign a finite numeric order to any
+ * plugin-appended section that omitted it.
+ */
+function normalizePromptSections(
+  sections: SessionPromptAssembly['sections'],
+): SessionPromptAssembly['sections'] {
+  if (!sections.some((section) => typeof section.order !== 'number' || !Number.isFinite(section.order))) {
+    return sections
+  }
+  let maxOrder: number | undefined
+  for (const section of sections) {
+    if (typeof section.order === 'number' && Number.isFinite(section.order)) {
+      maxOrder = maxOrder === undefined ? section.order : Math.max(maxOrder, section.order)
+    }
+  }
+  let nextOrder = maxOrder === undefined ? DEFAULT_APPENDED_SECTION_ORDER : maxOrder + APPENDED_SECTION_ORDER_STEP
+  return sections.map((section) => {
+    if (typeof section.order === 'number' && Number.isFinite(section.order)) return section
+    const assigned = nextOrder
+    nextOrder += APPENDED_SECTION_ORDER_STEP
+    return { ...section, order: assigned }
+  })
 }
