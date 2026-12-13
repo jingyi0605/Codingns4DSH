@@ -12,7 +12,7 @@ export interface DshNativeSummaryOptions {
   readonly now?: () => number
 }
 
-const DEFAULT_SESSION_LIST_CACHE_TTL_MS = 15_000
+const DEFAULT_SESSION_LIST_CACHE_TTL_MS = 120_000
 
 /** 从 DSH 原生服务结构探测 workspace/session 摘要；不依赖 DSH 私有 TypeScript 类型。 */
 export function createDshNativeSummarySource(
