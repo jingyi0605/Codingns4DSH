@@ -2,6 +2,7 @@ import type { AggregateHostResult, PeerHostClientRecord, PeerHostDiagnosticSnaps
 import type {
   CrossHostAgentHostOption,
   CrossHostEndpointId,
+  CrossHostLocalHiddenResources,
   CrossHostSessionBinding,
 } from '../shared/contracts/cross-host-agent.js'
 import type { DshHostStatus } from '../shared/contracts/host-status.js'
@@ -76,6 +77,11 @@ export interface PeerHostManagementApi {
   moveWorkspace(virtualWorkspaceId: string, beforeVirtualWorkspaceId: string | null): Promise<readonly string[]>
   diagnostics(): Promise<readonly PeerHostDiagnosticSnapshot[]>
   listCrossHostBindings(signal?: AbortSignal): Promise<readonly CrossHostSessionBinding[]>
+  listCrossHostState?(signal?: AbortSignal): Promise<{
+    readonly bindings: readonly CrossHostSessionBinding[]
+    readonly localHidden?: CrossHostLocalHiddenResources
+    readonly localHostId?: string
+  }>
   listAgentHosts(signal?: AbortSignal): Promise<readonly CrossHostAgentHostOption[]>
   createCrossHostSession(input: {
     readonly workspaceHostId: CrossHostEndpointId
@@ -137,6 +143,15 @@ export function createPeerHostManagementApi(rpc: CodingNsRpcClient): PeerHostMan
     diagnostics: () => call('peerHost/diagnostics', {}),
     listCrossHostBindings: (signal) => call<{ readonly bindings: readonly CrossHostSessionBinding[] }>('peerHost/listCrossHostBindings', {}, signal)
       .then((result) => Array.isArray(result?.bindings) ? result.bindings : []),
+    listCrossHostState: (signal) => call<{
+      readonly bindings?: readonly CrossHostSessionBinding[]
+      readonly localHidden?: CrossHostLocalHiddenResources
+      readonly localHostId?: string
+    }>('peerHost/listCrossHostBindings', {}, signal).then((result) => ({
+      bindings: Array.isArray(result?.bindings) ? result.bindings : [],
+      ...(result?.localHidden === undefined ? {} : { localHidden: result.localHidden }),
+      ...(typeof result?.localHostId === 'string' && result.localHostId.trim() !== '' ? { localHostId: result.localHostId.trim() } : {}),
+    })),
     listAgentHosts: (signal) => call<{ readonly hosts: readonly CrossHostAgentHostOption[] }>('peerHost/agentHosts', {}, signal)
       .then((result) => Array.isArray(result?.hosts) ? result.hosts : []),
     createCrossHostSession: (input) => call<{ readonly binding: CrossHostSessionBinding }>('peerHost/createCrossHostSession', input)

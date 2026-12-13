@@ -10,14 +10,23 @@ import type { AggregateHostResult, HostScope } from '../../shared/contracts/peer
 import { classifyPeerHostPlane, type CrossHostSessionBinding } from '../../shared/contracts/cross-host-agent.js'
 import { createVirtualSessionId, createVirtualWorkspaceId, parseVirtualSessionId, parseVirtualWorkspaceId } from '../../shared/index.js'
 import {
+  clearRememberedActiveCrossHostSession,
   findCrossHostBindingInPayload,
+  getCrossHostBinding,
   getCrossHostBindings,
-  isHiddenWorkspaceAnchorSession,
+  getCrossHostBindingsMutationVersion,
+  isCrossHostBlankSession,
+  isHiddenCrossHostLocalSession,
+  markCrossHostSessionEngaged,
+  readRememberedActiveCrossHostSession,
+  rememberActiveCrossHostSession,
   resetCrossHostClientStores,
   restoreCrossHostWorkspaceResponse,
+  rewriteCrossHostAgentSessionDirectory,
   rewriteCrossHostWorkspacePayload,
   setCrossHostAgentHosts,
   setCrossHostBindings,
+  setCrossHostLocalHiddenResources,
   subscribeCrossHostBindings,
   upsertCrossHostBinding,
 } from '../cross-host-bindings-store.js'
@@ -33,7 +42,7 @@ import { startSerialPolling } from '../serial-polling.js'
 import { PeerHostRemoteEvents } from '../peer-host-remote-events.js'
 import { registerPeerHostReferenceSource } from '../peer-host-reference-source.js'
 import { installPeerHostAttachmentIntake } from '../../dsh-capabilities/client/peer-host-attachment-adapter.js'
-import { registerCrossHostAgentSwitcher } from '../cross-host-agent-selector.js'
+import { openCrossHostSession, registerCrossHostAgentSwitcher } from '../cross-host-agent-selector.js'
 
 /** 聚合刷新周期；远端资源只影响自身节点，刷新失败不改变本机界面。 */
 const PEER_HOST_AGGREGATE_REFRESH_MS = 30_000
@@ -144,6 +153,7 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
       // 模块请求、右栏保留资源和后台流都不能代替前台导航。
       const navigation = context.services.uiContext?.inject(['uiWorkspace'], (scope) => {
         scope.effect(() => transport!.watchNavigation(), 'codingns4dsh: PeerHost model catalog navigation')
+        scope.effect(() => watchCrossHostActiveSessionPersistence(scope, () => initialCrossHostRestoreDone), 'codingns4dsh: Cross-Host active session persistence')
       })
       if (navigation !== undefined) context.resources.add(() => navigation.dispose())
       // Desktop 的原生 `$events` 可能早于插件启动；切换一次客户端连接代次，让
@@ -180,32 +190,72 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
     context.resources.add(() => workspaceTab.dispose())
     // 虚拟会话必须进入原生 SessionManager 目录（否则 sessions.retain 解析失败），
     // 因此聚合变化后触发一次原生列表刷新，由页面 Transport 在 session/list 响应里补齐。
+    let initialCrossHostRestoreDone = false
     const refresh = async (signal: AbortSignal): Promise<boolean> => {
       const orderReference = projection.workspaceOrder()
       const sessionMembershipBefore = sessionMembershipKey(projection.sessions())
       try {
         // 聚合失败（例如某个远端暂时不可达）不能让 Agent 候选主机停在旧数据上，
-        // 否则已移除的主机会一直出现在 Agent 下拉里；先更新候选，再把聚合错误抛出去。
+        // 否则已移除的主机会一直出现在 Agent 下拉里；并行拉取跨 Host 绑定与候选主机，
+        // 避免慢远端拖慢页面重载后的跨 Host 会话恢复。
+        const bindingsVersionBefore = getCrossHostBindingsMutationVersion()
         let aggregate: Awaited<ReturnType<typeof management.aggregate>> | undefined
         let aggregateError: unknown
-        try {
-          aggregate = await management.aggregate(signal)
-        } catch (error) {
-          aggregateError = error
-          signal.throwIfAborted()
-        }
-        const [crossBindings, agentHosts] = await Promise.all([
-          management.listCrossHostBindings(signal).catch(() => undefined),
-          management.listAgentHosts(signal).catch(() => undefined),
-        ])
-        if (crossBindings !== undefined) {
-          setCrossHostBindings(crossBindings)
-          transport?.setCrossHostBindings(crossBindings)
+        const aggregateTask = management.aggregate(signal).then(
+          (value) => { aggregate = value },
+          (error: unknown) => { aggregateError = error },
+        )
+        const crossHostStateTask = (management.listCrossHostState !== undefined
+          ? management.listCrossHostState(signal)
+          : management.listCrossHostBindings(signal).then((bindings) => ({ bindings }))
+        ).catch(() => undefined)
+        const agentHostsTask = management.listAgentHosts(signal).catch(() => undefined)
+
+        const [crossHostState, agentHosts] = await Promise.all([crossHostStateTask, agentHostsTask])
+        signal.throwIfAborted()
+        let crossBindingsChanged = false
+        let localHiddenChanged = false
+        // Skip overwriting if a local create/delete mutated bindings while this poll was in flight.
+        if (crossHostState !== undefined) {
+          const stateLocalHostId = 'localHostId' in crossHostState ? crossHostState.localHostId : undefined
+          if (getCrossHostBindingsMutationVersion() === bindingsVersionBefore) {
+            crossBindingsChanged = setCrossHostBindings(crossHostState.bindings)
+            transport?.setCrossHostBindings(crossHostState.bindings, stateLocalHostId)
+          }
+          if ('localHidden' in crossHostState && crossHostState.localHidden !== undefined) {
+            localHiddenChanged = setCrossHostLocalHiddenResources(crossHostState.localHidden)
+          }
         }
         if (agentHosts !== undefined) {
           setCrossHostAgentHosts(agentHosts)
         }
-        if (aggregate === undefined) throw aggregateError
+        // Hydrate DSH's native SessionManager immediately once cross-host bindings arrive,
+        // without waiting on potentially slow/offline peers in `aggregateTask`.
+        const rememberedToRestore = !initialCrossHostRestoreDone && crossHostState !== undefined
+          ? resolveRememberedCrossHostRestoreTarget(crossHostState.bindings)
+          : undefined
+        if (crossBindingsChanged || localHiddenChanged || rememberedToRestore !== undefined) {
+          await refreshPeerHostNativeSessions(
+            context.services.uiContext,
+            {
+              force: true,
+              ...(rememberedToRestore === undefined ? {} : { ensureSessionId: rememberedToRestore }),
+            },
+          )
+        }
+        if (!initialCrossHostRestoreDone && crossHostState !== undefined) {
+          initialCrossHostRestoreDone = true
+          if (rememberedToRestore !== undefined) {
+            maybeRestoreCrossHostSelection(context.services.uiContext, rememberedToRestore)
+          } else {
+            clearRememberedActiveCrossHostSession()
+          }
+        }
+        await aggregateTask
+        if (aggregate === undefined) {
+          signal.throwIfAborted()
+          throw aggregateError
+        }
         // Host 端先完成 aggregate 再 hydrate 顺序；按同一顺序读取可避免拿到空的初始 order，
         // 同时保持 aggregate 的旧返回形状，旧 Host 不支持该 RPC 时仍回退为追加远端项。
         let orderedWorkspaceIds: readonly string[] | undefined
@@ -224,10 +274,10 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
         const projectionChanged = transport === undefined
           ? projection.setAggregate(aggregate, refreshedOrder)
           : transport.setAggregate(aggregate, refreshedOrder)
-        // 运行态、标题和更新时间都由事件流增量承载；只有会话成员集合增删时
-        // 才需要让原生 SessionManager 重新取一次完整 session/list。
-        // 普通聚合状态只更新投影，避免流事件把完整请求放大成风暴。
-        if (projectionChanged && sessionMembershipBefore !== sessionMembershipKey(projection.sessions())) {
+        // 运行态、标题和更新时间都由事件流增量承载；只有远端会话成员集合增删时
+        // 才需要让原生 SessionManager 再取一次完整 session/list，避免流事件放大成风暴。
+        const remoteSessionMembershipChanged = projectionChanged && sessionMembershipBefore !== sessionMembershipKey(projection.sessions())
+        if (remoteSessionMembershipChanged) {
           await refreshPeerHostNativeSessions(context.services.uiContext)
         }
         return true
@@ -264,7 +314,7 @@ export function createPeerHostPageTransport(
   readonly matchesScope: (value: unknown, method?: string) => boolean
   readonly setAggregate: (aggregate: readonly AggregateHostResult[], orderedWorkspaceIds?: readonly string[]) => boolean
   /** Update active N-to-M cross-host session bindings for dual-plane routing. */
-  readonly setCrossHostBindings: (bindings: readonly CrossHostSessionBinding[]) => void
+  readonly setCrossHostBindings: (bindings: readonly CrossHostSessionBinding[], localHostId?: string) => void
   /** 跟随原生前台选择刷新 Host 模型目录；返回导航订阅的清理函数。 */
   readonly watchNavigation: () => () => void
   readonly mergeEvents: (local: (signal: AbortSignal) => AsyncIterable<unknown>, signal?: AbortSignal) => AsyncIterable<unknown>
@@ -276,12 +326,33 @@ export function createPeerHostPageTransport(
   const scopes = new Map<string, HostScope>()
   const remoteHostScopes = new Map<string, HostScope>()
   const crossHostByUiSession = new Map<string, CrossHostSessionBinding>()
-  const syncCrossHostBindingsMap = (bindings: readonly CrossHostSessionBinding[], refreshCatalog = true): void => {
+  let knownLocalHostId: string | undefined
+  const resolveLocalHostId = (): string => projection.localHostId() ?? knownLocalHostId ?? 'local-host'
+  const syncCrossHostBindingsMap = (bindings: readonly CrossHostSessionBinding[], refreshCatalog = true, localHostId?: string): void => {
+    if (typeof localHostId === 'string' && localHostId.trim() !== '') knownLocalHostId = localHostId.trim()
     crossHostByUiSession.clear()
-    const localHost = projection.localHostId() ?? 'local'
+    const localHost = resolveLocalHostId()
     for (const binding of bindings) {
       crossHostByUiSession.set(binding.uiSessionId, binding)
+      if (binding.workspaceHostId !== 'local' && !remoteHostScopes.has(binding.workspaceHostId)) {
+        remoteHostScopes.set(binding.workspaceHostId, {
+          hostId: localHost,
+          targetHostId: binding.workspaceHostId,
+          workspaceId: '__aggregate__',
+          sessionId: null,
+          scopeGeneration: 0,
+        })
+      }
       if (binding.agentHostId !== 'local') {
+        if (!remoteHostScopes.has(binding.agentHostId)) {
+          remoteHostScopes.set(binding.agentHostId, {
+            hostId: localHost,
+            targetHostId: binding.agentHostId,
+            workspaceId: '__aggregate__',
+            sessionId: null,
+            scopeGeneration: 0,
+          })
+        }
         scopes.set(binding.uiSessionId, {
           hostId: localHost,
           targetHostId: binding.agentHostId,
@@ -299,7 +370,7 @@ export function createPeerHostPageTransport(
     if (binding.workspaceHostId === 'local') return undefined
     if (!remoteHostScopes.has(binding.workspaceHostId)) return undefined
     return {
-      hostId: projection.localHostId() ?? 'local',
+      hostId: resolveLocalHostId(),
       targetHostId: binding.workspaceHostId,
       workspaceId: binding.workspaceId,
       sessionId: binding.workspaceAnchorSessionId,
@@ -513,6 +584,13 @@ export function createPeerHostPageTransport(
     for (const item of Object.values(object)) { const found = findScope(item); if (found !== undefined) return found }
     return undefined
   }
+  const sessionCreateWorkspaceId = (value: unknown): string | undefined => {
+    const input = asRecord(value)
+    const request = asRecord(asRecord(input?.args)?.request ?? input?.request ?? input?.args ?? input)
+    return typeof request?.workspaceId === 'string' && request.workspaceId.trim() !== ''
+      ? request.workspaceId
+      : undefined
+  }
   const scopeForNativeRequest = (method: string, value: unknown): HostScope | undefined => {
     // 问题答案是任意用户内容，只能由正式 agentId 决定目标，不能扫描答案里的字符串。
     if (method === 'userQuestions/answer' || method === 'userQuestions/attachWait') return findScope(questionAgentId(value))
@@ -521,6 +599,14 @@ export function createPeerHostPageTransport(
       const input = asRecord(value)
       const request = asRecord(asRecord(input?.args)?.request ?? input?.request)
       return findScope(request?.sessionId)
+    }
+    // session/create targets the workspace's host; a cross-host blank sessionId candidate
+    // under a local workspace must not hijack local session creation to a PeerHost.
+    if (method === 'session/create') {
+      const workspaceId = sessionCreateWorkspaceId(value)
+      if (workspaceId !== undefined) {
+        return parseVirtualWorkspaceId(workspaceId) === null ? undefined : findScope(workspaceId)
+      }
     }
     const direct = findScope(value)
     if (direct !== undefined) return direct
@@ -626,6 +712,10 @@ export function createPeerHostPageTransport(
       const request = asRecord(asRecord(input?.args)?.request ?? input?.request)
       return typeof request?.sessionId === 'string' && parseVirtualSessionId(request.sessionId) !== null
     }
+    if (method === 'session/create') {
+      const workspaceId = sessionCreateWorkspaceId(value)
+      if (workspaceId !== undefined) return parseVirtualWorkspaceId(workspaceId) !== null
+    }
     return containsVirtualResourceId(value)
   }
   const rewriteCliPayload = (value: unknown, scope: HostScope, key = ''): unknown => {
@@ -697,7 +787,8 @@ export function createPeerHostPageTransport(
     if (streamId === '') throw new Error('PeerHost 原生 Remote 未返回 streamId')
     try {
       while (!(signal?.aborted ?? false)) {
-        const next = asRecord(await codingNsCall('peerHost/nativeStreamNext', { streamId, scope }, signal))
+        const next = asRecord(await codingNsCall('peerHost/nativeStreamNext', { streamId, scope, waitMs: 20_000 }, signal))
+        if (next?.keepalive === true) continue
         if (next?.done === true) return
         yield decodeNativeResponseBytes(next?.value)
       }
@@ -879,7 +970,17 @@ export function createPeerHostPageTransport(
           // DSH 的 client 契约要求 unary 结果是 `{ok, value}` / `{ok:false, error}` 信封：
           // 返回裸值会让网关在 `rebuiltFailure(result.error)` 读 undefined.code 而崩成 carrierFailure。
           try {
-            const created = decodeNativeResponseBytes(await codingNsCall('peerHost/native', { method, payload: body, scope }, signal))
+            if (method === 'session/prompt') {
+              const prompted = findCrossHostBindingInPayload(body, lookupCrossHostBinding)
+              if (prompted !== undefined) markCrossHostSessionEngaged(prompted.uiSessionId)
+            }
+            const rawCreated = decodeNativeResponseBytes(await codingNsCall('peerHost/native', { method, payload: body, scope }, signal))
+            const directoryCrossHost = (method === 'session/page' || method === 'session/projections')
+              ? findCrossHostBindingInPayload(body, lookupCrossHostBinding)
+              : undefined
+            const created = directoryCrossHost === undefined
+              ? rawCreated
+              : rewriteCrossHostAgentSessionDirectory(rawCreated, directoryCrossHost)
             const createsSession = method === 'session/create' || method === 'session/fork'
             const refreshesNativeList = method === 'session/rename'
               || method === 'workspace/archiveSession'
@@ -934,7 +1035,17 @@ export function createPeerHostPageTransport(
           }
         }
       }
-      const result = await request(channel, method, body, signal)
+      if (channel === '/api' && method === 'session/prompt') {
+        const prompted = findCrossHostBindingInPayload(body, lookupCrossHostBinding)
+        if (prompted !== undefined) markCrossHostSessionEngaged(prompted.uiSessionId)
+      }
+      const rawResult = await request(channel, method, body, signal)
+      const localDirectoryCrossHost = channel === '/api' && (method === 'session/page' || method === 'session/projections')
+        ? findCrossHostBindingInPayload(body, lookupCrossHostBinding)
+        : undefined
+      const result = localDirectoryCrossHost === undefined
+        ? rawResult
+        : rewriteCrossHostAgentSessionDirectory(rawResult, localDirectoryCrossHost)
       if (channel === '/api' && method === 'session/fork') {
         const sourceCrossHost = findCrossHostBindingInPayload(body, lookupCrossHostBinding)
         const forkedId = asRecord(asRecord(result)?.value)?.sessionId
@@ -995,6 +1106,7 @@ export function createPeerHostPageTransport(
         if (scope !== undefined && scope.targetHostId !== null) {
           const stream = openRemoteStream(method, body, scope, signal) as AsyncIterable<TChunk>
           if (method !== 'session/follow') return stream
+          const followCrossHost = findCrossHostBindingInPayload(body, lookupCrossHostBinding)
           // session/follow 承载远端新建、续接过程中的实时事件。聚合摘要本身仍按轮询
           // 读取，但由这里把事件转成合并刷新，侧栏无需切换到别的会话才能更新状态。
           return (async function* (): AsyncIterable<TChunk> {
@@ -1004,7 +1116,9 @@ export function createPeerHostPageTransport(
                 // 避免用户在这段窗口打开子会话时把 CLI 配置读到本机并缓存成 dsh。
                 // 普通消息增量不改变工作区/会话成员，不应在历史回放期间反复读取完整摘要。
                 if (rememberSubagentCatalog(scope, chunk)) scheduleAggregateRefresh()
-                yield chunk
+                yield (followCrossHost === undefined
+                  ? chunk
+                  : rewriteCrossHostAgentSessionDirectory(chunk, followCrossHost)) as TChunk
               }
             } finally {
               // 某些实现只在回合结束时写入 updatedAt/status，流正常结束或异常断开时
@@ -1017,7 +1131,25 @@ export function createPeerHostPageTransport(
       // 其余本机流必须回到 DSH Gateway：本地 baseline 不能
       // 走 PeerHost，否则原生 workspace/session Store 会整体停在 loading。
       if (channel !== '/api') throw new Error('CODINGNS_BASELINE_STREAM')
-      return openDshGatewayStream<TChunk>(method, body, signal)
+      const localStream = openDshGatewayStream<TChunk>(method, body, signal)
+      if (method === 'session/follow') {
+        const localFollowCrossHost = findCrossHostBindingInPayload(body, lookupCrossHostBinding)
+        if (localFollowCrossHost !== undefined) {
+          return (async function* (): AsyncIterable<TChunk> {
+            for await (const chunk of localStream) {
+              yield rewriteCrossHostAgentSessionDirectory(chunk, localFollowCrossHost) as TChunk
+            }
+          })()
+        }
+      }
+      if (method === 'session/control') {
+        return (async function* (): AsyncIterable<TChunk> {
+          for await (const chunk of localStream) {
+            yield rewriteCrossHostControlFrame(chunk, lookupCrossHostBinding) as TChunk
+          }
+        })()
+      }
+      return localStream
     },
     fetch: (input: RequestInfo | URL, init?: RequestInit) => {
       return remoteSessionExportFetch(input, init)
@@ -1048,9 +1180,12 @@ export function createPeerHostPageTransport(
         // Both W=local and W=peer cross-host workspace calls must pass through hooks for anchor ID rewriting.
         return true
       }
-      if (plane === 'agent') {
+      if (plane === 'agent' && method !== 'session/create') {
         const crossHost = findCrossHostBindingInPayload(value, lookupCrossHostBinding)
-        if (crossHost !== undefined) return crossHost.agentHostId !== 'local'
+        if (crossHost !== undefined) {
+          if (method === 'session/follow' || method === 'session/page' || method === 'session/projections') return true
+          return crossHost.agentHostId !== 'local'
+        }
       }
       if (endpoint.startsWith('fileManagement/')) {
         const scope = scopeForPluginRequest(endpoint, value)
@@ -1086,10 +1221,12 @@ export function createPeerHostPageTransport(
       refresh()
       return stop ?? (() => undefined)
     },
-    setCrossHostBindings(bindings) {
-      syncCrossHostBindingsMap(bindings)
+    setCrossHostBindings(bindings, localHostId) {
+      syncCrossHostBindingsMap(bindings, true, localHostId)
     },
     setAggregate(aggregate, orderedWorkspaceIds) {
+      const aggregateLocalHost = aggregate.find((host) => host.targetHostId === null)?.hostId
+      if (typeof aggregateLocalHost === 'string' && aggregateLocalHost.trim() !== '') knownLocalHostId = aggregateLocalHost.trim()
       const previousScopes = new Map(scopes)
       const now = Date.now()
       scopes.clear()
@@ -1135,7 +1272,7 @@ export function createPeerHostPageTransport(
         scopes.set(sessionId, pending.scope)
       }
       // Keep remote-agent cross-host session scopes registered even when their scratch workspaces are hidden.
-      const localHost = aggregate.find((host) => host.targetHostId === null)?.hostId ?? projection.localHostId() ?? 'local'
+      const localHost = aggregate.find((host) => host.targetHostId === null)?.hostId ?? resolveLocalHostId()
       for (const binding of crossHostByUiSession.values()) {
         if (binding.agentHostId !== 'local') {
           scopes.set(binding.uiSessionId, {
@@ -1156,7 +1293,16 @@ export function createPeerHostPageTransport(
         events.replayCompletedSessionStatus(sessionId, scope)
       }
       events.replayPendingSessionStatuses()
-      const readyHosts = new Set(aggregate.filter(host => host.availability === 'ready' && host.workspaces.length > 0).map(host => host.targetHostId))
+      const crossHostAgentHosts = new Set(
+        [...crossHostByUiSession.values()]
+          .filter((binding) => binding.agentHostId !== 'local')
+          .map((binding) => binding.agentHostId),
+      )
+      const readyHosts = new Set(
+        aggregate
+          .filter(host => host.availability === 'ready' && (host.workspaces.length > 0 || (host.targetHostId !== null && crossHostAgentHosts.has(host.targetHostId))))
+          .map(host => host.targetHostId),
+      )
       events.setPeers([...remoteHostScopes.values()].filter(scope => readyHosts.has(scope.targetHostId)))
       return changed
     },
@@ -1358,11 +1504,32 @@ function mergeSessionListResult(
   if (envelope?.ok !== true) return result
   const value = asRecord(envelope.value)
   if (value === null || !Array.isArray(value.items)) return result
-  const filteredLocalItems = value.items.filter((item) => {
-    const id = asRecord(item)?.sessionId
-    return typeof id !== 'string' || !isHiddenWorkspaceAnchorSession(id)
-  })
-  const virtual = projection.sessions().filter((session) => !isHiddenWorkspaceAnchorSession(session.sessionId))
+  const bindingByUiSessionId = new Map(crossHostBindings.map((binding) => [binding.uiSessionId, binding]))
+  let localRewritten = false
+  const filteredLocalItems = value.items
+    .filter((item) => {
+      const id = asRecord(item)?.sessionId
+      if (typeof id !== 'string') return true
+      // Real local DSH sessions never carry a virtual PeerHost session ID; filter out
+      // any stale local ghost stub so synthesized cross-host/remote summaries always win.
+      if (parseVirtualSessionId(id) !== null) return false
+      return !isHiddenCrossHostLocalSession(id)
+    })
+    .map((item) => {
+      const id = asRecord(item)?.sessionId
+      const binding = typeof id === 'string' ? bindingByUiSessionId.get(id) : undefined
+      if (binding === undefined) {
+        // Before cross-host bindings hydrate on page load, do not poison DSH's higher-seq-wins
+        // ProjectionStore with an internal `cross-host-cwd` workingDirectory at the current seq.
+        const stripped = stripUnhydratedScratchWorkingDirectory(item)
+        if (stripped !== item) localRewritten = true
+        return stripped
+      }
+      const rewritten = rewriteCrossHostAgentSessionDirectory(item, binding)
+      if (rewritten !== item) localRewritten = true
+      return rewritten
+    })
+  const virtual = projection.sessions().filter((session) => !isHiddenCrossHostLocalSession(session.sessionId))
   const known = new Set(filteredLocalItems.flatMap((item) => {
     const id = asRecord(item)?.sessionId
     return typeof id === 'string' ? [id] : []
@@ -1375,23 +1542,83 @@ function mergeSessionListResult(
   for (const binding of crossHostBindings) {
     if (binding.agentHostId === 'local') continue
     if (known.has(binding.uiSessionId) || projectedIds.has(binding.uiSessionId)) continue
+    if (typeof binding.sessionAdapterId === 'string' && binding.sessionAdapterId.trim() !== '') {
+      publishSessionAdapter(binding.uiSessionId, binding.sessionAdapterId)
+    }
+    const isBlank = isCrossHostBlankSession(binding.uiSessionId) || binding.sessionBlank === true
     synthesizedCrossHost.push({
       agentAvailable: true,
       sessionId: binding.uiSessionId,
-      updatedAt: binding.updatedAt,
-      running: false,
-      blank: false,
+      updatedAt: binding.sessionUpdatedAt ?? binding.updatedAt,
+      running: binding.sessionRunning === true,
+      blank: isBlank,
       cwd: binding.workspacePath,
-      projections: { kind: 'cached', asOfSeq: 0, values: { title: null } },
+      projections: { kind: 'cached', asOfSeq: 0, values: { title: binding.sessionTitle ?? null } },
     })
   }
-  if (filteredLocalItems.length === value.items.length && virtual.length === 0 && synthesizedCrossHost.length === 0) return result
+  if (!localRewritten && filteredLocalItems.length === value.items.length && virtual.length === 0 && synthesizedCrossHost.length === 0) return result
   const items = [
     ...filteredLocalItems,
     ...virtual.filter((session) => !known.has(session.sessionId)),
     ...synthesizedCrossHost,
   ]
   return { ...envelope, value: { ...value, items } }
+}
+
+function stripUnhydratedScratchWorkingDirectory(item: unknown): unknown {
+  const record = asRecord(item)
+  const projections = asRecord(record?.projections)
+  const values = asRecord(projections?.values)
+  const workingDirectory = values?.workingDirectory
+  if (typeof workingDirectory !== 'string' || !/[\\/]cross-host-cwd[\\/]/iu.test(workingDirectory)) {
+    return item
+  }
+  const { workingDirectory: _omitted, ...restValues } = values!
+  return {
+    ...record,
+    projections: {
+      ...projections,
+      values: restValues,
+    },
+  }
+}
+
+function rewriteCrossHostControlFrame(
+  frame: unknown,
+  lookup: (uiSessionId: string) => CrossHostSessionBinding | undefined,
+): unknown {
+  const rec = asRecord(frame)
+  if (rec === null) return frame
+  const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : undefined
+  if (sessionId !== undefined) {
+    const binding = lookup(sessionId)
+    return binding === undefined ? frame : rewriteCrossHostAgentSessionDirectory(frame, binding)
+  }
+  const value = asRecord(rec.value)
+  const projections = asRecord(value?.projections)
+  if (projections === null) return frame
+  let changed = false
+  const nextProjections: Record<string, unknown> = {}
+  for (const [id, entry] of Object.entries(projections)) {
+    const binding = lookup(id)
+    if (binding !== undefined) {
+      const next = rewriteCrossHostAgentSessionDirectory(entry, binding)
+      if (next !== entry) changed = true
+      nextProjections[id] = next
+      continue
+    }
+    const entryRec = asRecord(entry)
+    const vals = asRecord(entryRec?.values)
+    if (typeof vals?.workingDirectory === 'string' && /[\\/]cross-host-cwd[\\/]/iu.test(vals.workingDirectory)) {
+      const { workingDirectory: _omitted, ...restVals } = vals
+      nextProjections[id] = { ...entryRec, values: restVals }
+      changed = true
+      continue
+    }
+    nextProjections[id] = entry
+  }
+  if (!changed) return frame
+  return { ...rec, value: { ...value, projections: nextProjections } }
 }
 
 function createRequestId(): string {
@@ -1659,6 +1886,67 @@ function jsonResponse(value: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8' },
   })
+}
+
+function readSelectedSessionId(uiContext: { get(name: string): unknown } | undefined): string | undefined {
+  const snapshot = asRecord(readNativeNavigationStore(uiContext)?.getSnapshot())
+  const sessionId = snapshot?.sessionId
+  return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : undefined
+}
+
+function isNativeSessionBlank(uiContext: { get(name: string): unknown } | undefined, sessionId: string | undefined): boolean {
+  if (sessionId === undefined) return true
+  try {
+    const sessions = asRecord(uiContext?.get('sessions'))
+    const list = asRecord(sessions?.list)
+    if (typeof list?.getSnapshot !== 'function') return false
+    const snapshot = asRecord((list.getSnapshot as () => unknown)())
+    const byId = asRecord(snapshot?.byId)
+    const entry = asRecord(byId?.[sessionId])
+    return entry?.blank === true
+  } catch {
+    return false
+  }
+}
+
+function watchCrossHostActiveSessionPersistence(
+  uiContext: { get(name: string): unknown } | undefined,
+  isInitialRestoreDone: () => boolean,
+): () => void {
+  const store = readNativeNavigationStore(uiContext)
+  if (store === undefined) return () => undefined
+  const sync = (): void => {
+    const selectedId = readSelectedSessionId(uiContext)
+    if (selectedId === undefined) return
+    if (getCrossHostBinding(selectedId) !== undefined) {
+      rememberActiveCrossHostSession(selectedId)
+      return
+    }
+    if (isInitialRestoreDone() && !isNativeSessionBlank(uiContext, selectedId)) {
+      clearRememberedActiveCrossHostSession()
+    }
+  }
+  const unsubscribe = store.subscribe(sync)
+  sync()
+  return unsubscribe
+}
+
+function resolveRememberedCrossHostRestoreTarget(bindings: readonly CrossHostSessionBinding[]): string | undefined {
+  const remembered = readRememberedActiveCrossHostSession()
+  if (remembered === undefined) return undefined
+  const binding = bindings.find((item) => item.uiSessionId === remembered)
+  if (binding === undefined || binding.archived === true) return undefined
+  return binding.uiSessionId
+}
+
+function maybeRestoreCrossHostSelection(
+  uiContext: { get(name: string): unknown } | undefined,
+  targetUiSessionId: string,
+): void {
+  const currentId = readSelectedSessionId(uiContext)
+  if (currentId === targetUiSessionId) return
+  if (currentId !== undefined && !isNativeSessionBlank(uiContext, currentId)) return
+  openCrossHostSession(uiContext, targetUiSessionId)
 }
 
 /** PeerHost 启用状态说明；安装动作发生在启动页 preboot 阶段。 */

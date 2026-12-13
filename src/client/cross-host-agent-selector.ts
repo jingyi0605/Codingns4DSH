@@ -4,6 +4,7 @@ import { parseVirtualSessionId, parseVirtualWorkspaceId } from '../shared/contra
 import {
   getCrossHostAgentHosts,
   getCrossHostBindings,
+  rememberActiveCrossHostSession,
   subscribeCrossHostAgentHosts,
   subscribeCrossHostBindings,
   upsertCrossHostBinding,
@@ -14,7 +15,7 @@ import { navigateToDshSession } from './cli-catalog.js'
 import { requestPeerHostAggregateRefresh } from './peer-host-aggregate-refresh.js'
 import { refreshPeerHostNativeSessions } from './peer-host-native-store-projection.js'
 import type { PeerHostManagementApi } from './peer-host-management-api.js'
-import { readNativeWorkspaceListStore } from './native-workspace-store.js'
+import { readNativeService, readNativeWorkspaceListStore } from './native-workspace-store.js'
 
 /** 切换 Agent 执行主机所需的外部依赖；由 PeerHost 模块启动时注册。 */
 export interface CrossHostAgentSwitcherOptions {
@@ -52,6 +53,33 @@ export function registerCrossHostAgentSwitcher(options: CrossHostAgentSwitcherOp
     activeSwitcher = undefined
     for (const listener of [...switcherListeners]) listener()
   }
+}
+
+/** 切换主机后新会话里要自动展开 Agent 下拉；超过这个时间的标记视为过期。 */
+const AGENT_MENU_REOPEN_TTL_MS = 10_000
+let agentMenuReopen: { readonly sessionId: string; readonly expiresAt: number } | undefined
+
+/**
+ * 记下「进入这个会话时重新展开 Agent 下拉」。
+ *
+ * 切换 Agent 执行主机会新建会话并跳转，输入框可能随之重新挂载；
+ * 有这个标记，用户选完主机后看到的仍是展开的 Agent 下拉。
+ */
+export function markAgentMenuReopen(sessionId: string): void {
+  agentMenuReopen = { sessionId, expiresAt: Date.now() + AGENT_MENU_REOPEN_TTL_MS }
+}
+
+/** 这个会话是否需要在进入时展开 Agent 下拉。只读取，不清除（重复挂载时仍要生效）。 */
+export function shouldReopenAgentMenu(sessionId: string | undefined): boolean {
+  return sessionId !== undefined
+    && agentMenuReopen !== undefined
+    && agentMenuReopen.sessionId === sessionId
+    && agentMenuReopen.expiresAt > Date.now()
+}
+
+/** 用户主动关闭下拉后清掉标记，避免之后无故重新展开。 */
+export function clearAgentMenuReopen(): void {
+  agentMenuReopen = undefined
 }
 
 /** Agent 下拉里主机列表的一行。 */
@@ -156,11 +184,16 @@ export function useCrossHostAgentHost(
         agentHostId: targetHostId,
         ...(discardBlankSessionId === undefined ? {} : { discardBlankSessionId }),
       })
-      upsertCrossHostBinding(created)
-      try { requestPeerHostAggregateRefresh() } catch { /* ignore */ }
-      await refreshPeerHostNativeSessions(switcher.uiContext as Parameters<typeof refreshPeerHostNativeSessions>[0]).catch(() => undefined)
+      upsertCrossHostBinding(created, { blank: true })
+      rememberActiveCrossHostSession(created.uiSessionId)
+      markAgentMenuReopen(created.uiSessionId)
+      await refreshPeerHostNativeSessions(
+        switcher.uiContext as Parameters<typeof refreshPeerHostNativeSessions>[0],
+        { force: true, ensureSessionId: created.uiSessionId },
+      ).catch(() => undefined)
       if (switcher.onNavigateSession !== undefined) switcher.onNavigateSession(created.uiSessionId)
-      else navigateToDshSession(created.uiSessionId)
+      else openCrossHostSession(switcher.uiContext, created.uiSessionId)
+      try { requestPeerHostAggregateRefresh() } catch { /* ignore */ }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
@@ -182,6 +215,27 @@ export function useCrossHostAgentHost(
 }
 
 const LOCAL_HOST_COLOR = '#2563eb'
+
+/**
+ * Open a newly created cross-host session via DSH's native `uiWorkspace.openSession`
+ * when available (DSH 0.2.1+ / 0.3.0-rc.1 no longer routes via `/sessions/:id` popstate),
+ * falling back to URL navigation on legacy DSH hosts.
+ */
+export function openCrossHostSession(
+  uiContext: { get(name: string): unknown } | undefined,
+  sessionId: string,
+): void {
+  const uiWorkspace = readNativeService(uiContext as never, 'uiWorkspace')
+  if (
+    typeof uiWorkspace === 'object'
+    && uiWorkspace !== null
+    && typeof (uiWorkspace as { openSession?: unknown }).openSession === 'function'
+  ) {
+    ;(uiWorkspace as { openSession: (target: string) => void }).openSession(sessionId)
+    return
+  }
+  navigateToDshSession(sessionId)
+}
 
 function resolveSessionWorkspaceInfo(
   sessionId: string,

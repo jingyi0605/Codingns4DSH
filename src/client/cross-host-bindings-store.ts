@@ -1,5 +1,6 @@
 import type {
   CrossHostAgentHostOption,
+  CrossHostLocalHiddenResources,
   CrossHostSessionBinding,
 } from '../shared/contracts/cross-host-agent.js'
 import {
@@ -11,6 +12,12 @@ let bindingsSnapshot: readonly CrossHostSessionBinding[] = []
 let bindingsByUiSessionId = new Map<string, CrossHostSessionBinding>()
 let hiddenScratchWorkspaceIds = new Set<string>()
 let hiddenAnchorSessionIds = new Set<string>()
+let localHiddenSessionIds = new Set<string>()
+let localHiddenWorkspaceIds = new Set<string>()
+let localHiddenWorkspacePaths = new Set<string>()
+let localHiddenVersion = 0
+let blankCrossHostSessionIds = new Set<string>()
+let bindingsMutationVersion = 0
 const bindingListeners = new Set<() => void>()
 
 let agentHostsSnapshot: readonly CrossHostAgentHostOption[] = []
@@ -59,6 +66,11 @@ function sameBindingList(left: readonly CrossHostSessionBinding[], right: readon
       || a.agentHostId !== b.agentHostId
       || a.agentSessionId !== b.agentSessionId
       || a.archived !== b.archived
+      || a.sessionTitle !== b.sessionTitle
+      || a.sessionUpdatedAt !== b.sessionUpdatedAt
+      || a.sessionRunning !== b.sessionRunning
+      || a.sessionBlank !== b.sessionBlank
+      || a.sessionAdapterId !== b.sessionAdapterId
       || a.updatedAt !== b.updatedAt
     ) {
       return false
@@ -94,23 +106,50 @@ function notifyBindings(): void {
 
 export function setCrossHostBindings(next: readonly CrossHostSessionBinding[]): boolean {
   if (sameBindingList(bindingsSnapshot, next)) return false
+  const nextIds = new Set(next.map((item) => item.uiSessionId))
+  for (const id of [...blankCrossHostSessionIds]) {
+    if (!nextIds.has(id)) blankCrossHostSessionIds.delete(id)
+  }
   rebuildIndexes([...next])
   notifyBindings()
   return true
 }
 
-export function upsertCrossHostBinding(binding: CrossHostSessionBinding): void {
+export function upsertCrossHostBinding(
+  binding: CrossHostSessionBinding,
+  options?: { readonly blank?: boolean },
+): void {
   const next = bindingsSnapshot.filter((item) => item.bindingId !== binding.bindingId && item.uiSessionId !== binding.uiSessionId)
   next.push(binding)
+  if (options?.blank === true) blankCrossHostSessionIds.add(binding.uiSessionId)
+  else if (options?.blank === false) blankCrossHostSessionIds.delete(binding.uiSessionId)
+  bindingsMutationVersion += 1
   rebuildIndexes(next)
   notifyBindings()
 }
 
 export function removeCrossHostBindingByUiSessionId(uiSessionId: string): boolean {
   if (!bindingsByUiSessionId.has(uiSessionId)) return false
+  blankCrossHostSessionIds.delete(uiSessionId)
+  bindingsMutationVersion += 1
   rebuildIndexes(bindingsSnapshot.filter((item) => item.uiSessionId !== uiSessionId))
   notifyBindings()
   return true
+}
+
+/** Monotonic version incremented on local upsert/remove so stale poll responses cannot overwrite fresh mutations. */
+export function getCrossHostBindingsMutationVersion(): number {
+  return bindingsMutationVersion
+}
+
+/** Whether a cross-host session was freshly created in this client and has not yet sent a prompt. */
+export function isCrossHostBlankSession(uiSessionId: string): boolean {
+  return blankCrossHostSessionIds.has(uiSessionId)
+}
+
+/** Clear the provisional blank state once the user sends a prompt on this cross-host session. */
+export function markCrossHostSessionEngaged(uiSessionId: string): void {
+  blankCrossHostSessionIds.delete(uiSessionId)
 }
 
 export function getCrossHostBindings(): readonly CrossHostSessionBinding[] {
@@ -121,12 +160,57 @@ export function getCrossHostBinding(uiSessionId: string): CrossHostSessionBindin
   return bindingsByUiSessionId.get(uiSessionId)
 }
 
-export function isHiddenCrossHostScratchWorkspace(workspaceId: string): boolean {
-  return hiddenScratchWorkspaceIds.has(workspaceId)
+export function isHiddenCrossHostScratchWorkspace(workspaceId: string, workspacePath?: string): boolean {
+  if (hiddenScratchWorkspaceIds.has(workspaceId) || localHiddenWorkspaceIds.has(workspaceId)) return true
+  if (typeof workspacePath === 'string' && workspacePath.trim() !== '') {
+    return localHiddenWorkspacePaths.has(normalizeComparablePath(workspacePath))
+  }
+  return false
 }
 
 export function isHiddenWorkspaceAnchorSession(sessionId: string): boolean {
   return hiddenAnchorSessionIds.has(sessionId)
+}
+
+export function isHiddenCrossHostLocalSession(sessionId: string): boolean {
+  return hiddenAnchorSessionIds.has(sessionId) || localHiddenSessionIds.has(sessionId)
+}
+
+export function hasHiddenCrossHostLocalResources(): boolean {
+  return localHiddenSessionIds.size > 0 || localHiddenWorkspaceIds.size > 0 || localHiddenWorkspacePaths.size > 0
+}
+
+export function getCrossHostLocalHiddenVersion(): number {
+  return localHiddenVersion
+}
+
+export function setCrossHostLocalHiddenResources(next: CrossHostLocalHiddenResources): boolean {
+  const nextSessions = new Set(next.sessionIds.map((id) => id.trim()).filter((id) => id !== ''))
+  const nextWorkspaceIds = new Set(next.workspaceIds.map((id) => id.trim()).filter((id) => id !== ''))
+  const nextWorkspacePaths = new Set(
+    next.workspacePaths.map((item) => item.trim()).filter((item) => item !== '').map(normalizeComparablePath),
+  )
+  if (
+    sameStringSet(localHiddenSessionIds, nextSessions)
+    && sameStringSet(localHiddenWorkspaceIds, nextWorkspaceIds)
+    && sameStringSet(localHiddenWorkspacePaths, nextWorkspacePaths)
+  ) {
+    return false
+  }
+  localHiddenSessionIds = nextSessions
+  localHiddenWorkspaceIds = nextWorkspaceIds
+  localHiddenWorkspacePaths = nextWorkspacePaths
+  localHiddenVersion += 1
+  notifyBindings()
+  return true
+}
+
+function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false
+  for (const item of left) {
+    if (!right.has(item)) return false
+  }
+  return true
 }
 
 export function subscribeCrossHostBindings(listener: () => void): () => void {
@@ -156,8 +240,42 @@ export function subscribeCrossHostAgentHosts(listener: () => void): () => void {
   }
 }
 
+const CROSS_HOST_ACTIVE_SESSION_STORAGE_KEY = 'codingns4dsh:cross-host:active-session'
+
+/** Remember the active cross-host session ID in sessionStorage so page reload can restore it after bindings hydrate. */
+export function rememberActiveCrossHostSession(uiSessionId: string): void {
+  const trimmed = uiSessionId.trim()
+  if (trimmed === '') return
+  try {
+    globalThis.sessionStorage?.setItem(CROSS_HOST_ACTIVE_SESSION_STORAGE_KEY, trimmed)
+  } catch { /* ignore storage restrictions */ }
+}
+
+/** Read the remembered active cross-host session ID from sessionStorage, if any. */
+export function readRememberedActiveCrossHostSession(): string | undefined {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(CROSS_HOST_ACTIVE_SESSION_STORAGE_KEY)?.trim()
+    return raw !== undefined && raw !== '' ? raw : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Clear the remembered active cross-host session ID once the user navigates away or the binding is removed. */
+export function clearRememberedActiveCrossHostSession(): void {
+  try {
+    globalThis.sessionStorage?.removeItem(CROSS_HOST_ACTIVE_SESSION_STORAGE_KEY)
+  } catch { /* ignore storage restrictions */ }
+}
+
 /** Reset global client cross-host caches (for tests and feature deactivation). */
 export function resetCrossHostClientStores(): void {
+  blankCrossHostSessionIds = new Set<string>()
+  localHiddenSessionIds = new Set<string>()
+  localHiddenWorkspaceIds = new Set<string>()
+  localHiddenWorkspacePaths = new Set<string>()
+  localHiddenVersion = 0
+  bindingsMutationVersion = 0
   rebuildIndexes([])
   agentHostsSnapshot = []
   notifyBindings()
@@ -190,7 +308,7 @@ export function findCrossHostBindingInPayload(
       }
       continue
     }
-    if (key === 'args' || key === 'request' || key === 'payload' || isSessionIdentityKey(key)) {
+    if (key === 'args' || key === 'request' || key === 'payload' || key === 'address' || key === 'target' || isSessionIdentityKey(key)) {
       const found = findCrossHostBindingInPayload(child, lookup, depth + 1)
       if (found !== undefined) return found
     }
@@ -212,6 +330,9 @@ export function rewriteCrossHostWorkspacePayload(
   const targetWorkspaceId = binding.workspaceHostId === 'local'
     ? binding.workspaceId
     : createVirtualWorkspaceId(binding.workspaceHostId, binding.workspaceId)
+  const normalizedScratch = binding.agentScratchCwd.trim() === ''
+    ? ''
+    : normalizeComparablePath(binding.agentScratchCwd)
   return mapObjectStrings(value, (key, current) => {
     if (current === binding.uiSessionId && isSessionIdentityKey(key)) {
       return targetSessionId
@@ -219,8 +340,86 @@ export function rewriteCrossHostWorkspacePayload(
     if (key === 'workspaceId' && (current === binding.agentScratchWorkspaceId || current === binding.workspaceId || current === targetWorkspaceId)) {
       return targetWorkspaceId
     }
+    if (normalizedScratch !== '' && (key === 'path' || key === 'cwd') && normalizeComparablePath(current) === normalizedScratch) {
+      return binding.workspacePath
+    }
     return current
   })
+}
+
+/**
+ * Rewrite Agent-Plane session directory metadata (`header.cwd`, `workingDirectory` projections)
+ * from the Agent Host's internal scratch cwd to the bound workspace's real path so DSH's
+ * Files sidebar, Environment card, and relative path resolvers target the real workspace.
+ */
+export function rewriteCrossHostAgentSessionDirectory(
+  value: unknown,
+  binding: CrossHostSessionBinding,
+): unknown {
+  const scratch = binding.agentScratchCwd.trim()
+  const target = binding.workspacePath.trim()
+  if (target === '') return value
+  const normalizedScratch = scratch === '' ? '' : normalizeComparablePath(scratch)
+  if (normalizedScratch !== '' && normalizedScratch === normalizeComparablePath(target)) {
+    return value
+  }
+  const scratchSuffix = binding.bindingId.trim() === '' ? '' : `/cross-host-cwd/${binding.bindingId.trim().toLowerCase()}`
+  if (normalizedScratch === '' && scratchSuffix === '') return value
+  return rewriteSessionDirectoryNode(value, normalizedScratch, scratchSuffix, target, '')
+}
+
+function matchesCrossHostScratchPath(candidate: string, normalizedScratch: string, scratchSuffix: string): boolean {
+  const normalized = normalizeComparablePath(candidate)
+  if (normalizedScratch !== '' && normalized === normalizedScratch) return true
+  if (scratchSuffix !== '' && normalized.toLowerCase().endsWith(scratchSuffix)) return true
+  return false
+}
+
+function rewriteSessionDirectoryNode(
+  value: unknown,
+  normalizedScratch: string,
+  scratchSuffix: string,
+  target: string,
+  key: string,
+): unknown {
+  if (value instanceof Uint8Array) return value
+  if (typeof value === 'string') {
+    if ((key === 'cwd' || key === 'workingDirectory') && matchesCrossHostScratchPath(value, normalizedScratch, scratchSuffix)) {
+      return target
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    let changed = false
+    const out = value.map((item) => {
+      const next = rewriteSessionDirectoryNode(item, normalizedScratch, scratchSuffix, target, key)
+      if (next !== item) changed = true
+      return next
+    })
+    return changed ? out : value
+  }
+  if (typeof value !== 'object' || value === null) return value
+  const record = value as Record<string, unknown>
+  const isWorkingDirPatch = record.key === 'workingDirectory'
+    && typeof record.value === 'string'
+    && matchesCrossHostScratchPath(record.value, normalizedScratch, scratchSuffix)
+  let changed = isWorkingDirPatch
+  const out: Record<string, unknown> = {}
+  for (const [childKey, childValue] of Object.entries(record)) {
+    if (isWorkingDirPatch && childKey === 'value') {
+      out[childKey] = target
+      continue
+    }
+    const next = rewriteSessionDirectoryNode(childValue, normalizedScratch, scratchSuffix, target, childKey)
+    if (next !== childValue) changed = true
+    out[childKey] = next
+  }
+  return changed ? out : value
+}
+
+function normalizeComparablePath(value: string): string {
+  const unified = value.trim().replace(/\\/gu, '/').replace(/\/+$/u, '')
+  return /^[a-z]:\//iu.test(unified) ? unified.toLowerCase() : unified
 }
 
 /**

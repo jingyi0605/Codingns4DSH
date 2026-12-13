@@ -3,9 +3,12 @@ import { createPeerHostWorkspaceDisplayPath, type PeerHostNativeProjection, type
 import { createVirtualWorkspaceId, parseVirtualSessionId, parseVirtualWorkspaceId } from '../shared/contracts/peer-host.js'
 import type { CrossHostSessionBinding } from '../shared/contracts/cross-host-agent.js'
 import {
+  getCrossHostBinding,
   getCrossHostBindings,
+  getCrossHostLocalHiddenVersion,
+  hasHiddenCrossHostLocalResources,
+  isHiddenCrossHostLocalSession,
   isHiddenCrossHostScratchWorkspace,
-  isHiddenWorkspaceAnchorSession,
   subscribeCrossHostBindings,
 } from './cross-host-bindings-store.js'
 import { readNativeService, readNativeWorkspaceListStore } from './native-workspace-store.js'
@@ -18,6 +21,12 @@ interface NativeWorkspaceServiceHandle {
 interface NativeSnapshotStoreHandle {
   getSnapshot: () => unknown
   subscribe: (listener: () => void) => () => void
+  invalidate?: (immediate?: boolean) => void
+  listeners?: Set<() => void>
+}
+
+interface InjectableContextHandle {
+  inject?: (deps: readonly string[], callback: (scope: Context) => void) => { dispose(): void }
 }
 
 /**
@@ -35,11 +44,40 @@ export function installPeerHostNativeStoreProjection(input: {
   /** 拖拽发生在首次聚合完成前时，主动刷新 Host 顺序并更新投影。 */
   readonly refreshWorkspaceOrder?: () => Promise<readonly string[]>
 }): () => void {
-  const store = readNativeWorkspaceListStore(input.uiContext)
-  if (store === undefined) return () => undefined
-  const service = readNativeService(input.uiContext, 'workspaces')
+  const immediateStore = readNativeWorkspaceListStore(input.uiContext)
+  if (immediateStore !== undefined) {
+    return mountPeerHostNativeStoreProjection(input.uiContext, immediateStore as NativeSnapshotStoreHandle, input)
+  }
+  const injectable = input.uiContext as InjectableContextHandle | undefined
+  if (typeof injectable?.inject !== 'function') return () => undefined
+  let disposed = false
+  let unmount: (() => void) | undefined
+  const fiber = injectable.inject(['workspaces'], (scope) => {
+    if (disposed || unmount !== undefined) return
+    const delayedStore = readNativeWorkspaceListStore(scope)
+    if (delayedStore === undefined) return
+    unmount = mountPeerHostNativeStoreProjection(scope, delayedStore as NativeSnapshotStoreHandle, input)
+  })
+  return () => {
+    disposed = true
+    unmount?.()
+    unmount = undefined
+    fiber?.dispose()
+  }
+}
+
+function mountPeerHostNativeStoreProjection(
+  uiContext: Context | undefined,
+  store: NativeSnapshotStoreHandle,
+  input: {
+    readonly projection: PeerHostNativeProjection
+    readonly moveWorkspace?: (virtualWorkspaceId: string, beforeVirtualWorkspaceId: string | null) => Promise<readonly string[]>
+    readonly refreshWorkspaceOrder?: () => Promise<readonly string[]>
+  },
+): () => void {
+  const service = readNativeService(uiContext, 'workspaces')
   const serviceRecord = isRecord(service) ? service as NativeWorkspaceServiceHandle : undefined
-  const sessionStoreValue = readNativeService(input.uiContext, 'sessions', 'list')
+  const sessionStoreValue = readNativeService(uiContext, 'sessions', 'list')
   const sessionStore = isSnapshotStore(sessionStoreValue) ? sessionStoreValue : undefined
   const ownsGetSnapshot = Object.hasOwn(store, 'getSnapshot')
   const ownsSubscribe = Object.hasOwn(store, 'subscribe')
@@ -47,6 +85,8 @@ export function installPeerHostNativeStoreProjection(input: {
   const originalSubscribe = store.subscribe
   const originalInsertBefore = serviceRecord?.insertBefore
   const ownsInsertBefore = serviceRecord === undefined ? false : Object.hasOwn(serviceRecord, 'insertBefore')
+  const nativeInvalidate = typeof store.invalidate === 'function' ? store.invalidate : undefined
+  const wrappedListeners = new Set<() => void>()
   // `useSyncExternalStore` 要求快照引用稳定：按（原生快照, 虚拟资源）两个引用记忆化，
   // 聚合没变时返回同一个合并结果，避免原生组件无限重渲染。
   let cachedBase: unknown
@@ -55,6 +95,7 @@ export function installPeerHostNativeStoreProjection(input: {
   let cachedLocalHostId: string | undefined
   let cachedHasAggregate: boolean | undefined
   let cachedBindings: readonly CrossHostSessionBinding[] | undefined
+  let cachedLocalHiddenVersion: number | undefined
   let cachedMerged: unknown
   store.getSnapshot = function patchedGetSnapshot(this: unknown): unknown {
     const base = originalGetSnapshot.call(this)
@@ -63,6 +104,7 @@ export function installPeerHostNativeStoreProjection(input: {
     const localHostId = input.projection.localHostId()
     const hasAggregate = input.projection.hasAggregate()
     const bindings = getCrossHostBindings()
+    const localHiddenVersion = getCrossHostLocalHiddenVersion()
     if (
       base === cachedBase
       && virtual === cachedVirtual
@@ -70,6 +112,7 @@ export function installPeerHostNativeStoreProjection(input: {
       && localHostId === cachedLocalHostId
       && hasAggregate === cachedHasAggregate
       && bindings === cachedBindings
+      && localHiddenVersion === cachedLocalHiddenVersion
     ) return cachedMerged
     cachedBase = base
     cachedVirtual = virtual
@@ -77,14 +120,35 @@ export function installPeerHostNativeStoreProjection(input: {
     cachedLocalHostId = localHostId
     cachedHasAggregate = hasAggregate
     cachedBindings = bindings
+    cachedLocalHiddenVersion = localHiddenVersion
     cachedMerged = mergeWorkspaceSnapshot(base, virtual, order, localHostId, hasAggregate, bindings)
     return cachedMerged
   }
+  const notifyExistingSubscribers = (): void => {
+    syncCrossHostSessionDirectoryProjections(uiContext, getCrossHostBindings())
+    if (nativeInvalidate !== undefined) {
+      nativeInvalidate.call(store)
+      return
+    }
+    if (store.listeners instanceof Set) {
+      for (const listener of [...store.listeners]) {
+        if (wrappedListeners.has(listener)) continue
+        try { listener() } catch { /* listener error must not break store updates */ }
+      }
+    }
+  }
+  const disposeExternalProjection = input.projection.subscribe(notifyExistingSubscribers)
+  const disposeExternalBindings = subscribeCrossHostBindings(notifyExistingSubscribers)
   store.subscribe = function patchedSubscribe(this: unknown, listener: () => void): () => void {
     const disposeStore = originalSubscribe.call(this, listener)
+    // When DSH's ClientWorkspaceModel provides `invalidate()`, notifying via `invalidate()`
+    // already dispatches to every subscriber (both pre-existing and newly added) in one pass.
+    if (nativeInvalidate !== undefined) return disposeStore
+    wrappedListeners.add(listener)
     const disposeProjection = input.projection.subscribe(listener)
     const disposeBindings = subscribeCrossHostBindings(listener)
     return () => {
+      wrappedListeners.delete(listener)
       disposeBindings()
       disposeProjection()
       disposeStore()
@@ -92,7 +156,12 @@ export function installPeerHostNativeStoreProjection(input: {
   }
   const patchedInsertBefore = installWorkspaceInsertBeforeProjection(serviceRecord, originalInsertBefore, input)
   const restoreSessionStore = installSessionDisplayPathProjection(store, sessionStore)
+  if (getCrossHostBindings().length > 0 || input.projection.hasAggregate() || hasHiddenCrossHostLocalResources()) {
+    notifyExistingSubscribers()
+  }
   return () => {
+    disposeExternalBindings()
+    disposeExternalProjection()
     if (ownsGetSnapshot) store.getSnapshot = originalGetSnapshot
     else delete (store as { getSnapshot?: unknown }).getSnapshot
     if (ownsSubscribe) store.subscribe = originalSubscribe
@@ -104,6 +173,7 @@ export function installPeerHostNativeStoreProjection(input: {
       } else delete serviceRecord.insertBefore
     }
     restoreSessionStore()
+    if (nativeInvalidate !== undefined) nativeInvalidate.call(store)
   }
 }
 
@@ -113,7 +183,10 @@ export function installPeerHostNativeStoreProjection(input: {
  * 虚拟会话必须进入原生 SessionManager 目录（否则点击时 `sessions.retain` 解析失败），
  * 因此聚合变化后主动刷新一次；虚拟会话由页面 Transport 在 `session/list` 响应里补齐。
  */
-export async function refreshPeerHostNativeSessions(uiContext: Context | undefined): Promise<void> {
+export async function refreshPeerHostNativeSessions(
+  uiContext: Context | undefined,
+  options: { readonly force?: boolean; readonly ensureSessionId?: string } = {},
+): Promise<void> {
   if (uiContext === undefined) return
   const sessions = readNativeService(uiContext, 'sessions')
   const refresh = isRecord(sessions) ? sessions.refresh : undefined
@@ -121,22 +194,46 @@ export async function refreshPeerHostNativeSessions(uiContext: Context | undefin
   // 某些 DSH 版本每次 get('sessions') 都返回新的代理对象；以稳定的 uiContext
   // 作为键，否则并发合并和最小间隔会形同虚设，重连时会把 session/list 打爆。
   const owner = uiContext as object
-  const state = refreshStates.get(owner)
-  const now = Date.now()
-  if (state?.promise !== undefined) {
-    await state.promise
-    return
+  const runOnce = async (): Promise<void> => {
+    const state = refreshStates.get(owner)
+    const now = Date.now()
+    if (state?.promise !== undefined) {
+      await state.promise
+      if (!options.force) return
+    } else if (!options.force && state !== undefined && now - state.completedAt < PEER_HOST_NATIVE_SESSION_REFRESH_MIN_INTERVAL_MS) {
+      return
+    }
+    const latest = refreshStates.get(owner)
+    if (latest?.promise !== undefined) {
+      await latest.promise
+      return
+    }
+    // WeakMap 的键只负责识别稳定的 uiContext；方法调用仍必须保留 sessions 作为 this，
+    // DSH 原生实现会从 this.manager 读取当前会话控制器。
+    const operation: Promise<void> = Promise.resolve().then(() => (refresh as () => unknown).call(sessions)).then(() => undefined).catch(() => undefined)
+    refreshStates.set(owner, { promise: operation, completedAt: latest?.completedAt ?? 0 })
+    try {
+      await operation
+    } finally {
+      refreshStates.set(owner, { completedAt: Date.now() })
+    }
   }
-  if (state !== undefined && now - state.completedAt < PEER_HOST_NATIVE_SESSION_REFRESH_MIN_INTERVAL_MS) return
-  // WeakMap 的键只负责识别稳定的 uiContext；方法调用仍必须保留 sessions 作为 this，
-  // DSH 原生实现会从 this.manager 读取当前会话控制器。
-  const operation: Promise<void> = Promise.resolve().then(() => (refresh as () => unknown).call(sessions)).then(() => undefined).catch(() => undefined)
-  refreshStates.set(owner, { promise: operation, completedAt: state?.completedAt ?? 0 })
-  try {
-    await operation
-  } finally {
-    refreshStates.set(owner, { completedAt: Date.now() })
+  await runOnce()
+  if (options.ensureSessionId !== undefined && !hasNativeSessionSummary(sessions, options.ensureSessionId)) {
+    // DSH's SessionManager.refreshList() may have coalesced our first call into an earlier
+    // in-flight pull that predated upsertCrossHostBinding(); run one follow-up refresh.
+    await runOnce()
   }
+}
+
+function hasNativeSessionSummary(sessions: unknown, sessionId: string): boolean {
+  const list = isRecord(sessions) ? sessions.list : undefined
+  if (!isSnapshotStore(list)) return true
+  const snapshot = asRecord(list.getSnapshot())
+  const byId = asRecord(snapshot?.byId)
+  if (byId !== null && Object.hasOwn(byId, sessionId)) return true
+  if (Array.isArray(snapshot?.ids) && snapshot.ids.includes(sessionId)) return true
+  return false
 }
 
 /** 原生列表刷新是完整 session/list，合并并限制重连后的最低频率。 */
@@ -209,7 +306,7 @@ function applyCrossHostWorkspaceProjection(
   readonly archivedSessionIds: readonly string[] | undefined
   readonly archivedChanged: boolean
 } {
-  if (bindings.length === 0) {
+  if (bindings.length === 0 && !hasHiddenCrossHostLocalResources()) {
     return { items, archivedSessionIds: undefined, archivedChanged: false }
   }
   const boundSessionIds = new Set(bindings.map((b) => b.uiSessionId))
@@ -228,7 +325,8 @@ function applyCrossHostWorkspaceProjection(
   for (const item of items) {
     const rec = asRecord(item)
     const wsId = typeof rec?.workspaceId === 'string' ? rec.workspaceId : ''
-    if (wsId !== '' && isHiddenCrossHostScratchWorkspace(wsId)) {
+    const wsPath = typeof rec?.path === 'string' ? rec.path : undefined
+    if ((wsId !== '' || wsPath !== undefined) && isHiddenCrossHostScratchWorkspace(wsId, wsPath)) {
       changed = true
       continue
     }
@@ -240,7 +338,7 @@ function applyCrossHostWorkspaceProjection(
     const targetBound = targetSessionsByWorkspace.get(wsId) ?? []
     const targetBoundSet = new Set(targetBound)
     const filtered = originalIds.filter((id) => {
-      if (isHiddenWorkspaceAnchorSession(id)) return false
+      if (isHiddenCrossHostLocalSession(id)) return false
       if (boundSessionIds.has(id) && !targetBoundSet.has(id)) return false
       return true
     })
@@ -259,7 +357,7 @@ function applyCrossHostWorkspaceProjection(
   const archivedBase = Array.isArray(rawArchived)
     ? rawArchived.filter((id): id is string => typeof id === 'string')
     : []
-  const nextArchived = archivedBase.filter((id) => !isHiddenWorkspaceAnchorSession(id))
+  const nextArchived = archivedBase.filter((id) => !isHiddenCrossHostLocalSession(id))
   for (const binding of bindings) {
     if (binding.archived === true && !nextArchived.includes(binding.uiSessionId)) {
       nextArchived.push(binding.uiSessionId)
@@ -304,13 +402,16 @@ function installSessionDisplayPathProjection(
   const ownsSubscribe = Object.hasOwn(sessionStore, 'subscribe')
   let cachedBase: unknown
   let cachedWorkspaceSnapshot: unknown
+  let cachedBindings: readonly CrossHostSessionBinding[] | undefined
   let cachedMerged: unknown
   const patchedGetSnapshot = function patchedSessionGetSnapshot(this: unknown): unknown {
     const base = originalGetSnapshot.call(this)
     const workspaceSnapshot = workspaceStore.getSnapshot()
-    if (base === cachedBase && workspaceSnapshot === cachedWorkspaceSnapshot) return cachedMerged
+    const bindings = getCrossHostBindings()
+    if (base === cachedBase && workspaceSnapshot === cachedWorkspaceSnapshot && bindings === cachedBindings) return cachedMerged
     cachedBase = base
     cachedWorkspaceSnapshot = workspaceSnapshot
+    cachedBindings = bindings
     cachedMerged = mergeBlankSessionCwds(base, workspaceSnapshot)
     return cachedMerged
   }
@@ -341,12 +442,63 @@ function mergeBlankSessionCwds(snapshot: unknown, workspaceSnapshot: unknown): u
   const byId = state?.byId
   const workspaceState = asRecord(workspaceSnapshot)
   const items = Array.isArray(workspaceState?.items) ? workspaceState.items : []
-  if (state === null || !isRecord(byId) || items.length === 0) return snapshot
+  if (state === null || !isRecord(byId)) return snapshot
   let changed = false
   const nextById: Record<string, unknown> = { ...byId }
+  const rawProjectionsBySession = isRecord(state.projectionsBySession) ? state.projectionsBySession : undefined
+  let nextProjectionsBySession: Record<string, unknown> | undefined
   for (const [id, value] of Object.entries(byId)) {
     const session = asRecord(value)
-    if (session === null || session.blank !== true) continue
+    if (session === null) continue
+    // Cross-host sessions must always expose their bound workspace's real path (even if local
+    // `api-session/added` or pre-hydration reload populated `cwd` with the Agent Host scratch cwd).
+    const crossHost = getCrossHostBinding(id)
+    if (crossHost !== undefined) {
+      const boundPath = crossHost.workspacePath.trim()
+      if (boundPath !== '') {
+        let nextSession: Record<string, unknown> = session
+        let sessionChanged = false
+        if (session.cwd !== boundPath) {
+          nextSession = { ...nextSession, cwd: boundPath }
+          sessionChanged = true
+        }
+        const projectionValues = asRecord(session.projectionValues)
+        if (
+          projectionValues !== null
+          && typeof projectionValues.workingDirectory === 'string'
+          && projectionValues.workingDirectory !== boundPath
+          && /[\\/]cross-host-cwd[\\/]/iu.test(projectionValues.workingDirectory)
+        ) {
+          nextSession = {
+            ...nextSession,
+            projectionValues: { ...projectionValues, workingDirectory: boundPath },
+          }
+          sessionChanged = true
+        }
+        if (sessionChanged) {
+          nextById[id] = nextSession
+          changed = true
+        }
+        const projEntry = rawProjectionsBySession === undefined ? null : asRecord(rawProjectionsBySession[id])
+        const projValues = asRecord(projEntry?.values)
+        if (
+          projEntry !== null
+          && projValues !== null
+          && typeof projValues.workingDirectory === 'string'
+          && projValues.workingDirectory !== boundPath
+          && /[\\/]cross-host-cwd[\\/]/iu.test(projValues.workingDirectory)
+        ) {
+          nextProjectionsBySession ??= { ...rawProjectionsBySession }
+          nextProjectionsBySession[id] = {
+            ...projEntry,
+            values: { ...projValues, workingDirectory: boundPath },
+          }
+          changed = true
+        }
+      }
+      continue
+    }
+    if (session.blank !== true || items.length === 0) continue
     const workspace = items.find((item) => {
       const record = asRecord(item)
       return Array.isArray(record?.sessionIds) && record.sessionIds.includes(id)
@@ -356,7 +508,42 @@ function mergeBlankSessionCwds(snapshot: unknown, workspaceSnapshot: unknown): u
     nextById[id] = { ...session, cwd: displayPath }
     changed = true
   }
-  return changed ? { ...state, byId: nextById } : snapshot
+  if (!changed) return snapshot
+  return {
+    ...state,
+    byId: nextById,
+    ...(nextProjectionsBySession === undefined ? {} : { projectionsBySession: nextProjectionsBySession }),
+  }
+}
+
+/**
+ * Reconcile any `workingDirectory` entry that DSH's `session/control` stream seeded into
+ * `SessionManager.projectionStores` before `codingns4dsh` hydrated cross-host bindings.
+ * Preserves the exact sequence cursor while notifying live `useProjection('workingDirectory')` consumers.
+ */
+function syncCrossHostSessionDirectoryProjections(
+  uiContext: Context | undefined,
+  bindings: readonly CrossHostSessionBinding[],
+): void {
+  if (uiContext === undefined || bindings.length === 0) return
+  const sessions = readNativeService(uiContext, 'sessions')
+  const manager = isRecord(sessions) ? asRecord(sessions.manager) : null
+  const projectionStores = manager?.projectionStores
+  if (!(projectionStores instanceof Map)) return
+  for (const binding of bindings) {
+    const target = binding.workspacePath.trim()
+    if (target === '') continue
+    const store = projectionStores.get(binding.uiSessionId) as {
+      rows?: Map<string, { kind?: string; value?: unknown; seq?: unknown }>
+      changed?: (key: string) => void
+    } | undefined
+    if (store === undefined || !(store.rows instanceof Map) || typeof store.changed !== 'function') continue
+    const row = store.rows.get('workingDirectory')
+    if (row === undefined || typeof row.value !== 'string' || row.value === target) continue
+    if (!/[\\/]cross-host-cwd[\\/]/iu.test(row.value)) continue
+    store.rows.set('workingDirectory', { ...row, value: target })
+    try { store.changed('workingDirectory') } catch { /* ignore listener errors */ }
+  }
 }
 
 function installWorkspaceInsertBeforeProjection(
