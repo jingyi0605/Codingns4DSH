@@ -605,7 +605,7 @@ export class CodingNsCliAdapterRegistry {
   }
 
   private findRememberedPreference(adapterId: CodingNsCliAdapterId): CodingNsCliAdapterPreference | undefined {
-    const records = this.sessionStore?.list({ includeArchived: true, adapterId }).filter(record => record.teamId === undefined && record.parentSessionId === undefined && record.origin !== 'subagent') ?? []
+    const records = this.sessionStore?.list({ includeArchived: true, adapterId }).filter(record => record.teamId === undefined && record.parentSessionId === undefined && record.origin !== 'subagent' && record.roleSlug === undefined) ?? []
     for (const record of records) {
       if (record.modelId !== undefined || record.effortId !== undefined || record.serviceTierId !== undefined || record.translationEnabled !== undefined || record.nativeApprovalMode !== undefined) {
         const preference = {
@@ -942,7 +942,10 @@ export class CodingNsCliAdapterRegistry {
     }
     // 除了 Client 的 session/set，Host 内部和未来的调用方也可能直接执行一轮。
     // 最近使用应由真实执行参数更新，不能依赖某个 UI 一定先发 RPC。
-    if (current.teamId === undefined && input.externalTurnId === undefined) this.rememberPreference(input.adapterId, input)
+    // A role's preset belongs to this session, even when the driver sends the model on every turn.
+    if (current.teamId === undefined && current.roleSlug === undefined && input.externalTurnId === undefined) {
+      this.rememberPreference(input.adapterId, input)
+    }
     // 手动 next() 不会自动转发外层的 return()；本轮持有的迭代器必须在 finally 关闭。
     // 只有显式交给 segmentedTurns 的流才能跨 DSH step 保留。
     let iterator: AsyncIterator<CodingNsAgentEvent> | undefined
