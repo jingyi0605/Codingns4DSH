@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
-import { CodingNsCliSessionStore } from '../data/build/dist/host/cli-adapters/session-store.js'
+import {
+  CodingNsCliSessionStore,
+  createFileCliSessionPersistence,
+  removeCliSessionRecordFromFile,
+} from '../data/build/dist/host/cli-adapters/session-store.js'
+import {
+  clearSessionProbeWalkCache,
+  probeStoredSession,
+} from '../data/build/dist/host/cli-adapters/session-probe.js'
 import {
   parseLegacyImportedAdapterPreferences,
   parseLegacyImportedSessionRecords,
@@ -736,4 +747,121 @@ test('迁移写入的绑定必须能被 Registry.getSession 读取并用于路�
     adapterId: 'command-code',
     modelId: 'deepseek/deepseek-v4.1-flash',
   })
+})
+
+test('独立文件持久化自动迁移旧 settings.cliSessions 后清空旧字段，且写入失败时不清空旧数据', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-cli-sessions-'))
+  const filePath = join(dir, 'cli-sessions.json')
+  try {
+    let settingsCliSessions = [{
+      dshSessionId: 'migrated-1',
+      adapterId: 'codex',
+      providerSessionId: 'thread-legacy',
+      title: 'A'.repeat(320),
+      status: 'idle' as const,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }]
+    const settingsUpdates: unknown[] = []
+    const settings = {
+      get() { return { cliSessions: settingsCliSessions } },
+      async update(patch: { cliSessions?: typeof settingsCliSessions }) {
+        settingsUpdates.push(patch)
+        if (patch.cliSessions !== undefined) settingsCliSessions = patch.cliSessions
+      },
+    } as never
+
+    // 独立文件写入失败时不得清空 settings.cliSessions，防止丢失迁移数据。
+    const failingStore = new CodingNsCliSessionStore({
+      settings,
+      persistence: {
+        readSync: () => [],
+        async write() { throw new Error('disk full') },
+      },
+    })
+    await failingStore.flush()
+    assert.equal(settingsUpdates.length, 0)
+    assert.equal(settingsCliSessions.length, 1)
+
+    // 独立文件写入成功后一次性清空旧 settings.cliSessions，且后续写入不再触碰 settings。
+    const persistence = createFileCliSessionPersistence(filePath)
+    const store = new CodingNsCliSessionStore({ settings, persistence })
+    await store.flush()
+    assert.equal(settingsUpdates.length, 1)
+    assert.deepEqual(settingsCliSessions, [])
+    assert.equal(store.get('migrated-1')?.title?.length, 240, '超长索引标题必须截断到上限')
+
+    store.upsert('migrated-2', { adapterId: 'claude-code', providerSessionId: 'claude-2', title: '新会话' })
+    await store.flush()
+    assert.equal(settingsUpdates.length, 1, '迁移完成后后续 upsert 不再重写 settings.cliSessions')
+
+    // 重启后从独立文件完整恢复两条记录。
+    const restored = new CodingNsCliSessionStore({ settings, persistence })
+    assert.equal(restored.get('migrated-1')?.providerSessionId, 'thread-legacy')
+    assert.equal(restored.get('migrated-2')?.providerSessionId, 'claude-2')
+
+    // remove 与 removeCliSessionRecordFromFile 均能彻底删除记录。
+    assert.equal(restored.remove('migrated-1'), true)
+    await restored.flush()
+    assert.equal(await removeCliSessionRecordFromFile(filePath, 'migrated-2'), true)
+    assert.deepEqual(persistence.readSync?.(), [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('updateProviderState 仅刷新探测时间戳 providerCheckedAt 时不触发落盘，实质变化时立即落盘', async () => {
+  let writes = 0
+  const store = new CodingNsCliSessionStore({
+    persistence: { async write() { writes += 1 } },
+  })
+  store.upsert('dsh-probe', { adapterId: 'codex', providerSessionId: 'thread-p' })
+  await store.flush()
+  assert.equal(writes, 1)
+
+  store.updateProviderState('dsh-probe', {
+    state: 'available',
+    checkedAt: '2026-12-13T10:00:00.000Z',
+    reason: 'Provider 原始会话可用',
+    rawStoreRef: '/tmp/thread-p.jsonl',
+  })
+  await store.flush()
+  assert.equal(writes, 2)
+
+  // 状态、原因和路径完全未变，仅 checkedAt 刷新：更新内存保鲜，不触发磁盘落盘。
+  store.updateProviderState('dsh-probe', {
+    state: 'available',
+    checkedAt: '2026-12-13T10:02:00.000Z',
+    reason: 'Provider 原始会话可用',
+    rawStoreRef: '/tmp/thread-p.jsonl',
+  })
+  await store.flush()
+  assert.equal(writes, 2)
+  assert.equal(store.get('dsh-probe')?.providerCheckedAt, '2026-12-13T10:02:00.000Z')
+})
+
+test('probeStoredSession 在短窗口复用目录快照，但 bypassDirectoryCache 强制读取最新磁盘', async () => {
+  clearSessionProbeWalkCache()
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-probe-cache-'))
+  try {
+    const options = {
+      roots: [dir],
+      matches: (_path: string, entry: { isFile(): boolean; name: string }, id: string) => entry.isFile() && entry.name === `${id}.jsonl`,
+      validate: async () => true,
+    }
+    const first = await probeStoredSession({ providerSessionId: 'late-session' }, options)
+    assert.equal(first.state, 'missing')
+
+    // 紧接着在根目录补写会话文件：短窗口普通探测命中快照仍见旧目录，bypassDirectoryCache 必须立即发现新文件。
+    await writeFile(join(dir, 'late-session.jsonl'), '{"id":"late-session"}\n')
+    const cached = await probeStoredSession({ providerSessionId: 'late-session' }, options)
+    assert.equal(cached.state, 'missing')
+
+    const bypassed = await probeStoredSession({ providerSessionId: 'late-session', bypassDirectoryCache: true }, options)
+    assert.equal(bypassed.state, 'available')
+    assert.equal(bypassed.rawStoreRef, join(dir, 'late-session.jsonl'))
+  } finally {
+    clearSessionProbeWalkCache()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
