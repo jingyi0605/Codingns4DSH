@@ -45,6 +45,7 @@ import { PeerWorkspaceToolExecutor } from '../modules/peer-host/peer-workspace-t
 import { CrossHostCoordinator } from '../modules/peer-host/cross-host-coordinator.js'
 import { installCrossHostNativeTools } from '../modules/peer-host/cross-host-native-tools.js'
 import { setPeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
+import { nativeStreamOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
 import type { CrossHostRelayMode, CrossHostWorkspacePlatform, PeerWorkspaceToolResult } from '../../shared/contracts/cross-host-agent.js'
 
 export interface PeerHostFeatureOptions {
@@ -99,6 +100,11 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
       })
       let workspaceOrderHydrated = false
       const nativeStreams = new PeerHostNativeStreams()
+      const resolveStreamPeer = (callerPeer: unknown): unknown => {
+        let connection: unknown
+        try { connection = context.services.dshContext?.get('connection') } catch { connection = undefined }
+        return nativeStreamOwnerPeer(connection, callerPeer)
+      }
       const completionStatuses = new Set<string>()
       const disposeCompletionStatusListener = registerPeerHostCompletionStatusListener(context.services.dshContext, completionStatuses)
       if (disposeCompletionStatusListener !== undefined) context.resources.add(disposeCompletionStatusListener)
@@ -274,13 +280,15 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
         if (record === null || record.status !== 'ready') {
           throw new CodingNsRpcError('PEER_HOST_NOT_READY', 'PeerHost 尚未通过握手检查')
         }
-        return await readPeerHostRemoteWorkspaceCandidates({
+        const candidates = await readPeerHostRemoteWorkspaceCandidates({
           scope: { hostId: localHostId, targetHostId: record.id, workspaceId: '__aggregate__', sessionId: null, scopeGeneration: 0 },
           transport: {
             rpc: (request) => callPeerNativeRpc(httpProxy, record.id, request),
             stream: (request) => openPeerNativeStream(httpProxy, record.id, request),
           },
         })
+        // Hide internal cross-host scratch directories from the remote workspace picker.
+        return candidates.filter((candidate) => !/[\\/]cross-host-cwd[\\/]/iu.test(candidate.path))
       }
       const reconnectManager = new PeerHostReconnectManager({
         connect: connector,
@@ -509,12 +517,15 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
             parseScope(input.scope)
             // 必须经过 DSH 自己的 Typert Gateway 解码线上载荷，不能直接调用 Controller。
             if (dshNativeDispatch === undefined) throw new CodingNsRpcError('CODINGNS_RPC_UNSUPPORTED', '当前 Host 未提供 DSH Typert Gateway')
-            return encodeNativeResponseBytes(await dshNativeDispatch.rpc(method, input.payload, (rpcContext as { signal?: AbortSignal } | undefined)?.signal, (rpcContext as { peer?: unknown } | undefined)?.peer))
+            const callerPeer = (rpcContext as { peer?: unknown } | undefined)?.peer
+            const dispatchPeer = method === '$events/result' ? resolveStreamPeer(callerPeer) : callerPeer
+            return encodeNativeResponseBytes(await dshNativeDispatch.rpc(method, input.payload, (rpcContext as { signal?: AbortSignal } | undefined)?.signal, dispatchPeer))
           }
           case 'nativeStream': {
             const method = requiredString(input.method, 'method')
             if (!isDshNativeRemoteMethod(method)) throw new CodingNsRpcError('CODINGNS_RPC_NOT_FOUND', `未知 DSH 原生 Remote 方法: ${method}`)
             const scope = parseScope(input.scope)
+            const streamPeer = resolveStreamPeer((rpcContext as { peer?: unknown } | undefined)?.peer)
             // 远端流与 unary 一样需要双向 ID 改写：请求要换回目标 Host 的真实 ID，
             // 帧里的 ID 要重新编码成虚拟 ID，否则原生会话流认不出目标 Host 的会话。
             const payload = rewriteNativeRequestIds(method, input.payload, createScopedNativeIdResolver(workspaceRegistry, scope))
@@ -528,34 +539,44 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
                 value, (id) => createVirtualWorkspaceId(targetHostId, id), (id) => createVirtualSessionId(targetHostId, id), method,
               ))
               return { [Symbol.asyncIterator]: () => iterator }
-            }, (rpcContext as { peer?: unknown } | undefined)?.peer)
+            }, streamPeer)
             return { streamId }
           }
           case 'nativeStreamOpen': {
             const method = requiredString(input.method, 'method')
             if (!isDshNativeRemoteMethod(method)) throw new CodingNsRpcError('CODINGNS_RPC_NOT_FOUND', `未知 DSH 原生 Remote 方法: ${method}`)
             const scope = parseScope(input.scope)
+            const streamPeer = resolveStreamPeer((rpcContext as { peer?: unknown } | undefined)?.peer)
             // 句柄会在后续 nativeStreamNext/Close 中被轮询管理，不能绑定到本次 HTTP 请求的短生命周期 signal。
             if (dshNativeDispatch === undefined) throw new CodingNsRpcError('CODINGNS_RPC_UNSUPPORTED', '当前 Host 未提供 DSH Typert Gateway')
             const streamId = await nativeStreams.open(scope, async (signal) => {
-              const stream = await dshNativeDispatch.stream(method, input.payload, signal, (rpcContext as { peer?: unknown } | undefined)?.peer)
+              const stream = await dshNativeDispatch.stream(method, input.payload, signal, streamPeer)
               if (!isAsyncIterable(stream)) throw new CodingNsRpcError('CODINGNS_RPC_UNSUPPORTED', `DSH 原生 Remote 方法不是流: ${method}`)
               return stream
-            }, (rpcContext as { peer?: unknown } | undefined)?.peer)
+            }, streamPeer)
             return { streamId }
           }
           case 'nativeStreamNext': {
             const streamId = requiredString(input.streamId, 'streamId')
             const scope = parseScope(input.scope)
-            const next = await nativeStreams.next(streamId, scope, (rpcContext as { signal?: AbortSignal } | undefined)?.signal, (rpcContext as { peer?: unknown } | undefined)?.peer)
+            const waitMs = typeof input.waitMs === 'number' && Number.isFinite(input.waitMs) ? input.waitMs : undefined
+            const next = await nativeStreams.next(
+              streamId,
+              scope,
+              (rpcContext as { signal?: AbortSignal } | undefined)?.signal,
+              resolveStreamPeer((rpcContext as { peer?: unknown } | undefined)?.peer),
+              waitMs === undefined ? undefined : { waitMs },
+            )
             return {
               done: next.done === true,
-              ...(next.done === true ? {} : { value: encodeNativeResponseBytes(next.value) }),
+              ...(next.keepalive === true
+                ? { keepalive: true }
+                : next.done === true ? {} : { value: encodeNativeResponseBytes(next.value) }),
             }
           }
           case 'nativeStreamClose': {
             const streamId = requiredString(input.streamId, 'streamId')
-            await nativeStreams.close(streamId, parseScope(input.scope), undefined, (rpcContext as { peer?: unknown } | undefined)?.peer)
+            await nativeStreams.close(streamId, parseScope(input.scope), undefined, resolveStreamPeer((rpcContext as { peer?: unknown } | undefined)?.peer))
             return { closed: true }
           }
           case 'native': {
@@ -568,8 +589,14 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
             const virtualHostId = scope.targetHostId ?? scope.hostId
             return encodeNativeResponseBytes(rewriteNativeResponseIds(value, (id) => createVirtualWorkspaceId(virtualHostId, id), (id) => createVirtualSessionId(virtualHostId, id), method))
           }
-          case 'listCrossHostBindings':
-            return { bindings: await crossHostCoordinator.listBindings() }
+          case 'listCrossHostBindings': {
+            const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
+            const [bindings, localHidden] = await Promise.all([
+              crossHostCoordinator.listBindings(signal),
+              crossHostCoordinator.listLocalHiddenResources(),
+            ])
+            return { bindings, localHidden, localHostId }
+          }
           case 'agentHosts':
             return { hosts: await crossHostCoordinator.listAgentHosts() }
           case 'createCrossHostSession': {

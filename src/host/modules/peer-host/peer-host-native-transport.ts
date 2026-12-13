@@ -8,6 +8,7 @@ import { isPeerHostRequestCancellation, PeerHostNativeStreamError, throwIfPeerHo
 
 const STREAM_RETRY_ATTEMPTS = 3
 const STREAM_RETRY_DELAY_MS = 400
+const STREAM_POLL_WAIT_MS = 20_000
 
 type PeerHostProxyRequest = Parameters<PeerHostHttpProxyService['request']>[1]
 type PeerHostProxyResponse = Awaited<ReturnType<PeerHostHttpProxyService['request']>>
@@ -78,9 +79,10 @@ export function openPeerNativeStream(httpProxy: PeerHostHttpProxyService, peerHo
           scope: request.scope,
           path: '/api/codingns/peerHost/nativeStreamNext',
           method: 'POST',
-          body: peerHostNativeEnvelope('peerHost/nativeStreamNext', { streamId, scope: request.scope }),
+          body: peerHostNativeEnvelope('peerHost/nativeStreamNext', { streamId, scope: request.scope, waitMs: STREAM_POLL_WAIT_MS }),
         }, request, 'next')
         const value = record(next)
+        if (value.keepalive === true) continue
         if (value.done === true) return
         yield value.value
       }

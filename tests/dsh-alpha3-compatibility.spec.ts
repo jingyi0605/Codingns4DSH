@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDshCapabilityRegistry } from '../src/dsh-capabilities/routes.js'
-import { admitCodingNsPeer, isCodingNsOwnerPeer } from '../src/dsh-capabilities/host/connection-peer-adapter.js'
+import { admitCodingNsPeer, isCodingNsOwnerPeer, nativeStreamOwnerPeer } from '../src/dsh-capabilities/host/connection-peer-adapter.js'
 import { createSessionActivator } from '../src/dsh-capabilities/host/session-activation-adapter.js'
 import { createFactoryMessagePresentation, createLegacyMessagePresentation } from '../src/dsh-capabilities/client/message-presentation-adapter.js'
 import { resolveDshNativeDispatch } from '../src/host/modules/peer-host/peer-host-native-dispatch.js'
@@ -171,4 +171,30 @@ test('native message factories receive unmodified text facts, attachment order a
   const legacy = createLegacyMessagePresentation({ projectUserText: (...args: unknown[]) => { legacyCalls.push(args); return 'legacy' } })
   assert.equal(legacy.projectText('text', ['label'], ['skill'], 'skill'), 'legacy')
   assert.deepEqual(legacyCalls[0], ['text', ['label'], ['skill'], 'skill'])
+})
+
+test('nativeStreamOwnerPeer borrows host browserPeer for ephemeral owner HTTP peers without escalating non-owners', async () => {
+  const hostBrowserPeer = peer('owner')
+  const connection = { browserPeer: hostBrowserPeer }
+  const openHttpPeer = peer('owner')
+  const nextHttpPeer = peer('owner')
+  const sessionPeer = peer('session')
+
+  assert.equal(nativeStreamOwnerPeer(connection, openHttpPeer), hostBrowserPeer)
+  assert.equal(nativeStreamOwnerPeer(connection, nextHttpPeer), hostBrowserPeer)
+  assert.equal(nativeStreamOwnerPeer(connection, sessionPeer), sessionPeer)
+
+  const streams = new PeerHostNativeStreams()
+  const scope = { hostId: 'local', targetHostId: null, workspaceId: 'w', sessionId: null, scopeGeneration: 0 }
+  const id = await streams.open(
+    scope,
+    () => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: false, value: 'baseline' }), return: async () => ({ done: true, value: undefined }) }) }),
+    nativeStreamOwnerPeer(connection, openHttpPeer),
+  )
+  // Simulate DSH 0.3.0-rc.1 TokenLoginPeers disposing the socket-bound login peer after Connection: close.
+  openHttpPeer.dispose()
+  assert.deepEqual(await streams.next(id, scope, undefined, nativeStreamOwnerPeer(connection, nextHttpPeer)), { done: false, value: 'baseline' })
+  await assert.rejects(streams.next(id, scope, undefined, nativeStreamOwnerPeer(connection, sessionPeer)), { code: 'CODINGNS_RPC_SCOPE_MISMATCH' })
+  await streams.close(id, scope, undefined, nativeStreamOwnerPeer(connection, nextHttpPeer))
+  streams.dispose()
 })

@@ -45,3 +45,17 @@ export function nativeDispatchPeer(connection: unknown, caller?: unknown): unkno
   signal?.throwIfAborted()
   return peer
 }
+
+/**
+ * Multi-request HTTP stream handles (`nativeStreamOpen` -> `nativeStreamNext` -> `nativeStreamClose`)
+ * span separate TCP sockets. In DSH 0.3.0-rc.1, cookie-authenticated HTTP peers (`TokenLoginPeers`)
+ * are disposed immediately when a socket closes (`Connection: close`) without an open WebSocket,
+ * so verified owner stream calls borrow the host-owned `browserPeer` for stream lifetime and ownership.
+ */
+export function nativeStreamOwnerPeer(connection: unknown, caller?: unknown): unknown {
+  const service = connection as ConnectionPeers | undefined
+  if (service?.browserPeer !== undefined && (caller === undefined || isCodingNsOwnerPeer(connection, caller))) {
+    return nativeDispatchPeer(connection)
+  }
+  return caller
+}

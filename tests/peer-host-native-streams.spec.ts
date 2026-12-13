@@ -67,3 +67,50 @@ test('无人轮询的流过期，健康长轮询只在请求取消或模块释�
   await assert.rejects(registry.open(scope, source), /已关闭/)
   await setImmediate()
 })
+
+test('bounded waitMs returns keepalive without dropping events and survives transient poll abort for retry', { timeout: 3000 }, async () => {
+  const registry = new PeerHostNativeStreams(10_000)
+  const pendingResolvers: Array<(value: string) => void> = []
+  const push = (value: string): void => { pendingResolvers.shift()?.(value) }
+  const id = await registry.open(scope, async function* (signal) {
+    yield 'snapshot'
+    while (!signal.aborted) {
+      const nextValue = await new Promise<string>((resolve) => {
+        pendingResolvers.push(resolve)
+        signal.addEventListener('abort', () => resolve('__aborted__'), { once: true })
+      })
+      if (signal.aborted) return
+      yield nextValue
+    }
+  })
+  try {
+    // 1. Immediate chunk arrives normally with waitMs.
+    const first = await registry.next(id, scope, undefined, undefined, { waitMs: 80 })
+    assert.equal(first.done, false)
+    assert.equal(first.keepalive, undefined)
+    assert.equal(first.value, 'snapshot')
+
+    // 2. Idle period returns keepalive without closing the stream or losing pending iterator.next().
+    const idle = await registry.next(id, scope, undefined, undefined, { waitMs: 60 })
+    assert.equal(idle.done, false)
+    assert.equal(idle.keepalive, true)
+
+    // 3. Transient per-poll HTTP abort detaches without destroying the stream; retrying caller receives the event.
+    const droppedPoll = new AbortController()
+    const failedRead = registry.next(id, scope, droppedPoll.signal, undefined, { waitMs: 500 })
+    droppedPoll.abort(new DOMException('socket reset', 'AbortError'))
+    await assert.rejects(failedRead, { name: 'AbortError' })
+
+    // Emit while no poll is attached — retry must still receive 'event-after-drop' instead of CODINGNS_RPC_NOT_FOUND.
+    push('event-after-drop')
+    const retried = await registry.next(id, scope, undefined, undefined, { waitMs: 500 })
+    assert.equal(retried.done, false)
+    assert.equal(retried.keepalive, undefined)
+    assert.equal(retried.value, 'event-after-drop')
+
+    await registry.close(id, scope)
+    await assert.rejects(registry.next(id, scope, undefined, undefined, { waitMs: 100 }), { code: 'CODINGNS_RPC_NOT_FOUND' })
+  } finally {
+    registry.dispose()
+  }
+})
