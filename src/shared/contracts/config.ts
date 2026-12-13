@@ -214,6 +214,8 @@ export interface WorkspaceSessionEnhancementSettings {
   rememberConversationRightbarRatio: boolean
   /** 是否在原生会话行菜单显示永久删除入口（默认关闭）。 */
   enableSessionDeletion: boolean
+  /** 是否在 Desktop 应用左上角的收起侧边栏按钮旁显示页面刷新按钮；浏览器里不显示。 */
+  showDesktopRefreshButton: boolean
   /** 插件本地保存的快捷会话条目。 */
   quickPhrases: QuickPhrase[]
   /** 内置快捷会话是否已经完成首次初始化；仅用于兼容旧配置。 */
@@ -532,6 +534,7 @@ export const DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS: WorkspaceSessionEnh
   optimizeSessionTitles: false,
   rememberConversationRightbarRatio: false,
   enableSessionDeletion: false,
+  showDesktopRefreshButton: true,
   quickPhrases: DEFAULT_QUICK_PHRASES.map((phrase) => ({ ...phrase })),
   quickPhrasesSeeded: true,
 }

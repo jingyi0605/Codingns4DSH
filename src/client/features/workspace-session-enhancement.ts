@@ -21,6 +21,7 @@ import { startWorkspaceSessionRightbarDom, type WorkspaceSessionRightbarDomContr
 import { resolveCodingNsTranslator } from '../locale.js'
 import { registerSkillCommand } from '../skill-command.js'
 import { startSkillReferenceDom, type SkillReferenceDomController } from '../skill-reference-dom.js'
+import { startDesktopRefreshButton, type DesktopRefreshButtonController } from '../desktop-refresh-button.js'
 
 /** descriptor 的 label/description 只是词典缺失时的兜底，取内置中文词典。 */
 const fallbackT = resolveCodingNsTranslator()
@@ -64,6 +65,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     let disposeSkillCommand: (() => void) | undefined
     let skillReferenceDom: SkillReferenceDomController | undefined
     let sessionDeletionHandle: SessionDeletionControllerHandle | undefined
+    let desktopRefreshButton: DesktopRefreshButtonController | undefined
     let lastSubscriptionUsageSignature: string | null = null
 
     const disableLogo = (): void => {
@@ -183,6 +185,14 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       sessionDeletionHandle?.dispose()
       sessionDeletionHandle = undefined
     }
+    const enableDesktopRefreshButton = (): void => {
+      // 浏览器页面里该控制器是空操作；只有 Desktop 页面才会真的放按钮。
+      if (desktopRefreshButton === undefined) desktopRefreshButton = startDesktopRefreshButton({ locale: context.services.locale })
+    }
+    const disableDesktopRefreshButton = (): void => {
+      desktopRefreshButton?.dispose()
+      desktopRefreshButton = undefined
+    }
     const disposeAll = (): void => {
       disableLogo()
       archiveDom?.dispose()
@@ -193,6 +203,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       disableQuickPhrases()
       disableSkillQuickReference()
       disableSessionDeletion()
+      disableDesktopRefreshButton()
     }
     const enableLogo = (): void => {
       if (logoDom !== undefined) return
@@ -290,6 +301,10 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
         ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.enableSessionDeletion
       if (enableSessionDeletionSetting) enableSessionDeletion()
       else disableSessionDeletion()
+      const showDesktopRefreshButton = workspaceSettings?.showDesktopRefreshButton
+        ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.showDesktopRefreshButton
+      if (showDesktopRefreshButton) enableDesktopRefreshButton()
+      else disableDesktopRefreshButton()
       // 用量查询间隔变更后立即重挂 slot，让新间隔马上生效，而不是等下一次开关切换。
       const subscriptionUsageSignature = JSON.stringify(context.services.settings.getSnapshot().value?.subscriptionUsage ?? null)
       if (lastSubscriptionUsageSignature === null) {

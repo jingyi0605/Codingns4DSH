@@ -20,6 +20,7 @@ import * as credentialsDictionary from './locales/credentials.js'
 import * as sessionDeletionDictionary from './locales/sessionDeletion.js'
 import * as cloudComputerDictionary from './locales/cloudComputer.js'
 import * as agentRolesDictionary from './locales/agentRoles.js'
+import * as desktopRefreshDictionary from './locales/desktopRefresh.js'
 
 /** Codingns4DSH 自有词典命名空间。词典缺少的语言由 DSH 自动回退到英文。 */
 export const CODINGNS_LOCALE_NS = 'codingns' as const
@@ -598,6 +599,8 @@ const CORE_EN: Record<string, string> = {
   'workspace.skillQuickReferenceDescription': 'Load Skills from the selected Agent, insert them as one reference chip, and render them as a compact element in the message list.',
   'workspace.rememberConversationRightbarRatio': 'Remember conversation and right sidebar width ratio',
   'workspace.rememberConversationRightbarRatioDescription': 'Restore the right sidebar proportion after refreshing this browser; the ratio is stored locally.',
+  'workspace.showDesktopRefreshButton': 'Show a reload button in the Desktop app',
+  'workspace.desktopRefreshButtonDescription': 'Adds a reload button to the left of the sidebar collapse button in the top-left corner. It only appears in the Desktop app; browsers already have their own reload.',
   'mobile.sidebarGestures': 'Swipe to open or close sidebars',
   'mobile.team.title': 'Agent Team',
   'mobile.team.close': 'Close Agent Team',
@@ -1193,6 +1196,8 @@ const CORE_ZH: Record<string, string> = {
   'workspace.skillQuickReferenceDescription': '加载本次会话所选 Agent 的 Skill，将其作为整体引用元素插入聊天框，并在消息列表中美化显示。',
   'workspace.rememberConversationRightbarRatio': '记忆对话窗口与右侧栏的宽度比例',
   'workspace.rememberConversationRightbarRatioDescription': '刷新后恢复右侧栏比例；比例仅保存在当前浏览器中。',
+  'workspace.showDesktopRefreshButton': '在 Desktop 应用中显示刷新按钮',
+  'workspace.desktopRefreshButtonDescription': '在左上角收起侧边栏按钮的左边加一个刷新按钮，点击即重新加载页面。只在 Desktop 应用里出现，浏览器自带刷新，不显示。',
   'mobile.sidebarGestures': '横滑开合侧栏',
   'mobile.team.title': '智能体团队',
   'mobile.team.close': '关闭智能体团队',
@@ -1250,6 +1255,7 @@ const en: Record<string, string> = {
   ...sessionDeletionDictionary.en,
   ...cloudComputerDictionary.en,
   ...agentRolesDictionary.en,
+  ...desktopRefreshDictionary.en,
 }
 
 const zh: Record<string, string> = {
@@ -1272,6 +1278,7 @@ const zh: Record<string, string> = {
   ...sessionDeletionDictionary.zh,
   ...cloudComputerDictionary.zh,
   ...agentRolesDictionary.zh,
+  ...desktopRefreshDictionary.zh,
 }
 
 /** 在当前 Client Cordis 作用域注册中英文词典。 */
