@@ -156,6 +156,16 @@ function installComposerStyles(): void {
     // 650 取自实测「适配器名称开始与左侧控件冲突」的临界宽度（容器查询按行的内容盒计，
     // 比输入框的可见宽度小左右各 8px 内边距）。
     '@container (width<=650px){[data-composer-card] .codingns4dsh-agent-trigger > .codingns4dsh-agent-label{display:none}[data-composer-card] .codingns4dsh-agent-trigger > svg{display:none!important}[data-composer-card] .codingns4dsh-agent-trigger{padding-left:4px;padding-right:4px;gap:0}}',
+    // 名称收起后，名称上的 Peerhost 配色也跟着消失。窄屏（移动端）下 Agent 跑在 Peerhost 时，
+    // 整个按钮变成「主机名 + 适配器图标」的一体胶囊，底色取该主机配色的淡色；本机会话只留图标。
+    // 宽屏名称可见时不变，桌面观感保持原样。按钮自身是内联样式，这里需要 !important 才能覆盖。
+    '.codingns4dsh-agent-host-chip{display:none}',
+    '@container (width<=650px){'
+      + '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]{height:28px!important;padding:0 3px 0 10px!important;gap:6px!important;border-radius:999px!important;border:0.5px solid color-mix(in srgb,var(--codingns4dsh-agent-host-color) 32%,transparent)!important;background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 12%,transparent)!important}'
+      + '[data-composer-card] .codingns4dsh-agent-trigger[data-agent-host-remote="true"]:hover:not(:disabled){background:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 18%,transparent)!important}'
+      // 主机名往当前文字色靠一点：浅色主题略深、深色主题略亮，保证两种主题下都看得清。
+      + '[data-composer-card] .codingns4dsh-agent-trigger > .codingns4dsh-agent-host-chip{display:inline-block;color:color-mix(in srgb,var(--codingns4dsh-agent-host-color) 60%,currentColor)}'
+      + '}',
     // 移动端工具栏空间有限，收掉控件组自身的间距；控件组按 CSS Modules 本地名匹配，
     // 不绑定构建哈希（npm 分发的 Web 构建是 uV2eYG_*，Desktop 内嵌构建是 yhfFVG_*）。
     `@media (max-width: 768px){[data-composer-card] > div:has(${rightSlot}) > div:has(> ${rightSlot}),[data-composer-card] ${rightSlot},[data-composer-card] [class*="_standardControls"],[data-composer-card] [class*="_trailing"]{gap:0!important;column-gap:0!important}}`,
@@ -595,6 +605,9 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   // Agent 运行在其他 Peerhost 上时，名称用该 Peerhost 的配色，一眼看出它不在本机。
   const hostColor = crossHost?.remote === true ? crossHost.color : undefined
   const triggerLabelStyle = hostColor === undefined ? agentTriggerLabelStyle : { ...agentTriggerLabelStyle, color: hostColor }
+  // 只有 Agent 跑在其他 Peerhost 上才显示主机名；本机会话保持只有适配器图标。
+  const remoteHost = crossHost?.remote === true ? crossHost : undefined
+  const triggerAccessibleName = remoteHost === undefined ? triggerLabel : `${triggerLabel} · ${remoteHost.currentName}`
   const triggerIconStyle = activeRoleSnapshot
     ? { ...agentTriggerIconStyle, objectFit: 'cover' as const, borderRadius: 5 }
     : applyProviderIconShape(current.id, agentTriggerIconStyle)
@@ -608,7 +621,12 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     ...(roleComposer.accentColor !== undefined ? { [ROLE_ACCENT_ATTR]: roleComposer.accentColor } : {}),
     ...(roleComposer.working ? { [ROLE_WORKING_ATTR]: 'true' } : {}),
   },
-    createElement('button', { type: 'button', className: 'codingns4dsh-agent-trigger', disabled: locked, onClick: () => { if (open) closeMenu(); else setOpen(true) }, 'aria-label': t('cli.currentAgent', { name: triggerLabel, locked: locked ? t('cli.locked') : '' }), 'aria-haspopup': 'menu', 'aria-expanded': open, style: { ...agentTriggerStyle, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.7 : 1 } },
+    createElement('button', { type: 'button', className: 'codingns4dsh-agent-trigger', disabled: locked, onClick: () => { if (open) closeMenu(); else setOpen(true) }, 'aria-label': t('cli.currentAgent', { name: triggerAccessibleName, locked: locked ? t('cli.locked') : '' }), 'aria-haspopup': 'menu', 'aria-expanded': open, ...(remoteHost === undefined ? {} : { 'data-agent-host-remote': 'true' }), style: { ...agentTriggerStyle, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.7 : 1, ...(remoteHost === undefined ? {} : { [AGENT_HOST_COLOR_VAR]: remoteHost.color }) } },
+      remoteHost !== undefined && createElement('span', {
+        className: 'codingns4dsh-agent-host-chip',
+        'aria-hidden': true,
+        style: agentHostChipStyle,
+      }, remoteHost.currentName),
       currentIcon === undefined
         ? createElement(ProviderIconFallback, { name: triggerLabel, size: 20 })
         : createElement('img', { src: currentIcon, alt: '', 'aria-hidden': true, style: triggerIconStyle }),
@@ -874,6 +892,14 @@ const agentRootStyle = { position: 'relative' as const, minWidth: 0, flex: '0 0 
 const agentTriggerStyle = { height: 30, minWidth: 0, color: dshThemeColor.labelPrimary, border: 0, borderRadius: 8, padding: '0 6px', background: 'transparent', display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: uiFontSize(14), lineHeight: '20px', whiteSpace: 'nowrap' as const }
 const agentTriggerIconStyle = { width: 20, height: 20, flex: '0 0 20px', objectFit: 'contain' as const }
 const agentTriggerLabelStyle = { flex: '0 0 auto', whiteSpace: 'nowrap' as const }
+/** 一体胶囊的底色来源：按钮上写入当前 Peerhost 的配色（与侧栏工作区 Host 标签同色）。 */
+const AGENT_HOST_COLOR_VAR = '--codingns4dsh-agent-host-color'
+/**
+ * 一体胶囊左半边的主机名。底色由按钮本身提供，这里只负责文字与截断；
+ * 显隐由注入样式表的容器查询控制，这里不写 display。
+ * 移动端工具栏很挤，主机名超过 72px 就截断，避免把模型和发送按钮挤出去。
+ */
+const agentHostChipStyle: CSSProperties = { flex: '0 1 auto', minWidth: 0, maxWidth: 72, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: uiFontSize(12), fontWeight: 500, lineHeight: '16px', pointerEvents: 'none' }
 const nativeDropdownChevronStyle = { display: 'block', flex: '0 0 14px', color: dshThemeColor.labelCaption, transformOrigin: 'center' }
 const agentMenuStyle = { ...dshPopupSurfaceStyle, position: 'absolute' as const, zIndex: 1100, bottom: 'calc(100% + 8px)', left: 0, minWidth: 238, maxWidth: 'min(320px, calc(100vw - 32px))', maxHeight: 'min(400px, calc(100vh - 96px))', overflowY: 'auto' as const, padding: 5, border: 0, borderRadius: 8 }
 const agentOptionStyle = { width: '100%', minHeight: 40, color: 'inherit', border: 0, borderRadius: 6, padding: '5px 8px 5px 4px', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left' as const, fontSize: uiFontSize(14), lineHeight: '20px' }
