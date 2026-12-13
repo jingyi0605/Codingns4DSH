@@ -38,6 +38,16 @@ import { CodingNsSettingsUpdate } from './settings-update.js'
 import { SettingsSwitch } from './settings-controls.js'
 import { uiFontSize } from './font-scale.js'
 
+const settingsSectionClass = {
+  root: 'codingns4dsh-settings-page',
+  header: 'codingns4dsh-settings-header',
+  card: 'codingns4dsh-settings-card',
+  summary: 'codingns4dsh-settings-summary',
+  summaryText: 'codingns4dsh-settings-summary-text',
+  description: 'codingns4dsh-settings-summary-description',
+  body: 'codingns4dsh-settings-body',
+} as const
+
 // pnpm 会为不同 peer 上下文保留独立的 ui-slots 类型实例；插件在自己实际使用的
 // 根实例上重申公开契约，避免依赖声明合并偶然穿过依赖副本。
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -65,6 +75,7 @@ export interface CodingNsSectionProps extends PropsRuntime<'settings.section'> {
  * banner with a version disclosure for update details.
  */
 export function CodingNsSettingsSection({ settings, registry, services, restartStates = {} }: CodingNsSectionProps): ReactElement {
+  useEffect(() => installSettingsSectionStyles(), [])
   // useSyncExternalStore 要求 subscribe/getSnapshot 保持稳定引用，否则 React
   // 会在每次渲染后重新订阅并强制再次渲染整个设置分区。
   const store = useMemo(() => settingsSnapshotHandle(settings), [settings])
@@ -82,7 +93,7 @@ export function CodingNsSettingsSection({ settings, registry, services, restartS
 
   return createElement(
     'section',
-    { style: dshSettingsPageStyle },
+    { className: settingsSectionClass.root, style: { ...dshSettingsPageStyle, maxWidth: 960, margin: '0 auto', padding: '8px clamp(12px, 3vw, 28px) 32px' } },
     toast === null ? null : createElement('div', {
       role: toast.kind === 'error' ? 'alert' : 'status',
       'aria-live': 'polite',
@@ -94,7 +105,7 @@ export function CodingNsSettingsSection({ settings, registry, services, restartS
       style: { padding: '10px 12px', border: `1px solid ${dshThemeColor.warning}`, borderRadius: 6, background: dshThemeColor.surfaceSubtle },
     }, t('settings.untestedDshWarning', { version: services.dshVersion, tested: DSH_TESTED_VERSION })) : null,
     // 标题交给 DSH 设置页自己的导航项；这里只保留一句作用域说明，避免同一页出现两级标题。
-    createElement('header', { style: dshSettingsHeaderStyle },
+    createElement('header', { className: settingsSectionClass.header, style: dshSettingsHeaderStyle },
       createElement('p', { style: dshSettingsSubtitleStyle }, t('settings.subtitle')),
     ),
     createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
@@ -193,12 +204,14 @@ function FeatureCard({ entry, snapshot, services, restartStates, notify }: Featu
         setOpen(event.currentTarget.open)
         if (event.currentTarget.open) setHasOpened(true)
       },
+      className: settingsSectionClass.card,
       style: dshSettingsCardStyle,
     },
     createElement('summary', {
+      className: settingsSectionClass.summary,
       style: dshSettingsSummaryStyle,
     },
-      createElement('span', { style: dshSettingsSummaryTextStyle },
+      createElement('span', { className: settingsSectionClass.summaryText, style: dshSettingsSummaryTextStyle },
         createElement('span', {
           'aria-hidden': true,
           style: {
@@ -214,7 +227,7 @@ function FeatureCard({ entry, snapshot, services, restartStates, notify }: Featu
         }),
         createElement('span', { style: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 } },
           createElement('span', { style: dshSettingsSummaryLabelStyle }, t(ui.labelKey ?? ui.label)),
-          createElement('span', { style: dshSettingsSummaryDescriptionStyle }, t(ui.descriptionKey ?? ui.description)),
+          createElement('span', { className: settingsSectionClass.description, style: dshSettingsSummaryDescriptionStyle }, t(ui.descriptionKey ?? ui.description)),
         ),
       ),
       createElement(FeatureSwitch, {
@@ -224,7 +237,7 @@ function FeatureCard({ entry, snapshot, services, restartStates, notify }: Featu
         onChange: toggle,
       }),
     ),
-    createElement('div', { style: dshSettingsBodyStyle },
+    createElement('div', { className: settingsSectionClass.body, style: dshSettingsBodyStyle },
       versionCompatible && ui.legacyFallback === true && isLegacyDshVersion(services.dshVersion)
         ? createElement('div', { role: 'status', style: { marginBottom: 10, color: dshThemeColor.labelSecondary } }, t(ui.legacyFallbackKey ?? 'settings.legacyFallback'))
         : null,
@@ -247,6 +260,47 @@ function FeatureCard({ entry, snapshot, services, restartStates, notify }: Featu
       !hasOpened || panel === undefined ? null : createElement(panel, { services, enabled, snapshot, notify, requirement }),
     ),
   )
+}
+
+const settingsSectionCss = `
+.${settingsSectionClass.root}{font-family:var(--dsw-font-family,inherit);}
+.${settingsSectionClass.card}{transition:border-color 160ms ease,box-shadow 160ms ease,background 160ms ease}
+.${settingsSectionClass.card}:hover{border-color:var(--dsw-alias-border-l1,var(--dsw-alias-border-l2));box-shadow:var(--dsw-elevation-soft,0 2px 8px rgba(0,0,0,.08))}
+.${settingsSectionClass.card}[open]{border-color:color-mix(in srgb,var(--dsw-alias-button-info-fill) 42%,var(--dsw-alias-border-l2));box-shadow:var(--dsw-elevation-soft,0 2px 8px rgba(0,0,0,.08))}
+.${settingsSectionClass.summary}:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.06))}
+.${settingsSectionClass.summary}:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+.${settingsSectionClass.summary}::-webkit-details-marker{display:none}
+.${settingsSectionClass.description}{overflow-wrap:anywhere}
+@media (max-width:640px){
+ .${settingsSectionClass.root}{max-width:none!important;margin:0!important;padding:4px 0 24px!important;gap:12px!important}
+ .${settingsSectionClass.header}{padding:0 4px 12px!important}
+ .${settingsSectionClass.summary}{align-items:flex-start;min-height:64px;padding:14px 12px}
+ .${settingsSectionClass.summaryText}{align-items:flex-start;gap:9px}
+ .${settingsSectionClass.description}{display:block;line-height:1.5;white-space:normal}
+ .${settingsSectionClass.body}{padding:12px 12px 14px}
+}
+@media (prefers-reduced-motion:reduce){.${settingsSectionClass.card}{transition:none}}
+`
+
+let settingsSectionStyleState: { element: HTMLStyleElement; users: number } | undefined
+function installSettingsSectionStyles(): () => void {
+  if (typeof document === 'undefined' || document.head === null) return () => undefined
+  if (settingsSectionStyleState === undefined) {
+    const element = document.createElement('style')
+    element.dataset.plugin = 'codingns4dsh'
+    element.dataset.pluginCss = 'codingns4dsh-settings-section'
+    element.textContent = settingsSectionCss
+    document.head.appendChild(element)
+    settingsSectionStyleState = { element, users: 0 }
+  }
+  const state = settingsSectionStyleState
+  state.users += 1
+  return () => {
+    state.users -= 1
+    if (state.users > 0) return
+    state.element.remove()
+    settingsSectionStyleState = undefined
+  }
 }
 
 interface FeatureSwitchProps {

@@ -110,9 +110,9 @@ export const dshSettingsSubtitleStyle: CSSProperties = {
 
 /** 模块卡片和标题栏共享的结构样式。 */
 export const dshSettingsCardStyle: CSSProperties = {
-  background: dshThemeColor.pageBackground,
-  border: `1px solid ${dshThemeColor.border}`,
-  borderRadius: 8,
+  background: dshThemeColor.cardBackground,
+  border: `1px solid ${dshThemeColor.menuBorder}`,
+  borderRadius: 10,
   overflow: 'hidden',
   boxShadow: dshThemeColor.subtleShadow,
 }
@@ -122,8 +122,8 @@ export const dshSettingsSummaryStyle: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: 12,
-  minHeight: 58,
-  padding: '12px 14px',
+  minHeight: 64,
+  padding: '14px 16px',
   boxSizing: 'border-box',
   cursor: 'pointer',
   listStyle: 'none',
@@ -132,7 +132,7 @@ export const dshSettingsSummaryStyle: CSSProperties = {
 export const dshSettingsSummaryTextStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 8,
+  gap: 10,
   minWidth: 0,
   flex: '1 1 auto',
 }
@@ -147,9 +147,8 @@ export const dshSettingsSummaryLabelStyle: CSSProperties = {
 export const dshSettingsSummaryDescriptionStyle: CSSProperties = {
   color: dshThemeColor.labelSecondary,
   fontSize: uiFontSize(12),
-  lineHeight: 1.45,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
+  lineHeight: 1.5,
+  overflowWrap: 'anywhere',
 }
 
 export const dshSettingsBodyStyle: CSSProperties = {
@@ -157,7 +156,7 @@ export const dshSettingsBodyStyle: CSSProperties = {
   flexDirection: 'column',
   gap: 16,
   // 与标题栏使用相同的左右留白，模块开关和子选项开关落在同一条垂线上。
-  padding: '14px 14px 16px',
+  padding: '16px 16px 18px',
   borderTop: `1px solid ${dshThemeColor.border}`,
   boxSizing: 'border-box',
 }
