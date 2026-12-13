@@ -16,6 +16,8 @@ import { dshFormRootStyle, dshSettingsButtonStyle, dshSettingsFieldStyle, dshSet
 import { useCodingNsTranslator } from '../locale.js'
 import { CliSettingsDialog } from '../cli-settings-dialog.js'
 import { registerExternalToolStreamUi } from '../external-tool-stream.js'
+import { registerExternalTerminalJobsUi } from '../external-terminal-jobs.js'
+import type { DshSessionPanelActivitiesAdapter } from '../../dsh-capabilities/client/session-panel-activities-adapter.js'
 import { readNativeTranslationDefault } from '../native-translation-default.js'
 import { startContextBreakdownDom } from '../context-breakdown-dom.js'
 import { startEnvironmentSubscriptionStrip } from '../environment-subscription-strip.js'
@@ -110,7 +112,10 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
     enabledByDefault: true,
     dependencies: [],
     runtime: 'client',
-    requires: [{ capability: 'session.external-performance', required: false, fallback: 'degrade' }],
+    requires: [
+      { capability: 'session.external-performance', required: false, fallback: 'degrade' },
+      { capability: 'session.panel-activities', required: false, fallback: 'degrade' },
+    ],
     ui: {
       label: 'External Agent integration',
       description: 'View installed external Agents, versions, command paths, available models, and enable them independently.',
@@ -142,8 +147,8 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
     // 因此这里不把它挂在 slots 可用性之后。
     const uiContext = context.services.uiContext
     if (uiContext !== undefined) {
-      const performance = createDshCapabilityRegistry(context.services.dshVersion, 'client', uiContext)
-        .getProfile(uiContext).capabilities.get('session.external-performance')?.value as SessionPerformancePresentation | undefined
+      const capabilityProfile = createDshCapabilityRegistry(context.services.dshVersion, 'client', uiContext).getProfile(uiContext)
+      const performance = capabilityProfile.capabilities.get('session.external-performance')?.value as SessionPerformancePresentation | undefined
       if (performance !== undefined) context.resources.add(performance.install(
         sessionId => useSyncExternalStore(subscribeSessionAdapters,
           () => sessionAdapterId(sessionId), () => sessionAdapterId(sessionId)), createElement, { useMemo, useSyncExternalStore }, {
@@ -158,6 +163,14 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
             },
           },
         }))
+      const panelActivities = capabilityProfile.capabilities.get('session.panel-activities')?.value as DshSessionPanelActivitiesAdapter | undefined
+      if (panelActivities !== undefined) {
+        context.resources.add(registerExternalTerminalJobsUi({
+          adapter: panelActivities,
+          rpc: context.services.rpc,
+          ...(context.services.locale === undefined ? {} : { locale: context.services.locale }),
+        }))
+      }
       const { registerDelegateCommand } = await import('../delegate-command.js')
       context.resources.add(registerDelegateCommand(uiContext, {
         rpc: context.services.rpc,
