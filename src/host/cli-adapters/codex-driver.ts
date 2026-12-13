@@ -1753,6 +1753,21 @@ function codexMessageToChunk(message: Record<string, any>, cwd?: string): Coding
   if (method.includes('reason') || type.includes('reason')) {
     return text ? { type: 'reasoning-delta', text, ...(messageId === undefined ? {} : { messageId }) } : null
   }
+  if (isCodexCommandOutputDelta(method)) {
+    const callId = firstToolText(params.itemId, item.callId, item.call_id, item.id)
+    const delta = typeof params.delta === 'string' ? params.delta : typeof item.delta === 'string' ? item.delta : undefined
+    if (callId !== undefined && delta !== undefined && delta !== '') {
+      return {
+        type: 'tool-event',
+        toolName: 'command_execution',
+        status: 'running',
+        callId,
+        output: delta,
+        outputMode: 'delta',
+      }
+    }
+    return null
+  }
   if (isCodexToolEvent(method, type)) {
     const mcpToolName = type.replace(/[_-]/gu, '').toLowerCase() === 'mcptoolcall'
       ? firstToolText(item.server, item.tool) === undefined
@@ -2258,6 +2273,11 @@ function readScopedId(value: Record<string, any> | null, keys: readonly string[]
   for (const key of keys) if (typeof value[key] === 'string' && value[key].trim()) return value[key].trim()
   const nested = value[nestedKey]
   return isRecord(nested) && typeof nested.id === 'string' && nested.id.trim() ? nested.id.trim() : null
+}
+
+function isCodexCommandOutputDelta(method: string): boolean {
+  const normalized = method.replace(/[_/-]+/gu, '').toLowerCase()
+  return normalized.includes('commandexecutionoutputdelta') || normalized.includes('execcommandoutputdelta')
 }
 
 function isCodexToolEvent(method: string, type: string): boolean {

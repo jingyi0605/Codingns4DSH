@@ -9,6 +9,7 @@ import {
 import { ZcodeSubagentService } from './zcode-subagent-service.js'
 import { readExternalTurn, supportsBackgroundTurns } from './background-turn.js'
 import { installBackgroundTurnDelivery } from './background-turn-delivery.js'
+import { CodingNsExternalTerminalJobRegistry } from './external-terminal-jobs.js'
 import { antigravityContextProjection, zcodeContextProjection } from './provider-context-projection.js'
 import { readAntigravityContextDetails } from './antigravity-session-db.js'
 import type { FeatureModule, FeatureResourceScope } from '../../shared/contracts/feature.js'
@@ -571,6 +572,15 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(() => interactionTranslation.dispose())
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
       context.resources.add(() => zcodeSubagents.dispose())
+      const externalTerminalJobs = new CodingNsExternalTerminalJobRegistry({
+        stopTask: (sessionId, adapterId, taskId) => registry.stopBackgroundTask(sessionId, adapterId, taskId),
+      })
+      context.resources.add(registry.subscribeBackgroundTasks((event) => {
+        if (event.type === 'upsert') externalTerminalJobs.upsertBackgroundTask(event.task)
+        else if (event.type === 'snapshot') externalTerminalJobs.reconcileBackgroundTasks(event.snapshot)
+        else externalTerminalJobs.onAdapterProcessExited(event.sessionId, event.adapterId, event.reason)
+      }))
+      context.resources.add(() => externalTerminalJobs.clear())
       const setZcodeInstallDirectory = async (payload: unknown, signal?: AbortSignal): Promise<ZcodeInstallDirectoryResult> => {
         const settings = context.services.settings
         if (settings === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Host settings are unavailable.')
@@ -597,6 +607,17 @@ export function createCliAdaptersFeature(options: {
         switch (action) {
           case 'subagent/state': return zcodeSubagents.read(payload)
           case 'subagent/agent': return zcodeSubagents.readAgent(payload)
+          case 'terminal-jobs/list': return externalTerminalJobs.list(readSessionId(payload))
+          case 'terminal-jobs/output': {
+            const sessionId = readSessionId(payload)
+            const jobId = readJobId(payload)
+            return await externalTerminalJobs.readOutput(sessionId, jobId)
+          }
+          case 'terminal-jobs/stop': {
+            const sessionId = readSessionId(payload)
+            const jobId = readJobId(payload)
+            return await externalTerminalJobs.stop(sessionId, jobId)
+          }
           case 'management/zcode-directory/get': return zcodeInstallDirectory
           case 'management/zcode-directory/set': return setZcodeInstallDirectory(payload, signal)
           case 'management/plan':
@@ -1241,6 +1262,7 @@ export function createCliAdaptersFeature(options: {
             const originalTask = original === undefined ? task : parseDelegationInstruction(original)?.task ?? original
             const sessionTitle = task === undefined || originalTask === undefined ? undefined : parseCredentialCarriers(originalTask).text
             for await (const chunk of registry.execute({ ...input, adapterId: config.adapterId }, sessionTitle, checkDelegation)) {
+              if (chunk.type === 'tool-event') externalTerminalJobs.observeToolEvent(sessionId, config.adapterId, chunk)
               if (chunk.type === 'step-boundary') {
                 if (input.signal?.aborted) {
                   discardSuspendedTurn()
@@ -1270,7 +1292,10 @@ export function createCliAdaptersFeature(options: {
             // 挂起续段不是回合结束：这里不能播报 idle，否则每个工具完成都会让会话
             // 状态在「已完成 / 进行中」之间来回闪烁。收尾由最后一段的 finish、
             // 原生 turn/end 与 agent/status idle 补齐。
-            if (!suspendedForNextStep) publishExternalStatus(sessionId, false)
+            if (!suspendedForNextStep) {
+              externalTerminalJobs.onTurnSettled(sessionId)
+              publishExternalStatus(sessionId, false)
+            }
           }
         }
         const dispose = events.on('llm/stream', async function* (options: unknown, next: () => AsyncIterable<unknown>) {
@@ -1891,6 +1916,12 @@ function readSessionId(value: unknown): string {
   const record = asRecord(value)
   if (typeof record?.sessionId !== 'string' || record.sessionId.trim() === '') throw new Error('sessionId 不能为空')
   return record.sessionId.trim()
+}
+
+function readJobId(value: unknown): string {
+  const record = asRecord(value)
+  if (typeof record?.jobId !== 'string' || record.jobId.trim() === '') throw new Error('jobId 不能为空')
+  return record.jobId.trim()
 }
 
 /** `/委派` 请求：父会话、目标适配器与自包含任务描述。 */

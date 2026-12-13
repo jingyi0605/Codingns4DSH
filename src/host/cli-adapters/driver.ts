@@ -1,5 +1,14 @@
 import type { CodingNsBackgroundTurn } from './background-turn.js'
+import type {
+  CodingNsExternalBackgroundTaskSnapshot,
+  CodingNsExternalBackgroundTaskUpdate,
+} from './external-terminal-jobs.js'
 import type { ZcodeRecoveredReply } from './zcode-background-recovery.js'
+
+export type CodingNsExternalBackgroundTaskEvent =
+  | { readonly type: 'upsert'; readonly task: CodingNsExternalBackgroundTaskUpdate }
+  | { readonly type: 'snapshot'; readonly snapshot: CodingNsExternalBackgroundTaskSnapshot }
+  | { readonly type: 'process-exit'; readonly sessionId: string; readonly adapterId: string; readonly reason?: string }
 import type {
   CodingNsCliAdapterDescriptor,
   CodingNsCliAttachment,
@@ -85,6 +94,8 @@ export interface CodingNsCliCompactionResult {
  */
 export interface CodingNsCliDriver {
   subscribeBackgroundTurns?(listener: (turn: CodingNsBackgroundTurn) => void): () => void
+  subscribeBackgroundTasks?(listener: (event: CodingNsExternalBackgroundTaskEvent) => void): () => void
+  stopBackgroundTask?(sessionId: string, taskId: string): Promise<boolean> | boolean
   recoverBackgroundTurns?(sessionId: string, providerSessionId: string, since: number): Promise<readonly ZcodeRecoveredReply[]>
   stageRecoveredBackgroundTurn?(sessionId: string, reply: ZcodeRecoveredReply): void
   readonly descriptor: Omit<CodingNsCliAdapterDescriptor, 'installed' | 'enabled' | 'version' | 'command'>

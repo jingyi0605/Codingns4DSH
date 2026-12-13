@@ -105,6 +105,18 @@ export class CodingNsCliAdapterRegistry {
     })
     return () => { for (const dispose of disposers) dispose() }
   }
+  subscribeBackgroundTasks(listener: (event: import('./driver.js').CodingNsExternalBackgroundTaskEvent) => void): () => void {
+    const disposers = [...this.drivers.values()].flatMap(driver => {
+      const dispose = driver.subscribeBackgroundTasks?.(listener)
+      return dispose ? [dispose] : []
+    })
+    return () => { for (const dispose of disposers) dispose() }
+  }
+  async stopBackgroundTask(sessionId: string, adapterId: string, taskId: string): Promise<boolean> {
+    const driver = this.drivers.get(adapterId)
+    if (driver?.stopBackgroundTask === undefined) return false
+    return Boolean(await driver.stopBackgroundTask(sessionId, taskId))
+  }
 
   private readonly drivers = new Map<CodingNsCliAdapterId, CodingNsCliDriver>()
   private readonly sessions = new Map<string, CodingNsCliSessionConfig>()

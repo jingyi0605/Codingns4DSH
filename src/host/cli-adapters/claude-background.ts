@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CodingNsBackgroundTurn } from './background-turn.js'
+import type { CodingNsExternalBackgroundTaskEvent } from './driver.js'
+import type { ExternalTerminalJobStatus } from '../../shared/contracts/external-terminal-jobs.js'
 import type { CodingNsChildProcess } from './process-utils.js'
 
 /**
@@ -18,9 +20,195 @@ const MAX_SUMMARY_LENGTH = 200
 
 /** `task_updated.patch.status` 里表示任务已经结束的取值。 */
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'killed', 'cancelled', 'canceled', 'stopped', 'error'])
+const CLAUDE_SUBAGENT_TASK_TYPES = new Set(['local_agent', 'remote_agent', 'agent', 'subagent', 'in_process_teammate'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readString(record: Record<string, unknown>, ...keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return undefined
+}
+
+function readExitCode(record: Record<string, unknown>, summary?: string): number | undefined {
+  for (const key of ['exit_code', 'exitCode']) {
+    const value = record[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return value
+  }
+  if (summary !== undefined) {
+    const match = summary.match(/exit code[:\s]+(-?\d+)/iu)
+    if (match?.[1] !== undefined) {
+      const parsed = Number.parseInt(match[1], 10)
+      if (Number.isSafeInteger(parsed)) return parsed
+    }
+  }
+  return undefined
+}
+
+function mapClaudeTaskStatus(raw: string | undefined): ExternalTerminalJobStatus | undefined {
+  if (raw === undefined) return undefined
+  const key = raw.trim().toLowerCase()
+  if (key === 'running' || key === 'in_progress' || key === 'pending' || key === 'started') return 'running'
+  if (key === 'stopping') return 'stopping'
+  if (key === 'completed' || key === 'done' || key === 'success') return 'completed'
+  if (key === 'killed' || key === 'cancelled' || key === 'canceled' || key === 'stopped') return 'killed'
+  if (key === 'failed' || key === 'error') return 'failed'
+  return undefined
+}
+
+function mapClaudeTaskKind(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const key = raw.trim().toLowerCase()
+  if (key === 'local_bash' || key === 'bash' || key === 'local_shell' || key === 'shell') return 'bash'
+  if (key === 'pwsh' || key === 'powershell' || key === 'local_pwsh') return 'pwsh'
+  if (key === 'monitor') return 'monitor'
+  return key
+}
+
+function isNonTerminalAgentTaskType(taskType: string | undefined): boolean {
+  return taskType !== undefined && CLAUDE_SUBAGENT_TASK_TYPES.has(taskType.trim().toLowerCase())
+}
+
+/**
+ * Parse Claude Code `system` background-task events into structured lifecycle
+ * updates for the Host external terminal job registry. Pure subagent tasks
+ * (`local_agent`, `remote_agent`) are excluded so only shell/monitor jobs show.
+ */
+export function parseClaudeBackgroundTaskEvent(
+  sessionId: string,
+  value: Record<string, unknown>,
+): CodingNsExternalBackgroundTaskEvent | null {
+  if (value.type !== 'system') return null
+  const taskId = typeof value.task_id === 'string' ? value.task_id.trim() : ''
+  switch (value.subtype) {
+    case 'background_tasks_changed': {
+      const tasks: Array<Extract<CodingNsExternalBackgroundTaskEvent, { type: 'snapshot' }>['snapshot']['tasks'][number]> = []
+      if (Array.isArray(value.tasks)) {
+        for (const item of value.tasks) {
+          if (!isRecord(item)) continue
+          const id = readString(item, 'task_id', 'taskId', 'id')
+          if (id === undefined) continue
+          const rawType = readString(item, 'task_type', 'taskType', 'type')
+          if (isNonTerminalAgentTaskType(rawType)) continue
+          const kind = mapClaudeTaskKind(rawType)
+          const command = readString(item, 'command', 'cmd')
+          const description = readString(item, 'description', 'summary', 'title')
+          const toolUseId = readString(item, 'tool_use_id', 'toolUseId')
+          const outputFile = readString(item, 'output_file', 'outputFile')
+          const status = mapClaudeTaskStatus(readString(item, 'status')) ?? 'running'
+          tasks.push({
+            taskId: id,
+            ...(toolUseId === undefined ? {} : { toolUseId }),
+            ...(kind === undefined ? {} : { kind }),
+            ...(command !== undefined ? { label: command } : description !== undefined ? { label: description } : {}),
+            ...(description === undefined ? {} : { description }),
+            ...(outputFile === undefined ? {} : { outputFile }),
+            status,
+            stoppable: true,
+          })
+        }
+      }
+      return { type: 'snapshot', snapshot: { sessionId, adapterId: 'claude-code', tasks } }
+    }
+    case 'task_started': {
+      if (taskId === '' || value.is_backgrounded === false) return null
+      const rawType = readString(value, 'task_type', 'taskType')
+      if (isNonTerminalAgentTaskType(rawType)) return null
+      const kind = mapClaudeTaskKind(rawType)
+      const command = readString(value, 'command', 'cmd')
+      const description = readString(value, 'description', 'prompt')
+      const toolUseId = readString(value, 'tool_use_id', 'toolUseId')
+      const outputFile = readString(value, 'output_file', 'outputFile')
+      return {
+        type: 'upsert',
+        task: {
+          sessionId,
+          adapterId: 'claude-code',
+          taskId,
+          ...(toolUseId === undefined ? {} : { toolUseId }),
+          ...(kind === undefined ? {} : { kind }),
+          ...(command !== undefined ? { label: command } : description !== undefined ? { label: description } : {}),
+          ...(description === undefined ? {} : { description }),
+          ...(outputFile === undefined ? {} : { outputFile }),
+          status: 'running',
+          stoppable: true,
+        },
+      }
+    }
+    case 'task_progress': {
+      if (taskId === '') return null
+      const rawType = readString(value, 'task_type', 'taskType')
+      if (isNonTerminalAgentTaskType(rawType)) return null
+      const progress = readString(value, 'summary', 'description', 'last_tool_name')
+      if (progress === undefined) return null
+      return {
+        type: 'upsert',
+        task: {
+          sessionId,
+          adapterId: 'claude-code',
+          taskId,
+          progress: progress.slice(0, MAX_SUMMARY_LENGTH),
+        },
+      }
+    }
+    case 'task_updated': {
+      if (taskId === '' || !isRecord(value.patch)) return null
+      const patch = value.patch
+      const rawType = readString(patch, 'task_type', 'taskType') ?? readString(value, 'task_type', 'taskType')
+      if (isNonTerminalAgentTaskType(rawType)) return null
+      const status = mapClaudeTaskStatus(readString(patch, 'status'))
+      const command = readString(patch, 'command', 'cmd')
+      const description = readString(patch, 'description')
+      const summary = readString(patch, 'summary', 'error', 'reason')
+      const outputFile = readString(patch, 'output_file', 'outputFile')
+      const exitCode = readExitCode(patch, summary)
+      const kind = mapClaudeTaskKind(rawType)
+      return {
+        type: 'upsert',
+        task: {
+          sessionId,
+          adapterId: 'claude-code',
+          taskId,
+          ...(kind === undefined ? {} : { kind }),
+          ...(command === undefined ? {} : { label: command }),
+          ...(description === undefined ? {} : { description }),
+          ...(outputFile === undefined ? {} : { outputFile }),
+          ...(status === undefined ? {} : { status }),
+          ...(summary === undefined ? {} : { detail: summary.slice(0, MAX_SUMMARY_LENGTH) }),
+          ...(exitCode === undefined ? {} : { exitCode }),
+        },
+      }
+    }
+    case 'task_notification': {
+      if (taskId === '') return null
+      const rawType = readString(value, 'task_type', 'taskType')
+      if (isNonTerminalAgentTaskType(rawType)) return null
+      const summary = readString(value, 'summary')
+      const status = mapClaudeTaskStatus(readString(value, 'status')) ?? 'completed'
+      const exitCode = readExitCode(value, summary)
+      const toolUseId = readString(value, 'tool_use_id', 'toolUseId')
+      const outputFile = readString(value, 'output_file', 'outputFile')
+      return {
+        type: 'upsert',
+        task: {
+          sessionId,
+          adapterId: 'claude-code',
+          taskId,
+          ...(toolUseId === undefined ? {} : { toolUseId }),
+          ...(outputFile === undefined ? {} : { outputFile }),
+          status,
+          ...(summary === undefined ? {} : { detail: summary.slice(0, MAX_SUMMARY_LENGTH) }),
+          ...(exitCode === undefined ? {} : { exitCode }),
+        },
+      }
+    }
+    default:
+      return null
+  }
 }
 
 /**
@@ -150,6 +338,8 @@ export interface ClaudeBackgroundSessionOptions {
   readonly launchKey: string
   /** 新的后台回合已经写入队列，可以通知 DSH 唤醒会话。 */
   readonly ready: (turn: CodingNsBackgroundTurn) => void
+  /** Structured background task lifecycle updates for SessionPanel display. */
+  readonly onTaskEvent?: (event: CodingNsExternalBackgroundTaskEvent) => void
   /** 终止并回收子进程。 */
   readonly terminate: (child: CodingNsChildProcess) => void
   /** 读取器结束（进程退出或主动回收）后通知持有者移除登记。 */
@@ -222,6 +412,13 @@ export class ClaudeBackgroundSession {
     this.write(`${JSON.stringify({ type: 'control_request', request_id: `interrupt:${randomUUID()}`, request: { subtype: 'interrupt' } })}\n`)
   }
 
+  /** Request Claude Code to stop one specific background task via control_request. */
+  stopTask(taskId: string): boolean {
+    if (this.stopped || taskId.trim() === '') return false
+    this.write(`${JSON.stringify({ type: 'control_request', request_id: `stop-task:${randomUUID()}`, request: { subtype: 'stop_task', task_id: taskId } })}\n`)
+    return true
+  }
+
   retire(): void {
     if (this.stopped) return
     this.stopped = true
@@ -231,6 +428,7 @@ export class ClaudeBackgroundSession {
     this.foreground = undefined
     this.options.closeLines()
     this.options.terminate(this.child)
+    this.options.onTaskEvent?.({ type: 'process-exit', sessionId: this.sessionId, adapterId: 'claude-code', reason: 'process retired' })
     this.notifyReleased()
   }
 
@@ -251,6 +449,8 @@ export class ClaudeBackgroundSession {
     try { value = JSON.parse(raw) } catch { return }
     if (!isRecord(value)) return
     const summary = applyClaudeTaskEvent(this.tasks, value)
+    const taskEvent = parseClaudeBackgroundTaskEvent(this.sessionId, value)
+    if (taskEvent !== null) this.options.onTaskEvent?.(taskEvent)
     if (summary !== undefined) {
       this.pendingSummary = summary
       this.notifiedAt = Date.now()
@@ -303,6 +503,7 @@ export class ClaudeBackgroundSession {
     this.active = undefined
     this.foreground?.close()
     this.foreground = undefined
+    this.options.onTaskEvent?.({ type: 'process-exit', sessionId: this.sessionId, adapterId: 'claude-code', reason: 'process exited' })
     this.notifyReleased()
   }
 

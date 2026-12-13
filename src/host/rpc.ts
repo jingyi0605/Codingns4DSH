@@ -312,6 +312,7 @@ const CODINGNS_RPC_ENDPOINTS = [
   'cli/catalog', 'cli/catalog/refresh', 'cli/models', 'cli/roles', 'cli/translation/models', 'cli/skills', 'cli/adapter/set', 'cli/session/get', 'cli/session/set', 'cli/session/list', 'cli/session/adapter-map', 'cli/session/archive', 'cli/session/steer', 'cli/session/follow-up', 'cli/session/interrupt', 'cli/subscription', 'cli/subscription/overview', 'cli/subscription/reset', 'cli/team/status', 'cli/team/mode', 'cli/team/members', 'cli/team/tasks', 'cli/team/task', 'cli/team/spawn', 'cli/team/message', 'cli/team/task/create', 'cli/team/task/update', 'cli/team/wait', 'cli/team/interrupt',
   'cli/translation/pending', 'cli/translation/resolve', 'cli/translation/retry-output',
   'cli/session/antigravity-context',
+  'cli/terminal-jobs/list', 'cli/terminal-jobs/output', 'cli/terminal-jobs/stop',
   'cli/management/plan', 'cli/management/start', 'cli/management/status', 'cli/management/cancel',
   'cli/management/zcode-directory/get', 'cli/management/zcode-directory/set',
   'magpie/context', 'magpie/usage/dashboard', 'magpie/usage/dashboard/stream', 'magpie/usage/requests', 'magpie/usage/account/update', 'magpie/usage/reset',

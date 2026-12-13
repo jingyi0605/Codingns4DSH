@@ -1,12 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import type { SpawnOptions } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { CodingNsAgentEvent, CodingNsAgentImageArtifact, CodingNsAgentPermissionResponse, CodingNsAgentQuestion, CodingNsAgentQuestionResponse, CodingNsCliModelCatalog, CodingNsCliSkillDescriptor, CodingNsCliSkillListInput, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
-import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
+import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult, CodingNsExternalBackgroundTaskEvent } from './driver.js'
 import { StandardStreamDriver, emptyCatalog, type RetainedStreamProcess, type StandardStreamDriverOptions } from './standard-stream-driver.js'
 import type { CodingNsBackgroundTurn } from './background-turn.js'
-import { ClaudeBackgroundSession, applyClaudeTaskEvent, type ClaudeBackgroundTurn } from './claude-background.js'
+import { ClaudeBackgroundSession, applyClaudeTaskEvent, parseClaudeBackgroundTaskEvent, type ClaudeBackgroundTurn } from './claude-background.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
 import { CLAUDE_CATALOG, clearEfforts, isProviderDefaultModel } from './model-catalog.js'
 import { discoverClaudeModelCatalog } from './claude-model-options.js'
@@ -128,10 +129,37 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
   /** 已缓存的后台回合，按 DSH 会话保存；进程退出后未领取的回合仍可领取。 */
   private readonly turnStores = new Map<string, Map<string, ClaudeBackgroundTurn>>()
   private readonly backgroundListeners = new Set<(turn: CodingNsBackgroundTurn) => void>()
+  private readonly backgroundTaskListeners = new Set<(event: CodingNsExternalBackgroundTaskEvent) => void>()
 
   subscribeBackgroundTurns(listener: (turn: CodingNsBackgroundTurn) => void): () => void {
     this.backgroundListeners.add(listener)
     return () => { this.backgroundListeners.delete(listener) }
+  }
+
+  subscribeBackgroundTasks(listener: (event: CodingNsExternalBackgroundTaskEvent) => void): () => void {
+    this.backgroundTaskListeners.add(listener)
+    return () => { this.backgroundTaskListeners.delete(listener) }
+  }
+
+  stopBackgroundTask(sessionId: string, taskId: string): boolean {
+    const trimmed = taskId.trim()
+    if (trimmed === '') return false
+    const holder = this.holders.get(sessionId)
+    if (holder !== undefined && !holder.isStopped) return holder.stopTask(trimmed)
+    const write = this.interactions.get(sessionId)?.write
+    if (write === undefined) return false
+    try {
+      write(`${JSON.stringify({ type: 'control_request', request_id: `stop-task:${randomUUID()}`, request: { subtype: 'stop_task', task_id: trimmed } })}\n`)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private emitBackgroundTaskEvent(event: CodingNsExternalBackgroundTaskEvent): void {
+    for (const listener of this.backgroundTaskListeners) {
+      try { listener(event) } catch { /* Observer failure must not interrupt Claude streaming. */ }
+    }
   }
 
   private emitBackgroundTurn(turn: CodingNsBackgroundTurn): void {
@@ -207,6 +235,7 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
       sessionId, providerSessionId, child: process.child, lines: process.lines, closeLines: process.closeLines,
       tasks, turns: this.turnStore(sessionId), launchKey: this.launchKey(input),
       ready: (turn) => this.emitBackgroundTurn(turn),
+      onTaskEvent: (event) => this.emitBackgroundTaskEvent(event),
       terminate: (child) => this.releaseProcess(child),
       released: (released) => { if (this.holders.get(released.sessionId) === released) this.holders.delete(released.sessionId) },
     })
@@ -565,6 +594,7 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
     this.taskSets.clear()
     this.turnStores.clear()
     this.backgroundListeners.clear()
+    this.backgroundTaskListeners.clear()
     this.effortProbe = undefined
     this.detectedVersion = null
     this.toolInputStates.clear()
@@ -580,6 +610,8 @@ export class ClaudeCodeDriver extends StandardStreamDriver {
       let tasks = this.taskSets.get(input.sessionId)
       if (tasks === undefined) { tasks = new Set(); this.taskSets.set(input.sessionId, tasks) }
       applyClaudeTaskEvent(tasks, value)
+      const taskEvent = parseClaudeBackgroundTaskEvent(input.sessionId, value)
+      if (taskEvent !== null) this.emitBackgroundTaskEvent(taskEvent)
     }
     const compaction = this.compactions.get(input.sessionId)
     if (compaction !== undefined) {
