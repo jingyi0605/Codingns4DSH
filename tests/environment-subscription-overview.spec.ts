@@ -16,8 +16,10 @@ import {
   type CliSubscriptionUsage,
 } from '../src/shared/contracts/subscription.js'
 import {
+  AdapterHoverTip,
   areOverviewEntriesEquivalent,
   classifyQuotaSeverity,
+  computeAdapterTipPlacement,
   computeOverviewPopoverPosition,
   ENVIRONMENT_SUBSCRIPTION_CACHE_KEY,
   EnvironmentSubscriptionPopover,
@@ -519,6 +521,50 @@ test('EnvironmentSubscriptionPopover renders multi-adapter quotas and progress b
   assert.match(html, /data-quota-account="BuddyUser"/)
   assert.match(html, /官方余量/)
   assert.match(html, /role="progressbar"/)
+})
+
+test('AdapterHoverTip shows only the hovered subscription', () => {
+  const tZh = resolveCodingNsTranslator(undefined)
+  const nowMs = 1_700_000_000_000
+  const claude = presentAdapterOverview({
+    adapterId: 'claude-code',
+    adapterName: 'Claude Code',
+    usage: emptyUsage({
+      planType: 'pro',
+      accountName: 'alice@example.com',
+      primary: { usedPercent: 86, remainingPercent: 14, windowDurationMins: 300, resetsAt: Math.floor((nowMs + 58 * 60_000) / 1000) },
+    }),
+  }, tZh)!
+
+  const html = renderToStaticMarkup(createElement(AdapterHoverTip, {
+    item: claude,
+    placement: { left: 20, width: 264, top: 60 },
+    nowMs,
+    t: tZh,
+  }))
+
+  assert.match(html, /role="tooltip"/)
+  assert.match(html, /data-quota-tip="claude-code"/)
+  assert.match(html, /data-quota-account="alice@example\.com"/)
+  assert.match(html, /14%/)
+  assert.match(html, /pointer-events:none/)
+  assert.doesNotMatch(html, /账号额度/)
+  assert.doesNotMatch(html, /codingns-env-quota-refresh/)
+})
+
+test('computeAdapterTipPlacement centers under the badge and flips above near the bottom', () => {
+  const badge = { left: 300, right: 328, top: 200, bottom: 228 }
+  const below = computeAdapterTipPlacement(badge, 1280, 800)
+  assert.equal(below.top, 236)
+  assert.equal(below.bottom, undefined)
+  assert.equal(below.left, 300 + 14 - 132)
+
+  const nearLeftEdge = computeAdapterTipPlacement({ left: 4, right: 32, top: 200, bottom: 228 }, 1280, 800)
+  assert.equal(nearLeftEdge.left, 10)
+
+  const nearBottom = computeAdapterTipPlacement({ left: 100, right: 128, top: 700, bottom: 728 }, 1280, 800)
+  assert.equal(nearBottom.top, undefined)
+  assert.equal(nearBottom.bottom, 800 - 700 + 8)
 })
 
 test('formatOverviewPlanBadge normalizes plan tiers cleanly', () => {
