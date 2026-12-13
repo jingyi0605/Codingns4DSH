@@ -303,3 +303,193 @@ test('CrossHostCoordinator orchestrates all 3 N-to-M topologies, persists bindin
     await rm(baseDir, { recursive: true, force: true })
   }
 })
+
+test('createWorkspaceSession 在工作区所在主机新建普通会话，并解除原空白跨 Host 会话的绑定', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'codingns-cross-host-ws-session-'))
+  const creds = new Map<string, PeerHostTokenRecord>()
+  const store = new PeerHostStore('local', new InMemoryPeerHostRecordStore(), {
+    async read(id) { return creds.get(id) ?? null },
+    async write(id, v) { creds.set(id, v) },
+    async clear(id) { creds.delete(id) },
+  })
+  const peer1 = await store.create({
+    displayName: 'Peer One',
+    route: { kind: 'lan', baseUrl: 'http://10.0.0.1:4100', normalizedOrigin: 'http://10.0.0.1:4100' },
+  })
+  const peer1Native = createFakeNativeDispatch('p1')
+  const proxied: { readonly peerHostId: string; readonly method: string; readonly payload: Record<string, unknown> }[] = []
+  const httpProxy = {
+    async request(peerHostId: string, req: { readonly path: string; readonly body?: string }) {
+      const envelope = JSON.parse(req.body ?? '{}') as { method: string; payload: Record<string, unknown> }
+      proxied.push({ peerHostId, method: envelope.method, payload: envelope.payload })
+      let value: unknown = {}
+      if (peerHostId === peer1.id && envelope.method === 'peerHost/nativeLocal') {
+        value = await peer1Native.rpc(String(envelope.payload.method), envelope.payload.payload)
+      }
+      return {
+        status: 200,
+        headers: [] as [string, string][],
+        body: JSON.stringify({ type: 'server-response', rpcId: 'test', result: { ok: true, value } }),
+      }
+    },
+  }
+  const bindingStore = new CrossHostBindingStore(join(baseDir, 'hub-bindings.json'))
+  const coordinator = new CrossHostCoordinator({
+    localHostId: 'local',
+    localDshVersion: '0.2.3',
+    store,
+    httpProxy,
+    bindingStore,
+    anchorStore: new WorkspaceAnchorStore(join(baseDir, 'hub-anchors.json')),
+    agentRuntime: new CrossHostAgentRuntime(join(baseDir, 'hub-state')),
+    toolExecutor: new PeerWorkspaceToolExecutor({ resolveWorkspaceRoot: () => null, hostLabel: 'Local' }),
+    resolveLocalWorkspaceRoot: () => null,
+    dshNativeDispatch: createFakeNativeDispatch('hub'),
+    relayPullWaitMs: 50,
+  })
+
+  try {
+    await coordinator.initialize()
+    const crossUiSessionId = createVirtualSessionId(peer1.id, 'agent-sess')
+    await bindingStore.put({
+      bindingId: 'b-blank',
+      agentHostId: peer1.id,
+      agentSessionId: 'agent-sess',
+      agentScratchWorkspaceId: 'scratch',
+      agentScratchCwd: join(baseDir, 'scratch'),
+      uiSessionId: crossUiSessionId,
+      workspaceHostId: 'local',
+      workspaceId: 'local-ws',
+      workspacePath: '/srv/app',
+      workspacePlatform: 'linux',
+      workspaceAnchorSessionId: 'anchor',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+
+    // 工作区在本机：直接在本机新建普通会话，原空白跨 Host 会话解除绑定并通知 Agent 主机注销。
+    const local = await coordinator.createWorkspaceSession({
+      workspaceHostId: 'local',
+      workspaceId: 'local-ws',
+      discardCrossHostUiSessionId: crossUiSessionId,
+    })
+    assert.equal(local.uiSessionId, 'hub-sess-1')
+    assert.deepEqual(await bindingStore.list(), [])
+    assert.ok(proxied.some((item) => item.peerHostId === peer1.id
+      && item.method === 'peerHost/unregisterCrossHostSession'
+      && item.payload.bindingId === 'b-blank'))
+
+    // 工作区在 Peerhost：通过 nativeLocal 在对端新建会话，返回虚拟会话 ID。
+    const remote = await coordinator.createWorkspaceSession({ workspaceHostId: peer1.id, workspaceId: 'p1-ws' })
+    assert.equal(remote.uiSessionId, createVirtualSessionId(peer1.id, 'p1-sess-1'))
+    const createCall = proxied.find((item) => item.method === 'peerHost/nativeLocal')
+    assert.equal(createCall?.payload.method, 'session/create')
+    assert.deepEqual(createCall?.payload.payload, { args: { request: { workspaceId: 'p1-ws' } } })
+
+    await assert.rejects(
+      () => coordinator.createWorkspaceSession({ workspaceHostId: 'local', workspaceId: '  ' }),
+      (err: { code?: string }) => err.code === 'CODINGNS_RPC_INVALID',
+    )
+  } finally {
+    coordinator.dispose()
+    await rm(baseDir, { recursive: true, force: true })
+  }
+})
+
+test('切换主机时丢弃旧空白会话、通知对端注销都在后台进行，不拖慢新会话返回', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'codingns-cross-host-cleanup-'))
+  const localWsDir = join(baseDir, 'local-repo')
+  await mkdir(localWsDir, { recursive: true })
+  const creds = new Map<string, PeerHostTokenRecord>()
+  const store = new PeerHostStore('local', new InMemoryPeerHostRecordStore(), {
+    async read(id) { return creds.get(id) ?? null },
+    async write(id, v) { creds.set(id, v) },
+    async clear(id) { creds.delete(id) },
+  })
+  const peer1 = await store.create({
+    displayName: 'Peer One',
+    route: { kind: 'lan', baseUrl: 'http://10.0.0.1:4100', normalizedOrigin: 'http://10.0.0.1:4100' },
+  })
+  await store.updateHandshake(peer1.id, {
+    status: 'ready', pluginId: '@jingyi0605/codingns4dsh', pluginVersion: '0.2.3', dshVersion: '0.2.3',
+    apiCompatibility: 'peer-host-v1', fingerprint: 'fp-1', capabilities: [CROSS_HOST_CAPABILITY_ID],
+    lastCheckedAt: Date.now(), lastErrorCode: null,
+  })
+  // 清理请求一直不返回，模拟网络慢或对端卡住。
+  const never = new Promise<never>(() => undefined)
+  const cleanupCalls: string[] = []
+  const hubNative = createFakeNativeDispatch('hub')
+  const slowArchiveNative: DshNativeDispatch = {
+    async rpc(method, payload, signal) {
+      const request = (payload as { args?: { request?: { sessionId?: string } } }).args?.request
+      if (method === 'workspace/archiveSession' && request?.sessionId === 'old-blank') {
+        cleanupCalls.push(method)
+        return never
+      }
+      return hubNative.rpc(method, payload, signal)
+    },
+    stream: hubNative.stream,
+  }
+  let peerSeq = 0
+  const httpProxy = {
+    async request(_peerHostId: string, req: { readonly path: string; readonly body?: string }) {
+      const envelope = JSON.parse(req.body ?? '{}') as { method: string; payload: Record<string, unknown> }
+      if (envelope.method === 'peerHost/unregisterCrossHostSession') {
+        cleanupCalls.push(envelope.method)
+        return never
+      }
+      peerSeq += 1
+      const value = envelope.method === 'peerHost/registerCrossHostSession'
+        ? { agentSessionId: `p1-sess-${peerSeq}`, scratchWorkspaceId: '', scratchCwd: '/tmp/p1-scratch' }
+        : {}
+      return {
+        status: 200,
+        headers: [] as [string, string][],
+        body: JSON.stringify({ type: 'server-response', rpcId: 'test', result: { ok: true, value } }),
+      }
+    },
+  }
+  const bindingStore = new CrossHostBindingStore(join(baseDir, 'hub-bindings.json'))
+  const coordinator = new CrossHostCoordinator({
+    localHostId: 'local',
+    localDshVersion: '0.2.3',
+    store,
+    httpProxy,
+    bindingStore,
+    anchorStore: new WorkspaceAnchorStore(join(baseDir, 'hub-anchors.json')),
+    agentRuntime: new CrossHostAgentRuntime(join(baseDir, 'hub-state')),
+    toolExecutor: new PeerWorkspaceToolExecutor({ resolveWorkspaceRoot: () => null, hostLabel: 'Local' }),
+    resolveLocalWorkspaceRoot: (id) => (id === 'local-ws' ? localWsDir : null),
+    dshNativeDispatch: slowArchiveNative,
+    relayPullWaitMs: 50,
+  })
+
+  try {
+    await coordinator.initialize()
+    const timeout = <T>(promise: Promise<T>): Promise<T> => Promise.race([
+      promise,
+      new Promise<T>((_, reject) => setTimeout(() => reject(new Error('waited for best-effort cleanup')), 2_000)),
+    ])
+
+    const binding = await timeout(coordinator.createCrossHostSession({
+      workspaceHostId: 'local',
+      workspaceId: 'local-ws',
+      agentHostId: peer1.id,
+      discardBlankSessionId: 'old-blank',
+    }))
+    assert.equal(binding.agentHostId, peer1.id)
+
+    const back = await timeout(coordinator.createWorkspaceSession({
+      workspaceHostId: 'local',
+      workspaceId: 'local-ws',
+      discardCrossHostUiSessionId: binding.uiSessionId,
+    }))
+    assert.match(back.uiSessionId, /^hub-sess-/u)
+    // 本机绑定已经删掉；注销请求已经发出，只是没等它返回。
+    assert.deepEqual(await bindingStore.list(), [])
+    assert.deepEqual(cleanupCalls, ['workspace/archiveSession', 'peerHost/unregisterCrossHostSession'])
+  } finally {
+    coordinator.dispose()
+    await rm(baseDir, { recursive: true, force: true })
+  }
+})

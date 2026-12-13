@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { FeatureRegistry } from '../src/features/registry.js'
 import { CodingNsRpcTable } from '../src/host/rpc-table.js'
 import { createAgentRolesFeature } from '../src/host/features/agent-roles.js'
+import { createCliAdaptersFeature } from '../src/host/cli-adapters/feature.js'
+import { CodingNsCliAdapterRegistry } from '../src/host/cli-adapters/registry.js'
 import type { CodingNsHostServices } from '../src/host/features/types.js'
 import { createRoleAvatarHandler } from '../src/host/roles/avatar-assets.js'
 import { generateRoleAvatar } from '../src/host/roles/avatar-generator.js'
@@ -333,6 +335,29 @@ test('all 36 built-in avatars inline as data URIs and adapter image generator ca
       /did not return an image/u,
     )
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('cli/roles lists the Agent Host roles for the picker without sending role instructions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-cli-roles-'))
+  const table = new CodingNsRpcTable()
+  const service = new AgentRoleService({ stateDir: dir, locale: () => 'zh-CN' })
+  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const features = new FeatureRegistry<CodingNsHostServices>({ rpc: table, agentRoles: service })
+  features.register(createCliAdaptersFeature({ registry }) as never)
+  try {
+    await features.start('cliAdapters')
+    const target = table.resolve('cli/roles')
+    assert.ok(target)
+    const listed = await target.handler(target.action, { locale: 'zh-CN', sessionId: 'peer-session' }) as { roles: readonly { slug: string; name: string; instructions: string }[] }
+    const expected = await service.list('zh-CN')
+    assert.deepEqual(listed.roles.map((role) => role.slug), expected.roles.map((role) => role.slug))
+    assert.ok(listed.roles.length > 0)
+    assert.ok(listed.roles.every((role) => role.instructions === ''), 'role instructions stay on the Agent Host')
+    assert.deepEqual(Object.keys(listed), ['roles'], 'local role directory paths are not exposed to other Hosts')
+  } finally {
+    await features.disable('cliAdapters')
     await rm(dir, { recursive: true, force: true })
   }
 })
