@@ -16,7 +16,9 @@ test('终端 Typert manifest 使用 codingns4dsh 自有 package 和 invocation i
     terminalInvocations.map((item) => item.id),
     expectedMethods.map((method) => `codingns4dsh#terminal/${method}`),
   )
-  assert.ok(terminalInvocations.every((item) => item.service === 'terminalController'))
+  // 不能用官方的 `terminalController`：热卸载后官方行会重新启动，热安装时同名注册会让启用失败。
+  assert.ok(terminalInvocations.every((item) => item.service === 'codingnsTerminalController'))
+  assert.deepEqual(TYPERT.model.services.map((service) => service.key), ['codingnsTerminalController'])
   assert.ok(terminalInvocations.every((item) => item.namespace === 'codingnsTerminal'))
 })
 
