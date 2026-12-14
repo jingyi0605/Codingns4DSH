@@ -31,7 +31,7 @@ const text = (value: string) => ({ type: 'text' as const, text: value })
 const completedChild = { snapshotEvents: () => [{ seq: 1, type: 'turn/end', data: { reason: { kind: 'completed' } } }] }
 const nativeModelCatalog = {
   modelCatalog: async () => ({
-    groups: [{ id: 'deepseek', models: [{ id: 'vision-model' }, { id: 'alternate-model' }] }],
+    groups: [{ id: 'deepseek', models: [{ id: 'vision-model', reasoning: { efforts: [{ id: 'high' }] } }, { id: 'alternate-model' }] }],
     default: { provider: 'deepseek', model: 'alternate-model' },
   }),
 }

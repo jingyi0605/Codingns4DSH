@@ -115,6 +115,7 @@ test('委派能力在缺少原生可续子代理或会话桥接时给出可读�
     const ready = delegateCapability({ nativeSessions: SESSIONS as never })
     assert.equal(ready.supported, true)
     assert.equal(ready.code, 'CODINGNS_DELEGATE_READY')
+    assert.equal(ready.supportsEffort, true)
   } finally {
     setNativeSubagents(undefined)
   }

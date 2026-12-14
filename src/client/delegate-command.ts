@@ -43,14 +43,14 @@ function lastSelection(sessionId: string, adapterId: string, models: readonly Mo
     const [modelId, effortId] = JSON.parse(saved)
     const model = models.find(item => item.id === modelId)
     const effort = model?.efforts.find(item => item.id === effortId)
-    if (model && effort) return { model, effort }
+    if (model && (effort || (!effortId && !model.efforts.length))) return { model, effort }
   } catch {
     // Local storage may be disabled or contain an unreadable preference.
     return undefined
   }
 }
 
-type OpenDelegateModels = (sessionId: string, adapter: DelegateAdapterOption, span: TokenSpan) => boolean
+type OpenDelegateModels = (sessionId: string, adapter: SelectOption, span: TokenSpan) => boolean
 
 interface TokenSpan {
   readonly start: number
@@ -116,10 +116,11 @@ interface SelectOption {
   readonly label: string
   readonly detail?: string
   readonly badge?: string
-  readonly needsRoleSelection?: boolean
+  readonly supportsEffort?: boolean
 }
 
 interface DelegateCapability {
+  readonly supportsEffort?: boolean
   readonly supported: boolean
   readonly code: string
   readonly message: string
@@ -239,7 +240,7 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
             const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
             const list = [
               ...delegateRoleOptions(rolesState.roles, fullCatalog),
-              ...delegateAdapterOptions(fullCatalog),
+              ...delegateAdapterOptions(fullCatalog).map(item => ({ ...item, supportsEffort: capability.supportsEffort === true })),
             ]
             setDelegatePopupOptions(list)
             return list
@@ -264,12 +265,7 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
               ?? (selection === undefined ? undefined : { ...selection, draftRev: snapshot.draftRev })
           if (!option.id.startsWith('role:')) {
             const token = span ?? { start: draft.length, end: draft.length, draftRev: snapshot.draftRev ?? 0 }
-            if (!openModels(session.sessionId, option, token)) input.notify('error', t('delegate.draftUnsupported'))
-            return
-          }
-          if (option.needsRoleSelection) {
-            input.notify('error', t('delegate.roleNeedsSelection'))
-            return
+            if (openModels(session.sessionId, option, token)) return
           }
           const inserted = span !== undefined && input.insertReference?.({
             source: DELEGATE_REFERENCE_SOURCE,
@@ -398,7 +394,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   let popup: HTMLElement | undefined
   let popupSessionId = ''
   let popupMode: 'adapter' | 'model' = 'adapter'
-  let popupAdapter: DelegateAdapterOption | undefined
+  let popupAdapter: SelectOption | undefined
   let popupOptions: readonly DelegateAdapterOption[] = []
   let popupModels: readonly ModelRow[] = []
   let slashDraft: string | undefined
@@ -528,7 +524,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         prefix.textContent = t('delegate.lastSelection')
         Object.assign(prefix.style, { color: 'var(--dsw-alias-accent,#528bea)', fontSize: '12px', marginRight: '9px' })
         const value = document.createElement('strong')
-        value.textContent = `${recent.model.label} · ${recent.effort.label}`
+        value.textContent = [recent.model.label, recent.effort?.label].filter(Boolean).join(' · ')
         shortcut.append(prefix, value)
         shortcut.addEventListener('click', () => selectModel(recent.model, recent.effort))
         popup.append(shortcut)
@@ -564,8 +560,9 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       return
     }
     for (const row of rows) {
-      const button = document.createElement(row.onClick ? 'button' : 'div')
-      if (row.onClick) {
+      const onClick = row.efforts?.length === 0 ? () => selectModel(row) : row.onClick
+      const button = document.createElement(onClick ? 'button' : 'div')
+      if (onClick) {
         button.setAttribute('type', 'button')
         button.setAttribute('role', 'option')
       }
@@ -575,10 +572,10 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       Object.assign(button.style, hasDescription
         ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '3px', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer', overflow: 'hidden' }
         : { display: 'flex', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '8px', alignItems: 'center', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' })
-      if (row.onClick) {
+      if (onClick) {
         button.addEventListener('mouseenter', () => { button.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))' })
         button.addEventListener('mouseleave', () => { button.style.background = 'transparent' })
-        button.addEventListener('click', row.onClick)
+        button.addEventListener('click', onClick)
       } else {
         button.style.cursor = 'default'
       }
@@ -643,24 +640,39 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     position()
   }
 
-  const selectModel = (model: { id: string; label: string }, effort: { id: string; label: string }): void => {
+  // DSH may remove the slash command after onSelect, leaving whitespace at the insertion point.
+  const syncSlashToken = (snapshot: { draft: string; draftRev?: number }): void => {
+    if (slashDraft === undefined || !popupToken) return
+    const before = slashDraft.slice(0, popupToken.start).trimEnd()
+    const after = slashDraft.slice(popupToken.start).trimStart()
+    const end = snapshot.draft.length - after.length
+    if (end < before.length || !snapshot.draft.startsWith(before) || !snapshot.draft.endsWith(after)) return
+    if (snapshot.draft.slice(before.length, end).trim()) return
+    const start = Math.min(popupToken.start, end)
+    popupToken = { start, end: start, draftRev: snapshot.draftRev ?? 0 }
+  }
+
+  const selectModel = (model: { id: string; label: string }, effort?: { id: string; label: string }): void => {
     const input = readSessionInput(ctx, popupSessionId)
-    const token = popupToken
     const adapter = popupAdapter
-    if (input === undefined || token === undefined || adapter === undefined) return
+    if (!input || !adapter) return
     const snapshot = input.state.getSnapshot()
+    syncSlashToken(snapshot)
+    const token = popupToken
+    if (!token) return
     if (snapshot.draftRev !== undefined && snapshot.draftRev !== token.draftRev) {
+      input.notify('info', t('delegate.draftChanged'))
       close()
       return
     }
-    const ref = [adapter.id, model.id, effort.id].filter(Boolean).join('\u0000')
-    const label = [adapter.label, model.label, effort.label].filter(Boolean).join(' · ')
+    const ref = [adapter.id, model.id, effort?.id].filter(Boolean).join('\u0000')
+    const label = [adapter.label, model.label, effort?.label].filter(Boolean).join(' · ')
     delegateAdapterLabels.set(adapter.id, adapter.label)
     delegateReferenceLabels.set(ref, label)
     const inserted = input.insertReference?.({ source: DELEGATE_REFERENCE_SOURCE, ref, label, appearance: 'session', clipboardText: `@${label}` }, token) === true
     if (!inserted) {
       const draft = snapshot.draft ?? ''
-      const replacement = encodeDelegationCarrier(adapter.id, adapter.label, model.id, effort.id)
+      const replacement = encodeDelegationCarrier(adapter.id, adapter.label, model.id, effort?.id)
       if (!input.setDraft) {
         input.notify('error', t('delegate.draftUnsupported'))
         return
@@ -668,7 +680,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       input.setDraft(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
     }
     try {
-      window.localStorage.setItem(lastSelectionKey(popupSessionId, adapter.id), JSON.stringify([model.id, effort.id]))
+      window.localStorage.setItem(lastSelectionKey(popupSessionId, adapter.id), JSON.stringify([model.id, effort?.id]))
     } catch {
       // The draft remains usable when browser storage is unavailable.
     }
@@ -678,13 +690,13 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   const renderModelCatalog = (catalog: CodingNsCliModelCatalog, query = popupQuery): void => {
     const adapter = popupAdapter
     if (popup === undefined || popupMode !== 'model' || adapter === undefined) return
-    popupModels = catalog.groups.flatMap((group) => group.models.filter(model => model.id.trim() && model.id !== 'provider-default').map((model) => {
-      const efforts = model.efforts.filter(id => id.trim() && id !== 'default').map(id => ({ id, label: model.effortLabels?.[id] ?? id }))
+    popupModels = catalog.groups.flatMap((group) => group.models.filter(model => model.id.trim()).map((model) => {
+      const efforts = (adapter.supportsEffort ? model.efforts ?? [] : []).filter(id => id.trim() && id !== 'default').map(id => ({ id, label: model.effortLabels?.[id] ?? id }))
       return {
         id: adapter.id === 'dsh' ? `${group.id}/${model.id}` : model.id,
         label: adapter.id === 'dsh' ? `${model.name || model.id} · ${group.name.trim() || group.id}` : model.name || model.id,
         efforts,
-        ...(efforts.length === 0 ? { detail: t('delegate.noEffort') } : {}),
+        ...(efforts.length === 0 ? { detail: t(adapter.supportsEffort ? 'delegate.noEffort' : 'delegate.legacyHost') } : {}),
         ...(model.source === 'magpie' ? { magpie: true } : {}),
         ...(model.magpieProviderId === undefined ? {} : { magpieProviderId: model.magpieProviderId }),
       }
@@ -693,7 +705,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       .filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)))
   }
 
-  const selectAdapter = async (adapter: DelegateAdapterOption): Promise<void> => {
+  const selectAdapter = async (adapter: SelectOption): Promise<void> => {
     // 选择适配器后进入模型目录，取消触发 `#` 时为确保快照发布而安排的旧重试，
     // 避免它把已加载的模型列表重新按旧 token 过滤为空。
     cancelRefresh()
@@ -716,7 +728,8 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   }
 
   const openModels: OpenDelegateModels = (sessionId, adapter, token) => {
-    const root = [...document.querySelectorAll('[data-conversation-session]')].find(node => node.getAttribute('data-conversation-session') === sessionId)
+    const roots = [...document.querySelectorAll('[data-conversation-session]')]
+    const root = roots.find(node => node.getAttribute('data-conversation-session') === sessionId) ?? singleComposerRoot(roots)
     if (!(root instanceof HTMLElement)) return false
     const editor = root.querySelector('[contenteditable="true"], textarea, [role="textbox"], [data-composer-input="true"]')
     ensurePopup(editor instanceof HTMLElement ? editor : root, sessionId)
@@ -727,6 +740,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     return true
   }
 
+  const singleComposerRoot = (roots: Element[]): Element | undefined => {
+    const candidates = roots.filter(root => root.querySelector('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]') !== null)
+    return candidates.length === 1 ? candidates[0] : undefined
+  }
+
   const sessionIdFor = (element: Element | null): string | undefined => {
     const direct = element?.closest('[data-conversation-session]')?.getAttribute('data-conversation-session')?.trim()
     if (direct) return direct
@@ -734,9 +752,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     // 当前页面只有一个可见会话时，按 Composer 反查对应根节点即可继续使用 scoped input。
     const editor = element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')
     if (editor === null || editor === undefined) return undefined
-    const candidates = [...document.querySelectorAll('[data-conversation-session]')]
-      .filter((root) => root.querySelector('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]') !== null)
-    return candidates.length === 1 ? candidates[0]?.getAttribute('data-conversation-session')?.trim() : undefined
+    return singleComposerRoot([...document.querySelectorAll('[data-conversation-session]')])?.getAttribute('data-conversation-session')?.trim()
   }
 
   const refresh = (target: EventTarget | null): void => {
@@ -751,11 +767,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     // DSH closes its slash menu and restores composer focus after onSelect.
     // The native command removal can publish a newer revision during that handoff.
     if (slashDraft !== undefined && sessionId === popupSessionId && popupToken) {
-      if (snapshot.draft === slashDraft) {
-        const start = Math.min(popupToken.start, slashDraft.length)
-        popupToken = { start, end: start, draftRev: snapshot.draftRev ?? 0 }
-        return
-      }
+      syncSlashToken(snapshot)
       if (popupToken.draftRev === snapshot.draftRev) return
     }
     if (snapshot.phase !== undefined && snapshot.phase !== 'plain') { close(); return }
@@ -814,10 +826,6 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         const input = readSessionInput(ctx, popupSessionId)
         const token = popupToken
         if (input === undefined || token === undefined || item.roleSlug === undefined) return
-        if (item.needsRoleSelection) {
-          input.notify('error', t('delegate.roleNeedsSelection'))
-          return
-        }
         delegateReferenceLabels.set(item.id, item.label)
         const inserted = input.insertReference?.({
           source: DELEGATE_REFERENCE_SOURCE,
@@ -843,7 +851,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
             ...(item.avatarUrl !== undefined ? { iconUrl: item.avatarUrl } : { iconId: item.id }),
             onClick: () => {
               if (item.roleSlug !== undefined) selectRole(item)
-              else void selectAdapter(item)
+              else void selectAdapter({ ...item, supportsEffort: capability.supportsEffort === true })
             },
           }
           if (item.detail !== undefined) {

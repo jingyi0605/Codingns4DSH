@@ -26,7 +26,6 @@ export interface DelegateAdapterOption {
   readonly label: string
   readonly detail?: string
   readonly roleSlug?: string
-  readonly needsRoleSelection?: boolean
   readonly avatarUrl?: string
 }
 
@@ -108,7 +107,6 @@ export function delegateRoleOptions(
       label: role.name.trim() || role.slug,
       detail,
       roleSlug: role.slug,
-      needsRoleSelection: !role.modelId?.trim() || role.modelId === 'provider-default' || !role.effortId?.trim() || role.effortId === 'default',
       avatarUrl: roleAvatarUrl(role.avatar),
     })
   }

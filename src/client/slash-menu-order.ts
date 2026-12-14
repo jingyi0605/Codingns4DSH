@@ -1,7 +1,24 @@
 /** Slash rows moved into Add still have their original indices in DSH's menu store. */
 export const slashProxySources = new WeakMap<Element, Element>()
 
+const watchers = new WeakMap<Document, { count: number; dispose: () => void }>()
+
 export function watchSlashMenuOrder(dom: Document): () => void {
+  const watcher = watchers.get(dom) ?? { count: 0, dispose: listen(dom) }
+  watchers.set(dom, watcher)
+  watcher.count++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--watcher.count === 0) {
+      watcher.dispose()
+      watchers.delete(dom)
+    }
+  }
+}
+
+function listen(dom: Document): () => void {
   const onKey = (event: KeyboardEvent): void => {
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -26,7 +43,7 @@ export function watchSlashMenuOrder(dom: Document): () => void {
     event.preventDefault()
     event.stopPropagation()
     target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
-    next.scrollIntoView({ block: 'nearest' })
+    next.scrollIntoView?.({ block: 'nearest' })
   }
   dom.addEventListener?.('keydown', onKey, true)
   return () => dom.removeEventListener?.('keydown', onKey, true)

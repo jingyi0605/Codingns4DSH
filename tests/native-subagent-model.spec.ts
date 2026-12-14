@@ -7,7 +7,7 @@ const catalog = {
   default: { provider: 'cloud-plan', model: 'owner/model', reasoningEffort: 'high' },
   groups: [
     { id: 'cloud-api', models: [{ id: 'shared' }, { id: 'unique' }] },
-    { id: 'cloud-plan', models: [{ id: 'shared' }, { id: 'owner/model' }] },
+    { id: 'cloud-plan', models: [{ id: 'shared' }, { id: 'owner/model', reasoning: { efforts: [{ id: 'high' }, { id: 'low' }] } }] },
     { id: 'codingns-cli-codex', models: [{ id: 'gpt' }] },
   ],
 }
@@ -48,4 +48,13 @@ test('DSH >=0.2.3-alpha.4 仅提供 modelController.catalog 时原生会话桥�
   const bridge = createCodingNsNativeSessionBridge(ctx as never)
   assert.deepEqual(await resolveNativeSubagentModel(bridge, 'cloud-plan/shared'), { provider: 'cloud-plan', model: 'shared' })
   assert.deepEqual(await bridge.listRemote(), [])
+})
+
+test('原生委派按目标模型校验强度，允许覆盖默认档位', async () => {
+  assert.deepEqual(await resolveNativeSubagentModel(sessions, undefined, 'low'), {
+    provider: 'cloud-plan', model: 'owner/model', reasoningEffort: 'low',
+  })
+  assert.deepEqual(await resolveNativeSubagentModel(sessions, 'unique', 'default'), { provider: 'cloud-api', model: 'unique' })
+  await assert.rejects(resolveNativeSubagentModel(sessions, 'unique', 'high'), /DELEGATE_DSH_EFFORT_UNSUPPORTED/u)
+  await assert.rejects(resolveNativeSubagentModel(sessions, 'cloud-plan/owner/model', 'max'), /DELEGATE_DSH_EFFORT_UNSUPPORTED/u)
 })

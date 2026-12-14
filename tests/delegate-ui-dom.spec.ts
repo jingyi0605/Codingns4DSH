@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { slashProxySources, watchSlashMenuOrder } from '../src/client/slash-menu-order.js'
 import { registerDelegateCommand } from '../data/build/dist/client/delegate-command.js'
 import { installProviderIcons } from '../data/build/dist/client/provider-icons.js'
 import {
@@ -1118,29 +1119,40 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
   const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
   let inserted: { ref: string; label: string } | undefined
   let serialize!: (ref: string) => Promise<string>
-  let select!: (option: { id: string; label: string }, session: { sessionId: string }) => Promise<void>
+  let select!: (option: { id: string; label: string; supportsEffort?: boolean }, session: { sessionId: string }) => Promise<void>
+  let listOptions!: (session: { sessionId: string }, signal: AbortSignal) => Promise<Parameters<typeof select>[0][]>
+  let supportsEffort = true
+  let draft = '#'
+  let draftRev = 1
+  let span: { start: number; end: number; draftRev: number } | undefined
+  const notices: string[] = []
   const input = {
-    insertReference(value: { ref: string; label: string }) {
+    insertReference(value: { ref: string; label: string }, token: typeof span) {
+      span = token
       inserted = value
       return true
     },
-    state: { getSnapshot: () => ({ draft: '#', draftRev: 1, phase: 'plain' }) },
-    caretSpan: () => ({ start: 1, end: 1, draftRev: 1 }),
-    notify: () => undefined,
+    state: { getSnapshot: () => ({ draft, draftRev, phase: 'plain' }) },
+    caretSpan: () => ({ start: draft.length, end: draft.length, draftRev }),
+    notify: (_level: string, text: string) => notices.push(text),
   }
   const ctx = new Context()
-  ctx.provide('commandUi', { register: (command: { ui: { onSelect: typeof select } }) => { select = command.ui.onSelect; return () => undefined } })
+  ctx.provide('commandUi', { register: (command: { ui: { onSelect: typeof select; options: typeof listOptions } }) => {
+    select = command.ui.onSelect
+    listOptions = command.ui.options
+    return () => undefined
+  } })
   ctx.provide('inputTriggers', { registerSource: (source: { codec: { serialize: typeof serialize } }) => { serialize = source.codec.serialize; return () => undefined } })
   ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
   const dispose = registerDelegateCommand(ctx, {
     rpc: {
       call: async (_channel, action) => {
         if (action === 'cli/delegate/capability') {
-          return { ok: true, value: { supported: true, code: 'OK', message: '' } }
+          return { ok: true, value: { supported: true, ...(supportsEffort ? { supportsEffort } : {}), code: 'OK', message: '' } }
         }
         if (action === 'cli/models') {
           const model = { id: 'hl/sol', name: 'Sol', efforts: ['low', 'max'], effortLabels: { max: 'Maximum' } }
-          return { ok: true, value: { groups: [{ id: 'hl', name: 'HL', models: [model] }] } }
+          return { ok: true, value: { groups: [{ id: 'hl', name: 'HL', models: [model, { id: 'provider-default', name: 'Auto', efforts: ['default'] }, { id: 'basic', name: 'Basic', efforts: [] }] }] } }
         }
         if (action === 'cli/catalog') {
           return {
@@ -1247,7 +1259,7 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
     max.dispatchEvent({ type: 'click' })
     assert.equal(inserted?.label, 'Codex · Sol · Maximum')
     assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:max:codex:hl%2Fsol:Codex-->')
-    await select({ id: 'codex', label: 'Codex' }, { sessionId: 'session-roles' })
+    await select({ id: 'codex', label: 'Codex', supportsEffort: true }, { sessionId: 'session-roles' })
     await nextTurn()
     const recent = dom.querySelector('[data-codingns-delegate-recent]')
     assert.ok(recent)
@@ -1255,14 +1267,106 @@ test('the # delegation popup renders roles with agent-sized avatar/name on line 
     inserted = undefined
     recent.dispatchEvent({ type: 'click' })
     assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:max:codex:hl%2Fsol:Codex-->')
-    await select({ id: 'codex', label: 'Codex' }, { sessionId: 'session-roles' })
+    await select({ id: 'codex', label: 'Codex', supportsEffort: true }, { sessionId: 'session-roles' })
     await nextTurn()
     const low = dom.querySelector('[aria-label="Sol · low"]')
     assert.ok(low)
     low.dispatchEvent({ type: 'click' })
     assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v4:low:codex:hl%2Fsol:Codex-->')
+
+    const session = { sessionId: 'session-roles' }
+    const adapter = (await listOptions(session, new AbortController().signal)).find(item => item.id === 'codex')!
+    assert.equal(adapter.supportsEffort, true)
+    draft = '/delegate'
+    draftRev++
+    await select(adapter, session)
+    await nextTurn()
+    draft = ' '
+    draftRev++
+    dom.querySelector('[aria-label="Sol · Maximum"]')!.dispatchEvent({ type: 'click' })
+    assert.deepEqual(span, { start: 0, end: 0, draftRev })
+    assert.deepEqual(notices, [])
+    await select(adapter, session)
+    await nextTurn()
+    draft = 'new draft'
+    draftRev++
+    dom.querySelector('[aria-label="Sol · low"]')!.dispatchEvent({ type: 'click' })
+    assert.deepEqual(notices, ['delegate.draftChanged'])
+    for (const id of ['provider-default', 'basic']) {
+      await select(adapter, session)
+      await nextTurn()
+      const row = dom.querySelectorAll('[role="option"]').find(item => item.dataset.value === id)
+      assert.ok(row)
+      row.dispatchEvent({ type: 'click' })
+      assert.equal(await serialize(inserted!.ref), `@Codex<!--codingns:delegate:v2:codex:${id}:Codex-->`)
+    }
+    supportsEffort = false
+    const legacy = (await listOptions(session, new AbortController().signal)).find(item => item.id === 'codex')!
+    await select(legacy, session)
+    await nextTurn()
+    assert.equal(dom.querySelector('[aria-label="Sol · Maximum"]'), null)
+    dom.querySelectorAll('[role="option"]').find(item => item.dataset.value === 'hl/sol')!.dispatchEvent({ type: 'click' })
+    assert.equal(await serialize(inserted!.ref), '@Codex<!--codingns:delegate:v2:codex:hl%2Fsol:Codex-->')
+    await select({ id: 'role:researcher', label: 'Researcher' }, session)
+    assert.equal(inserted!.ref, 'role:researcher')
+    conversation.remove()
+    await select(adapter, session)
+    assert.equal(inserted!.ref, 'codex')
   } finally {
     dispose()
     await nextTurn()
   }
+})
+
+test('委派和凭据共享方向键监听，按可见顺序切换并在最后一次释放后解绑', (context) => {
+  const dom = new FakeDocument()
+  for (const [name, value] of Object.entries({ Element: FakeElement, MouseEvent: FakeMouseEvent })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    context.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous)
+      else Reflect.deleteProperty(globalThis, name)
+    })
+  }
+  const listeners = new Set<(event: KeyboardEvent) => void>()
+  Object.assign(dom, {
+    addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.delete(listener),
+  })
+  const menu = dom.body.appendChild(element(dom, 'div', { role: 'listbox' }))
+  const target = dom.body.appendChild(element(dom, 'textarea', {}))
+  const row = (id: string) => menu.appendChild(element(dom, 'div', { role: 'option', id: `dsh-slash-option-${id}` }))
+  const first = row('first')
+  const delegateProxy = row('delegate-proxy')
+  const credentialProxy = row('credential-proxy')
+  const last = row('last')
+  const credential = row('credential')
+  const delegate = row('delegate')
+  slashProxySources.set(delegateProxy as never, delegate as never)
+  slashProxySources.set(credentialProxy as never, credential as never)
+  let active = first
+  first.setAttribute('aria-selected', 'true')
+  for (const option of [first, delegate, credential, last]) {
+    option.addEventListener('mousemove', () => {
+      active.setAttribute('aria-selected', 'false')
+      active = option
+      active.setAttribute('aria-selected', 'true')
+    })
+  }
+  const releaseDelegate = watchSlashMenuOrder(dom as never)
+  const releaseCredential = watchSlashMenuOrder(dom as never)
+  assert.equal(listeners.size, 1)
+  const press = (key: string) => {
+    for (const listener of listeners) listener({ key, target, preventDefault() {}, stopPropagation() {} } as never)
+  }
+  press('ArrowDown')
+  assert.equal(active, delegate)
+  releaseDelegate()
+  releaseDelegate()
+  press('ArrowDown')
+  assert.equal(active, credential)
+  press('ArrowUp')
+  assert.equal(active, delegate)
+  releaseCredential()
+  assert.equal(listeners.size, 0)
 })

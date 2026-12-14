@@ -48,6 +48,7 @@ export interface DelegateDispatchResult {
 
 /** 委派能力的结构化诊断；Client 在弹出适配器列表前用它决定菜单可用性。 */
 export interface DelegateCapability {
+  readonly supportsEffort?: boolean
   readonly supported: boolean
   readonly code: 'CODINGNS_DELEGATE_READY' | 'CODINGNS_DELEGATE_UNAVAILABLE'
   readonly message: string
@@ -88,6 +89,7 @@ export function delegateCapability(deps: DelegateDispatchDeps & {
   }
   return {
     supported: true,
+    supportsEffort: true,
     code: 'CODINGNS_DELEGATE_READY',
     message: '可以把任务委派给外部 Agent 的原生子智能体会话。',
   }

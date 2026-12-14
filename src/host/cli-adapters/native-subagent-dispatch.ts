@@ -592,8 +592,7 @@ export async function dispatchNativeSubagent(
         .filter((signal) => signal !== undefined))
       signal.throwIfAborted()
       if (request.adapterId === 'dsh') {
-        agentOptions = await resolveNativeSubagentModel(sessions, request.modelId)
-        if (request.effortId) agentOptions = { ...agentOptions, reasoningEffort: request.effortId }
+        agentOptions = await resolveNativeSubagentModel(sessions, request.modelId, request.effortId)
       } else if (supportsFlatSubagentActivation(service)) {
         // DSH initializes the child model before subagent/start. Effort belongs to the CLI binding.
         agentOptions = { provider: toCliProviderId(request.adapterId), model: request.modelId || 'provider-default' }
