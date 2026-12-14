@@ -1,3 +1,13 @@
+/**
+ * 插件终端 controller 的 Cordis 服务名。
+ *
+ * 官方 `dsh-api-terminal-controller` 注册的是 `terminalController`。插件 Bundle 平时会
+ * 关掉官方那一行，但热卸载后它会重新启动，热安装时若它还没退出、插件就去注册同名服务，
+ * 会报 `service "terminalController" has been registered`。用独立名字彻底避开这个窗口。
+ * 前端和跨 Host 路由只认命名空间 `codingnsTerminal`，不受这个名字影响。
+ */
+export const CODINGNS_TERMINAL_SERVICE = 'codingnsTerminalController'
+
 /** 插件 Sidebar 终端兼容层使用的终端状态。 */
 export type WebTerminalId = string
 export type TerminalAttachmentId = string

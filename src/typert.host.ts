@@ -6,6 +6,7 @@
  * codec 与 DSH 0.1.6-alpha.2 对齐，但 package、namespace 与 invocation id 均归本包所有。
  */
 import { z } from 'zod'
+import { CODINGNS_TERMINAL_SERVICE } from './shared/contracts/terminal.js'
 
 const sessionIdSchema = z.string()
 const terminalIdSchema = z.string()
@@ -102,7 +103,7 @@ function invocation(
 ): Record<string, unknown> {
   return {
     id: `codingns4dsh#${options.namespace ?? 'terminal'}/${method}`,
-    service: options.service ?? 'terminalController',
+    service: options.service ?? CODINGNS_TERMINAL_SERVICE,
     // DSH 0.1.7 的 api-remotes/client 会自动挂载官方 remote.terminal；
     // 使用独立命名空间才能确保终端 UI 实际调用 Codingns4DSH Host controller。
     namespace: options.namespace ?? 'codingnsTerminal',
@@ -200,7 +201,7 @@ export const TYPERT = {
       summary: 'Codingns4DSH 终端 controller',
       tags: [],
       jsDoc: '/** codingns4dsh Sidebar 终端 UI 使用的兼容 controller。 */',
-      key: 'terminalController',
+      key: CODINGNS_TERMINAL_SERVICE,
       exportName: 'CodingNsTerminalController',
       members: [
         'environment', 'shells', 'list', 'create', 'retain',

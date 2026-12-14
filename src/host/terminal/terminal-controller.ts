@@ -1,6 +1,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, type TypertGatewayBinding } from '@deepseek-ai/dsh-typert-protocol'
 import type { TerminalBindingScope, TerminalEnhancementSettings } from '../../shared/contracts/config.js'
+import { CODINGNS_TERMINAL_SERVICE } from '../../shared/contracts/terminal.js'
 import type {
   CodingNsTerminalCreateRequest,
   CodingNsTerminalEnvironment,
@@ -81,7 +82,7 @@ export class CodingNsTerminalController extends Service {
   // The Gateway reads this public binding. The 0.2.3 base class also accesses a
   // Cordis root symbol that does not exist in the published 0.2.2 runtime.
   readonly typertRemote: TypertGatewayBinding<this> = Object.freeze({
-    service: this, serviceKey: 'terminalController', namespace: 'codingnsTerminal',
+    service: this, serviceKey: CODINGNS_TERMINAL_SERVICE, namespace: 'codingnsTerminal',
   })
   private readonly platform: string
   private readonly detectShells: () => readonly DetectedTerminalShell[]
@@ -95,7 +96,7 @@ export class CodingNsTerminalController extends Service {
   private readonly sessionWorkspaces = new Map<string, string>()
 
   constructor(ctx: Context, private readonly options: CodingNsTerminalControllerOptions) {
-    super(ctx, 'terminalController')
+    super(ctx, CODINGNS_TERMINAL_SERVICE)
     this.platform = options.platform ?? process.platform
     this.detectShells = options.detectShells ?? (() => detectTerminalShells({ platform: this.platform }))
     this.maxTerminals = options.maxTerminals ?? 8
