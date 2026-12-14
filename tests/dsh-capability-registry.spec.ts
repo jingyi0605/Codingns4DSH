@@ -278,7 +278,7 @@ test('原生子代理启动入口按 DSH 世代切换路由', () => {
     assert.equal(resolve(version, legacyContext)?.status, 'unavailable', version)
   }
   const treeContext = { subagents: { ...activationContext.subagents, namesOf() {}, rootOf() {} } }
-  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-alpha.1', '0.3.0-rc.1']) {
+  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2']) {
     assert.equal(resolve(version, treeContext)?.routeId, 'subagent-activation-tree-022', version)
     assert.equal(resolve(version, treeContext)?.status, 'ready', version)
     assert.equal(resolve(version, activationContext)?.status, 'unavailable', version)
