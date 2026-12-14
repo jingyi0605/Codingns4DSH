@@ -148,7 +148,7 @@ test('workspace.pending-questions supports session.readonlyView().getState witho
   assert.equal(list?.[0]?.callId, 'c-1')
 })
 
-test('deprecated 0.2.2 routes remain usable on 0.2.2 while 0.3.0-rc.1 selects supported routes', () => {
+test('deprecated 0.2.2 routes remain usable on 0.2.2 while 0.3.0-rc.1 and 0.3.0-rc.2 select supported routes', () => {
   const legacyBrowser = createDshCapabilityRegistry('0.2.2-rc.5', 'host', {
     connection: { authenticatedUrl: (url: string) => `${url}/?token=ok` },
   }).getProfile({
@@ -158,13 +158,21 @@ test('deprecated 0.2.2 routes remain usable on 0.2.2 while 0.3.0-rc.1 selects su
   assert.equal(legacyBrowser.capabilities.get('web.browser-entry-url')?.status, 'degraded')
   assert.ok(legacyBrowser.diagnostics.some(d => d.capability === 'web.browser-entry-url' && d.code === 'CAPABILITY_DEPRECATED'))
 
-  const modernBrowser = createDshCapabilityRegistry('0.3.0-rc.1', 'host', {
-    webServer: {},
-    emit: () => undefined,
-  }).getProfile({
-    webServer: {},
-    emit: () => undefined,
-  })
-  assert.equal(modernBrowser.capabilities.get('web.browser-entry-url')?.routeId, 'web-browser-entry-event-023')
-  assert.equal(modernBrowser.capabilities.get('web.browser-entry-url')?.status, 'ready')
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2']) {
+    const modernBrowser = createDshCapabilityRegistry(version, 'host', {
+      webServer: {},
+      emit: () => undefined,
+      get: () => undefined,
+      on: () => () => undefined,
+    }).getProfile({
+      webServer: {},
+      emit: () => undefined,
+      get: () => undefined,
+      on: () => () => undefined,
+    })
+    assert.equal(modernBrowser.capabilities.get('web.browser-entry-url')?.routeId, 'web-browser-entry-event-023', version)
+    assert.equal(modernBrowser.capabilities.get('web.browser-entry-url')?.status, 'ready', version)
+    assert.equal(modernBrowser.capabilities.get('session.external-compaction-pressure')?.routeId, 'session-external-compaction-pressure-basic', version)
+    assert.equal(modernBrowser.capabilities.get('session.external-compaction-pressure')?.status, 'ready', version)
+  }
 })
