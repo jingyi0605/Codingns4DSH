@@ -46,9 +46,14 @@ import { createNativeLlmTextAdapter } from '../dsh-capabilities/host/llm-text-ad
 import { resolveHostPushLocale } from './browser-text.js'
 import { getAdapterRegistry } from './cli-adapters/registry-holder.js'
 import { AgentRoleService } from './roles/service.js'
+import { installActivationFailureLog } from './activation-failure-log.js'
 
 export async function apply(ctx?: Context): Promise<void> {
   if (ctx === undefined) return
+  // 放在最前面：后面任何一步失败，或同一轮热加载里别的组件失败，都要留下错误原文。
+  const activationLog = installActivationFailureLog(ctx, { source: 'host' })
+  activationLog('apply')
+  ctx.effect(() => () => activationLog('dispose'), 'codingns4dsh: 组件启动诊断')
   let sessionHandleEviction: SessionHandleEvictionController | undefined
   const dshVersion = await detectRuntimeDshVersion()
   const stage0 = isStage0Runtime()

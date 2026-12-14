@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { setTimeout as delay } from 'node:timers/promises'
+import { installActivationFailureLog } from './activation-failure-log.js'
 
 /**
  * 把工作区目录选择固定在网页内目录浏览框上。
@@ -130,6 +131,8 @@ export async function waitForFreeDirectoryPicker(
 /** 官方自适应选择器同款：把后端（及旧版宿主缺失的浏览面）作为 Loader 条目挂在根树里，停用时一并移除。 */
 export async function apply(ctx: Context): Promise<void> {
   const host = ctx as ContextWithServices
+  // 本入口与主入口是两个独立条目：主入口导入或启动失败时，由这里兜底记下原因。
+  installActivationFailureLog(host, { source: 'directory-picker-pin' })
   // 与 DSH >=0.2.3-alpha.4 官方 directory-picker-auto 对齐，向页面广播当前固定为 browse 后端。
   host.on?.('webserver/index-inject', (table) => {
     table.push({ kind: 'global', name: DIRECTORY_PICKER_BACKEND_KEY, value: { kind: 'browse' } })
