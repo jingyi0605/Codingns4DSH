@@ -62,6 +62,18 @@ test('Magpie context parser exact-matches Agent and session and keeps only bound
   assert.equal(parseMagpieContextResponse(response(), { agents: ['dsh'], sessionIds: ['other-session'] }), null)
 })
 
+test('Claude keeps the Magpie panel when skills and upstream extend the original six parts', () => {
+  const data = response() as { sessions: Array<{ agent: string; latest: { parts: unknown[] } }> }
+  const session = data.sessions[0]!
+  session.agent = 'claude'
+  for (const kind of ['skills', 'upstream']) {
+    session.latest.parts.push({ kind, tokens: 500, items: [] })
+    const parsed = parseMagpieContextResponse(data, { agents: ['claude'], sessionIds: ['session-1'] })
+    assert.equal(parsed?.parts.at(-1)?.kind, kind)
+    assert.equal(parsed?.parts.length, session.latest.parts.length)
+  }
+})
+
 test('Magpie context parser fails closed for oversized or incomplete context responses', () => {
   const oversized = response() as { sessions: Array<{ latest: { parts: unknown[] } }> }
   oversized.sessions[0]!.latest.parts = Array.from({ length: 7 }, (_, index) => ({ kind: index === 0 ? 'system' : 'tools', tokens: 1, items: [] }))
