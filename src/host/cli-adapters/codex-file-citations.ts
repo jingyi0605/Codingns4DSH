@@ -24,7 +24,8 @@ export class CodexFileCitationNormalizer {
   private *pushCitation(chunk: CodingNsAgentEvent): Generator<CodingNsAgentEvent> {
     if (chunk.type !== 'text-delta') {
       // 用量和推理可以穿插在正文 delta 之间，不代表正文 item 已经结束。
-      if (chunk.type !== 'usage' && chunk.type !== 'reasoning-delta' && chunk.type !== 'reasoning-snapshot') yield* this.flushCitations()
+      if (chunk.type !== 'usage' && chunk.type !== 'reasoning-delta' && chunk.type !== 'reasoning-snapshot'
+        && chunk.type !== 'goal-update' && chunk.type !== 'plan-update') yield* this.flushCitations()
       yield chunk
       return
     }
@@ -70,7 +71,8 @@ class MarkdownFileLinkNormalizer {
 
   *push(chunk: CodingNsAgentEvent): Generator<CodingNsAgentEvent> {
     if (chunk.type !== 'text-delta') {
-      if (chunk.type !== 'usage' && chunk.type !== 'reasoning-delta' && chunk.type !== 'reasoning-snapshot') yield* this.flush()
+      if (chunk.type !== 'usage' && chunk.type !== 'reasoning-delta' && chunk.type !== 'reasoning-snapshot'
+        && chunk.type !== 'goal-update' && chunk.type !== 'plan-update') yield* this.flush()
       yield chunk
       return
     }

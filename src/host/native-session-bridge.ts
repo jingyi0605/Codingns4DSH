@@ -13,6 +13,7 @@ import { readNativeAttachments } from '../shared/attachments.js'
 import { ZCODE_WORKFLOW_APPROVAL_QUESTION_ID } from '../shared/contracts/zcode-workflow.js'
 import type {
   CodingNsAgentEvent,
+  CodingNsAgentPlanItem,
   CodingNsAgentQuestion,
   CodingNsAgentQuestionResponse,
   CodingNsAgentImageArtifact,
@@ -203,6 +204,8 @@ export interface CodingNsNativeSessionBridge {
   appendUsageSample?(sessionId: string, usage: CodingNsNativeUsageSample): boolean
   /** 将 Provider 压缩生命周期写入 DSH 原生 compaction 事件；不可用时安静降级。 */
   appendCompactionEvent?(sessionId: string, event: CodingNsNativeCompactionEvent): boolean
+  /** 保存外部 Agent 的全量步骤快照，供 DSH 的 todos 投影实时更新。 */
+  appendPlan?(sessionId: string, items: readonly CodingNsAgentPlanItem[]): boolean
   /** Queue user turns while native maintenance holds the Agent idle. */
   runMaintenance?<T>(sessionId: string, job: (signal: AbortSignal) => Promise<T>): Promise<T>
   /** 判断指定会话是否真的具备下一步注入能力。 */
@@ -813,6 +816,18 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
     },
     appendCompactionEvent(sessionId, event) {
       return appendNativeCompactionEvent(sessionId, event)
+    },
+    appendPlan(sessionId, items) {
+      const session = appendableSession(store?.get(sessionId))
+      if (session === null || sessionFormat(session) === 'unsupported') return false
+      try {
+        if (activeTurn(session) === null) return false
+        session.append('todo/write', { todos: items })
+        return true
+      } catch (error) {
+        debugWarn('codingns4dsh: DSH 待办事件写入失败', { sessionId, error })
+        return false
+      }
     },
     runMaintenance<T>(sessionId: string, job: (signal: AbortSignal) => Promise<T>): Promise<T> {
       const agent = nativeAgent(ctx, sessionId)

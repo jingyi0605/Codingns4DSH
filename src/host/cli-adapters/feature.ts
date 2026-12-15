@@ -21,6 +21,7 @@ import { GeminiCliDriver } from './gemini-driver.js'
 import { KimiCliDriver } from './kimi-driver.js'
 import { PiAgentDriver } from './pi-driver.js'
 import { CodexAppServerDriver } from './codex-driver.js'
+import { CodexProgressService } from './codex-progress.js'
 import { GrokBuildDriver } from './grok-driver.js'
 import { OpenCodeDriver } from './opencode-driver.js'
 import { MiniMaxCodeDriver } from './mcode-driver.js'
@@ -32,6 +33,7 @@ import { CursorCliDriver } from './cursor-driver.js'
 import { KiroCliDriver } from './kiro-driver.js'
 import { QoderCliDriver } from './qoder-driver.js'
 import { AntigravityDriver } from './antigravity-driver.js'
+import { AntigravityProgressService } from './antigravity-progress.js'
 import { AntigravitySubscriptionService } from './antigravity-subscription.js'
 import { DoubaoAppDriver } from './doubao-driver.js'
 import { CodingNsCliAdapterRegistry } from './registry.js'
@@ -570,6 +572,8 @@ export function createCliAdaptersFeature(options: {
       registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs, context.services.agentRoles)
       const interactionTranslation = createInteractionTranslation(translation, sessionId => registry.getSession(sessionId))
       context.resources.add(() => interactionTranslation.dispose())
+      const codexProgress = new CodexProgressService(sessionStore)
+      const antigravityProgress = new AntigravityProgressService(sessionStore)
       const zcodeSubagents = new ZcodeSubagentService(sessionStore)
       context.resources.add(() => zcodeSubagents.dispose())
       const externalTerminalJobs = new CodingNsExternalTerminalJobRegistry({
@@ -605,6 +609,18 @@ export function createCliAdaptersFeature(options: {
         const rpcSignal = asRecord(rpcContext)?.signal
         const signal = isAbortSignal(rpcSignal) ? rpcSignal : undefined
         switch (action) {
+          case 'session/progress': {
+            const sessionId = asRecord(payload)?.sessionId
+            if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) return null
+            const binding = sessionStore.get(sessionId)
+            if (binding?.status === 'archived') return null
+            switch (binding?.adapterId) {
+              case 'codex': return codexProgress.readProgress(payload)
+              case 'antigravity': return antigravityProgress.readProgress(payload)
+              case 'zcode': return zcodeSubagents.readProgress(payload)
+              default: return null
+            }
+          }
           case 'subagent/state': return zcodeSubagents.read(payload)
           case 'subagent/agent': return zcodeSubagents.readAgent(payload)
           case 'terminal-jobs/list': return externalTerminalJobs.list(readSessionId(payload))
@@ -1232,6 +1248,9 @@ export function createCliAdaptersFeature(options: {
           const projector = new CodingNsDshMessageProjector({
             adapterId: config.adapterId,
             sessionId,
+            onGoal: (goal, threadId) => {
+              if (config.adapterId === 'codex') codexProgress.observe(threadId, goal)
+            },
             ...(config.modelId === undefined ? {} : { modelId: config.modelId }),
             ...(turnPermission === undefined ? {} : { permission: turnPermission }),
             resolveLivePermission: () => resolveEffectiveSessionPermission(context.services.dshContext, registry, sessionId),

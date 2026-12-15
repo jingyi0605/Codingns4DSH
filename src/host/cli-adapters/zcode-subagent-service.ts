@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { ZcodeSubagentCursor, ZcodeSubagentDetail, ZcodeSubagentSnapshot } from '../../shared/contracts/zcode-subagent.js'
+import type { AgentSessionProgress } from '../../shared/contracts/agent-progress.js'
 import type { CodingNsCliSessionStore } from './session-store.js'
 
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -28,6 +29,7 @@ export class ZcodeSubagentService {
   private readonly cache = new Map<string, { at: number; binding: string; value: ZcodeSubagentSnapshot }>()
   private readonly pending = new Map<string, Promise<ZcodeSubagentSnapshot>>()
   private readonly detailPending = new Map<string, Promise<ZcodeSubagentDetail>>()
+  private readonly progressPending = new Map<string, Promise<AgentSessionProgress>>()
   private readonly workers = new Set<Worker>()
   constructor(
     private readonly store: Pick<CodingNsCliSessionStore, 'get'>,
@@ -76,7 +78,22 @@ export class ZcodeSubagentService {
     return request
   }
 
-  private runInWorker<T>(request: { ids: string[]; agentId?: string; cursor?: ZcodeSubagentCursor }): Promise<T> {
+  async readProgress(payload: unknown): Promise<AgentSessionProgress | null> {
+    const sessionId = object(payload).sessionId
+    if (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > 200) return null
+    const binding = this.store.get(sessionId)
+    if (binding?.adapterId !== 'zcode' || binding.status === 'archived') return null
+    const progressId = binding.providerSessionId
+    if (!progressId) return null
+    const existing = this.progressPending.get(progressId)
+    if (existing !== undefined) return existing
+    const request = this.runInWorker<AgentSessionProgress>({ progressId })
+      .finally(() => this.progressPending.delete(progressId))
+    this.progressPending.set(progressId, request)
+    return request
+  }
+
+  private runInWorker<T>(request: { ids: string[]; agentId?: string; cursor?: ZcodeSubagentCursor } | { progressId: string }): Promise<T> {
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./zcode-subagent-worker.js', import.meta.url), { workerData: { databasePath: this.databasePath, ...request } })
       this.workers.add(worker)
@@ -102,5 +119,6 @@ export class ZcodeSubagentService {
     this.cache.clear()
     this.pending.clear()
     this.detailPending.clear()
+    this.progressPending.clear()
   }
 }

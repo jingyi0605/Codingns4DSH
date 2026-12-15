@@ -490,6 +490,8 @@ export type CodingNsAgentEvent =
     }
   | CodingNsAgentToolEvent
   | CodingNsAgentImageArtifact
+  | { readonly type: 'plan-update'; readonly items: readonly CodingNsAgentPlanItem[] }
+  | { readonly type: 'goal-update'; readonly providerSessionId: string; readonly goal: CodingNsAgentGoal | null }
   | {
       /** Live provider measurements; these are not an additional accounting charge. */
       readonly type: 'usage-observation'
@@ -563,6 +565,17 @@ export type CodingNsAgentEvent =
       readonly shadowedTokenCount?: number
       readonly error?: string
     }
+
+/** Display only. External goals must never start a second DSH goal loop. */
+export interface CodingNsAgentGoal {
+  readonly objective: string
+  readonly status: string
+}
+
+export interface CodingNsAgentPlanItem {
+  readonly content: string
+  readonly status: 'pending' | 'in_progress' | 'completed'
+}
 
 export interface AntigravityContextDetails {
   readonly compactionThreshold: number | null

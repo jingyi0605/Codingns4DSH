@@ -2,6 +2,7 @@ import { toCliProviderId } from '../../shared/cli-provider-route.js'
 import { isUnattendedFullAccessPermission } from '../../shared/native-approval-modes.js'
 import type {
   CodingNsAgentEvent,
+  CodingNsAgentGoal,
   CodingNsAgentQuestion,
   CodingNsAgentQuestionResponse,
   CodingNsAgentPermissionResponse,
@@ -27,6 +28,7 @@ export interface CodingNsDshMessageProjectorOptions {
   /** Read the session's live effective permission so a mid-turn upgrade to full access applies to subsequent approval requests. */
   readonly resolveLivePermission?: () => CodingNsCliPermissionState | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge
+  readonly onGoal?: (goal: CodingNsAgentGoal | null, providerSessionId: string) => void
   readonly signal?: AbortSignal
   readonly respondPermission?: (response: CodingNsAgentPermissionResponse) => Promise<void> | void
   readonly respondQuestion?: (response: CodingNsAgentQuestionResponse) => Promise<void> | void
@@ -100,7 +102,7 @@ export class CodingNsDshMessageProjector {
   private receivedProviderEvent = false
 
   constructor(private readonly options: CodingNsDshMessageProjectorOptions) {
-    this.toolHistory = new CodingNsDshToolHistoryProjector(options.nativeSessions, options.sessionId, options.adapterId)
+    this.toolHistory = new CodingNsDshToolHistoryProjector(options.nativeSessions, options.sessionId, options.adapterId, options.signal)
   }
 
   get isFinished(): boolean {
@@ -237,6 +239,12 @@ export class CodingNsDshMessageProjector {
       case 'usage':
         return [{ type: 'usage', usage: toDshTokenUsage(event) }]
       case 'session-binding':
+        return []
+      case 'goal-update':
+        if (!this.options.signal?.aborted) this.options.onGoal?.(event.goal, event.providerSessionId)
+        return []
+      case 'plan-update':
+        if (!this.options.signal?.aborted) this.options.nativeSessions?.appendPlan?.(this.options.sessionId, event.items)
         return []
       case 'context-compaction':
         this.options.nativeSessions?.appendCompactionEvent?.(this.options.sessionId, {
