@@ -4,12 +4,20 @@ import { shouldGuardTouchInput, startTouchInputFocusGuard } from '../data/build/
 
 class FakeEventTarget {
   readonly listeners = new Map<string, Set<(event: unknown) => void>>()
-  addEventListener(type: string, listener: (event: unknown) => void): void {
+  readonly capture = new Set<(event: unknown) => void>()
+  addEventListener(type: string, listener: (event: unknown) => void, options?: boolean | AddEventListenerOptions): void {
+    if (options === true || (typeof options === 'object' && options.capture)) this.capture.add(listener)
     const listeners = this.listeners.get(type) ?? new Set()
     listeners.add(listener)
     this.listeners.set(type, listeners)
   }
-  removeEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.get(type)?.delete(listener) }
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener)
+    this.capture.delete(listener)
+  }
+  captureElementBlur(target: unknown): void {
+    for (const listener of this.listeners.get('blur') ?? []) if (this.capture.has(listener)) listener({ target })
+  }
   emit(type: string, event: unknown): void { for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event) }
 }
 
@@ -70,8 +78,12 @@ function createHarness(width = 1366, agent = 'Mozilla/5.0 (Macintosh; Intel Mac 
       this.focusOptions = options
       if (document.activeElement === this) return
       const previous = document.activeElement
+      if (previous !== null) {
+        document.activeElement = null
+        window.captureElementBlur(previous)
+        document.emit('focusout', { target: previous, relatedTarget: this })
+      }
       document.activeElement = this
-      if (previous !== null) document.emit('focusout', { target: previous, relatedTarget: this })
       document.emit('focusin', { target: this })
     }
     blur(): void {
@@ -171,6 +183,40 @@ test('添加、权限和发送按钮保留原有点击链路，但不得重新�
   input.focus()
   assert.equal(h.document.activeElement, null)
 })
+
+test('按钮或上一题失焦时，首次轻点原生问题答案框仍能输入', (t) => {
+  const h = createHarness(390)
+  t.after(() => h.controller.dispose())
+  const button = new h.Element('BUTTON')
+  button.focus()
+  for (let i = 0; i < 2; i++) {
+    const field = new h.Element('TEXTAREA')
+    h.tap(field, 'touchstart')
+    // 浏览器先让上一个控件失焦，再将焦点交给被点按的输入框。
+    h.original.call(field)
+    assert.equal(h.document.activeElement, field)
+    assert.equal(field.blurCount, 0)
+  }
+})
+
+for (const surface of ['data-question-key', 'data-composer-dock']) {
+  test(`点按 ${surface} 的按钮时不提前收起键盘，也不允许脚本重新聚焦`, (t) => {
+    const h = createHarness(390)
+    t.after(() => h.controller.dispose())
+    const root = new h.Element('DIV', { [surface]: 'test' })
+    const input = new h.Element('TEXTAREA', {}, surface === 'data-question-key' ? root : null)
+    const icon = new h.Element('SPAN', {}, new h.Element('BUTTON', {}, root))
+    h.tap(input)
+    input.focus()
+    for (const event of ['pointerdown', 'touchstart', 'mousedown']) {
+      h.tap(icon, event)
+      assert.equal(input.blurCount, 0)
+    }
+    input.blur()
+    input.focus()
+    assert.equal(h.document.activeElement, null)
+  })
+}
 
 test('编辑器内部不可编辑按钮不会继承外层输入许可，按钮原生焦点不受影响', (t) => {
   const h = createHarness()

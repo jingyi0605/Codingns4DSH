@@ -72,8 +72,11 @@ export function startTouchInputFocusGuard(options: {
     const target = eventTarget(event)
     const input = tappedInput(target)
     activation = input === null ? undefined : { input, at: Date.now(), point: eventPoint(event) }
-    // 保留添加文件、权限和模型按钮的原有点击链路，但按钮不能授予重新聚焦许可。
-    if (input === null && closest(target, '[data-composer-card]') === null) blurActiveInput()
+    // 问题卡和底部统计不在输入卡内部。按下按钮时强制失焦会让软键盘先收起，
+    // 松手时按钮已经移走。让浏览器完成正常的焦点转移，按钮仍不授予输入许可。
+    if (input !== null || closest(target, '[data-composer-card]') !== null) return
+    if (closest(target, 'button') !== null && closest(target, '[data-question-key], [data-composer-dock]') !== null) return
+    blurActiveInput()
   }
 
   const onMove = (event: unknown): void => {
@@ -127,7 +130,7 @@ export function startTouchInputFocusGuard(options: {
     active = false
     revoke()
     for (const [type, listener] of listeners) dom.removeEventListener(type, listener, true)
-    win?.removeEventListener('blur', onBackground, true)
+    win?.removeEventListener('blur', onBackground)
     restoreFocus?.()
     restoreFocus = undefined
   }
@@ -139,7 +142,8 @@ export function startTouchInputFocusGuard(options: {
     active = true
     installFocusGuard()
     for (const [type, listener] of listeners) dom.addEventListener(type, listener, { capture: true, passive: true })
-    win?.addEventListener('blur', onBackground, true)
+    // 只监听窗口本身。捕获子元素的 blur 会在按下新输入框与 focusin 之间撤销这次点按。
+    win?.addEventListener('blur', onBackground)
     // 页面初次挂载时可能已经存在自动焦点，不能把它当成用户输入意图。
     blurActiveInput()
     return true

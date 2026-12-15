@@ -2,6 +2,7 @@ import { DEFAULT_LAN_ACCESS_DSH_PWA_SETTINGS } from '../../shared/contracts/conf
 import { ensureCryptoRandomUUID } from '../lan-access.js'
 import { startPwaInstallPrompt, type PwaInstallPromptController } from '../pwa-install-prompt.js'
 import { startMobileSessionInteractionDom, type MobileSessionInteractionController } from '../mobile-session-interaction.js'
+import { startMobileComposerDom } from '../mobile-composer-dom.js'
 import { LanAccessPanel } from './lan-access-panel.js'
 import type { CodingNsClientFeatureModule } from './types.js'
 
@@ -38,6 +39,7 @@ export const lanAccessFeature: CodingNsClientFeatureModule = {
     const mobileSessionInteraction: MobileSessionInteractionController = startMobileSessionInteractionDom({
       sidebarRight: context.services.sidebarRight,
     })
+    context.resources.add(startMobileComposerDom())
     const sync = (): void => {
       const pwa = context.services.settings.getSnapshot().value?.lanAccessDsh.pwa ?? DEFAULT_LAN_ACCESS_DSH_PWA_SETTINGS
       if (!pwa.enabled || !pwa.installPrompt) {
