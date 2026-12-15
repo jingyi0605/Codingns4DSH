@@ -54,9 +54,11 @@ test('横滑设置只在移动端访问增强卡片中渲染', async () => {
   assert.doesNotMatch(workspace, /sidebarGestures/u)
 })
 
-test('移动端访问只保留手势适配，不再启动会改写 DSH 移动布局的 DOM 适配器', async () => {
+test('移动端访问管理手势、图片与触摸排序的生命周期，不覆盖 DSH 移动布局', async () => {
   const source = await readFile(join(root, 'src/client/features/mobile-access.ts'), 'utf8')
   assert.match(source, /startMobileSidebarGestures/u)
+  assert.match(source, /resources\.add\(startMobilePhotos\(/u)
+  assert.match(source, /resources\.add\(startMobileSidebarSort\(\)\)/u)
   for (const removed of [
     'startMobileSidebarRailDom',
     'startMobileSettingsModalDom',

@@ -10,6 +10,7 @@
  */
 
 import { vibrateMobile, type MobileVibrationGlobalLike } from './mobile-vibration.js'
+import type { MobileRightbarServiceLike } from './mobile-rightbar-visibility.js'
 
 export type SidebarGestureAction = 'left' | 'right' | 'ignore'
 
@@ -163,7 +164,7 @@ export interface SidebarGesturePorts {
   /** `ctx.layout`：只用到左栏开合。 */
   readonly layout?: { toggleSidebar(): void } | undefined
   /** `ctx.sidebarRight`：右栏开合与状态。 */
-  readonly sidebarRight?: { isExpanded(): boolean; toggleExpanded(): void } | undefined
+  readonly sidebarRight?: MobileRightbarServiceLike | undefined
 }
 
 export interface SidebarGestureWindowLike {
@@ -190,6 +191,8 @@ export interface MobileSidebarGestureOptions {
   readonly onRightbarOpen?: (() => void) | undefined
   /** 手势或浏览器返回关闭前撤销移动端右栏的手动显示许可。 */
   readonly onRightbarClose?: (() => void) | undefined
+  /** Remote phones use a shared Back step for both sidebars. */
+  readonly rightbarHistory?: boolean
   /** 手势成功后的可选触感反馈；缺省使用浏览器 navigator.vibrate。 */
   readonly vibrate?: ((pattern: number) => boolean | void) | undefined
   readonly window?: SidebarGestureWindowLike | undefined
@@ -339,21 +342,18 @@ export function startMobileSidebarGestures(options: MobileSidebarGestureOptions)
       // 右栏打开时，物理左滑只交给内部内容，不再触发任何收起动作。
       return false
     }
-    // 仅在手势真正触发开合后反馈，避免滚动和方向锁定失败时误振动。
-    triggerVibration(10)
-    if (action === 'left') {
-      toggleLeftSidebar()
-      return true
-    }
     // 默认映射下物理左滑会得到 `right` 动作。左栏已经展开时，用户的意图
-    // 是收回刚刚呼出的左栏，而不是再打开右栏；优先关闭左栏才能保持手势
-    // 的方向直觉。`swap` 映射下物理左滑本身已经映射为 `left`，同样由上方
-    // 分支处理。
-    if (readLeftCollapsed() === false && options.ports.layout !== undefined) {
+    // 是收回刚刚呼出的左栏。即使在独立面板上也要保留左栏开合。
+    if (action === 'left' || (readLeftCollapsed() === false && options.ports.layout !== undefined)) {
+      triggerVibration(10)
       toggleLeftSidebar()
       return true
     }
     if (sidebarRight === undefined) return false
+    // 独立面板可能没有绑定会话。此时 isExpanded() 仍返回 false，但调用
+    // toggleExpanded() 会抛错。老宿主没有 mounted 快照时保留原有行为。
+    if (sidebarRight.mounted?.getSnapshot && sidebarRight.mounted.getSnapshot() === undefined) return false
+    triggerVibration(10)
     const wasExpanded = sidebarRight.isExpanded() === true
     if (!wasExpanded) options.onRightbarOpen?.()
     else options.onRightbarClose?.()
@@ -363,7 +363,7 @@ export function startMobileSidebarGestures(options: MobileSidebarGestureOptions)
       rightbarHistoryPushed = false
       return true
     }
-    if (!wasExpanded && sidebarRight.isExpanded() === true && hostWindow?.history !== undefined) {
+    if (options.rightbarHistory !== false && sidebarRight.isExpanded() === true && hostWindow?.history !== undefined) {
       // 全屏右栏压入一条历史记录：Android 返回手势与 iOS 边缘返回先关右栏。
       try {
         hostWindow.history.pushState({ codingnsRightbar: true }, '')
@@ -487,7 +487,10 @@ export function startMobileSidebarGestures(options: MobileSidebarGestureOptions)
 }
 
 /** 只在窄屏或明确存在触摸点的设备上启用，避免桌面触摸屏误抢滚动。 */
-function isMobileTouchViewport(windowLike: SidebarGestureWindowLike | undefined, maxPx: number): boolean {
+export function isMobileTouchViewport(
+  windowLike: Pick<SidebarGestureWindowLike, 'innerWidth' | 'navigator'> | undefined,
+  maxPx = DEFAULT_MOBILE_GESTURE_VIEWPORT_MAX_PX,
+): boolean {
   const width = windowLike?.innerWidth
     ?? (globalThis as unknown as { innerWidth?: number }).innerWidth
   if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0) return false

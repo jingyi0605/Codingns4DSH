@@ -623,6 +623,34 @@ test('手动呼出未被宿主执行时，不会遗留许可给后续后台恢�
   assert.equal(harness.expanded, false)
 })
 
+test('手机上主动打开当前会话文件允许显示侧栏，后台恢复仍收起', async (t) => {
+  const harness = createRightbarHarness()
+  t.after(() => harness.controller.dispose())
+  const notifyFileOpen = (sessionId: string) => harness.document.dispatchEvent(
+    new CustomEvent('codingns4dsh-mobile-rightbar-file-open', { detail: sessionId }),
+  )
+  const click = { target: new FakeElement(), isTrusted: true, eventPhase: Event.CAPTURING_PHASE }
+  harness.document.emit('click', click)
+  notifyFileOpen('session-b')
+  assert.equal(harness.visibility, 'blocked')
+
+  notifyFileOpen('session-a')
+  harness.expanded = true
+  harness.commit()
+  await Promise.resolve()
+  assert.equal(harness.visibility, 'allowed')
+  assert.equal(harness.expanded, true)
+
+  click.eventPhase = Event.NONE
+  harness.expanded = false
+  harness.commit()
+  notifyFileOpen('session-a')
+  harness.expanded = true
+  harness.commit()
+  assert.equal(harness.visibility, 'blocked')
+  assert.equal(harness.expanded, false)
+})
+
 test('退出移动视口或销毁控制器会移除样式、观察器与会话订阅，重新进入默认收起', (t) => {
   const harness = createRightbarHarness(1280)
   t.after(() => harness.controller.dispose())

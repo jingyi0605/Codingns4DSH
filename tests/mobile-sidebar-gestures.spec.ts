@@ -226,7 +226,7 @@ function touchEvent(x: number, y: number, options: { target?: unknown; cancelabl
   return event
 }
 
-function createHarness(overrides: Partial<{ settings: SidebarGestureSettings; withPorts: boolean }> = {}) {
+function createHarness(overrides: Partial<{ settings: SidebarGestureSettings; withPorts: boolean; session: () => string | undefined }> = {}) {
   const window = new FakeWindow()
   const document = new FakeDocument()
   const calls: string[] = []
@@ -240,6 +240,7 @@ function createHarness(overrides: Partial<{ settings: SidebarGestureSettings; wi
       : {
           layout: { toggleSidebar: () => calls.push('left') },
           sidebarRight: {
+            ...(overrides.session ? { mounted: { getSnapshot: overrides.session, subscribe: () => () => {} } } : {}),
             isExpanded: () => expanded,
             toggleExpanded: () => { expanded = !expanded; calls.push('right') },
           },
@@ -252,6 +253,29 @@ function createHarness(overrides: Partial<{ settings: SidebarGestureSettings; wi
   })
   return { window, document, controller, calls, diagnostics, vibrations, isExpanded: () => expanded }
 }
+
+test('没有原生会话的独立面板跳过右栏手势，左栏和切回会话后的手势仍可用', () => {
+  let session: string | undefined
+  const harness = createHarness({ session: () => session })
+  const drag = (from: number, to: number) => {
+    harness.window.emit('touchstart', touchEvent(from, 300))
+    const move = touchEvent(to, 300)
+    harness.window.emit('touchmove', move)
+    harness.window.emit('touchend', {})
+    return move.prevented
+  }
+  assert.equal(drag(290, 60), 0)
+  assert.deepEqual(harness.calls, [])
+  assert.deepEqual(harness.vibrations, [])
+  assert.deepEqual(harness.window.pushed, [])
+  drag(60, 290)
+  drag(290, 60)
+  assert.deepEqual(harness.calls, ['left', 'left'])
+  session = 'session'
+  assert.equal(drag(290, 60), 1)
+  assert.deepEqual(harness.calls, ['left', 'left', 'right'])
+  harness.controller.dispose()
+})
 
 test('手势控制器只通过服务开合侧栏，并在右栏全屏时压入历史记录', () => {
   const harness = createHarness()
