@@ -11,6 +11,7 @@ import type {
 } from '../../shared/contracts/magpie-management.js'
 import { magpieProviderId } from '../../shared/magpie-provider-id.js'
 import { MagpieProviderLogo } from './magpie-provider-logo.js'
+import { shouldAutoFocusSearchInput } from '../touch-input-focus.js'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 
@@ -1049,7 +1050,7 @@ export function GroupModelPicker({ candidates, value, query, t, onQueryChange, o
       createElement('input', {
         type: 'search',
         value: query,
-        autoFocus: true,
+        autoFocus: shouldAutoFocusSearchInput(typeof window === 'undefined' ? undefined : window),
         placeholder: t('magpie.management.searchGroupModels'),
         'aria-label': t('magpie.management.searchGroupModels'),
         onChange: (event: { currentTarget: { value: string } }) => onQueryChange(event.currentTarget.value),

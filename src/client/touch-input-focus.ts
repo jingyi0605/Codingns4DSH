@@ -35,6 +35,10 @@ const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hi
 const ACTIVATION_MAX_MS = 700
 const TAP_MAX_DISTANCE_PX = 12
 
+export interface TouchAutoFocusWindowLike extends Pick<TouchInputFocusWindowLike, 'innerWidth' | 'navigator'> {
+  matchMedia?(query: string): { readonly matches?: boolean }
+}
+
 /** iPadOS 桌面浏览模式使用 Macintosh 标识，需结合多点触摸识别。 */
 export function shouldGuardTouchInput(windowLike: Pick<TouchInputFocusWindowLike, 'innerWidth' | 'navigator'> | undefined, maxPx = 1024): boolean {
   const agent = windowLike?.navigator?.userAgent ?? ''
@@ -43,6 +47,19 @@ export function shouldGuardTouchInput(windowLike: Pick<TouchInputFocusWindowLike
   const width = windowLike?.innerWidth
   return typeof width === 'number' && Number.isFinite(width) && width > 0 && width <= maxPx
     && (typeof points !== 'number' || points > 0)
+}
+
+/** 触摸设备或手机浏览器不应默认聚焦搜索框，避免弹出软键盘遮挡列表。 */
+export function shouldAutoFocusSearchInput(windowLike: TouchAutoFocusWindowLike | undefined): boolean {
+  if (windowLike === undefined) return true
+  if (shouldGuardTouchInput(windowLike)) return false
+  // 手机横屏、折叠屏或开启“桌面版网站”时视口可能大于 1024px，但主指针仍无悬停。
+  try {
+    if (windowLike.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches === true) return false
+  } catch {
+    /* ignore unsupported matchMedia */
+  }
+  return true
 }
 
 /** 焦点保护独立于会话列表、侧栏及响应式布局，卸载时恢复原生 focus。 */

@@ -55,6 +55,7 @@ import { watchNativeModelMenu, type NativeModelCatalogEntry } from './native-mod
 import { MagpieModelTag } from './magpie-model-tag.js'
 import { ConversationTranslationSettings } from './conversation-translation-settings.js'
 import { settingsIconButtonStyle } from './settings-controls.js'
+import { shouldAutoFocusSearchInput } from './touch-input-focus.js'
 
 const claudeModelAliases = ['provider-default', 'sonnet', 'opus', 'haiku', 'fable']
 const claudeModelCollator = new Intl.Collator('en', { numeric: true, sensitivity: 'base', ignorePunctuation: true })
@@ -1707,6 +1708,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   // 进入模型列表、目录从少变多或重新打开菜单时，把焦点交给搜索框（与内置选择器一致）。
   useEffect(() => {
     if (!open || pane !== 'model' || !showModelSearch) return
+    if (!shouldAutoFocusSearchInput(typeof window === 'undefined' ? undefined : window)) return
     modelSearchRef.current?.focus()
   }, [open, pane, showModelSearch])
 
@@ -1987,7 +1989,10 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
               type: 'button',
               className: 'codingns4dsh-model-search-clear',
               'aria-label': t('cli.modelSearchClear'),
-              onClick: () => { changeModelQuery(''); modelSearchRef.current?.focus() },
+              onClick: () => {
+                changeModelQuery('')
+                if (shouldAutoFocusSearchInput(typeof window === 'undefined' ? undefined : window)) modelSearchRef.current?.focus()
+              },
             }, createElement(resolveCloseFillIcon(), {})),
           ),
           createElement('div', { key: 'model-groups', id: modelGroupsId, className: 'codingns4dsh-model-groups' },

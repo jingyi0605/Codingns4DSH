@@ -9,6 +9,7 @@ import { isSessionTranslationAdapter } from '../shared/contracts/session-transla
 import type { CodingNsTranslator } from './locale.js'
 import { uiFontSize } from './font-scale.js'
 import { dshSettingsHelpStyle, dshThemeColor } from './theme.js'
+import { shouldAutoFocusSearchInput } from './touch-input-focus.js'
 
 interface ModelSelection {
   readonly provider: string
@@ -199,7 +200,9 @@ export function ModelPriorityPool({ models: pool, catalog, disabled, pending, t,
     },
       createElement('div', { className: 'codingns-translation-picker-body', 'aria-busy': pending },
         createElement(DshInput, { type: 'search', value: search, placeholder: t('translation.modelSearch'),
-          'aria-label': t('translation.modelSearch'), ...{ 'data-modal-autofocus': true }, disabled,
+          'aria-label': t('translation.modelSearch'),
+          ...(shouldAutoFocusSearchInput(typeof window === 'undefined' ? undefined : window) ? { 'data-modal-autofocus': true } : {}),
+          disabled,
           onChange: (event) => setSearch(event.currentTarget.value),
         }),
         createElement('div', { className: 'codingns-translation-picker-list', role: 'group', 'aria-label': t(pickerTitleKey) },

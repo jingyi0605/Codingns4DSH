@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { shouldGuardTouchInput, startTouchInputFocusGuard } from '../data/build/dist/client/touch-input-focus.js'
+import { shouldAutoFocusSearchInput, shouldGuardTouchInput, startTouchInputFocusGuard } from '../data/build/dist/client/touch-input-focus.js'
 
 class FakeEventTarget {
   readonly listeners = new Map<string, Set<(event: unknown) => void>>()
@@ -383,4 +383,17 @@ test('手机退出窄屏时恢复原生 focus，iPad 横竖屏切换始终保留
     input.focus()
     assert.equal(input.focusCount, guardedAfterResize ? 0 : 1)
   }
+})
+
+test('搜索框自动聚焦只在桌面浏览器启用，手机、iPad 和纯触摸宽屏禁用', () => {
+  assert.equal(shouldAutoFocusSearchInput(undefined), true)
+  assert.equal(shouldAutoFocusSearchInput({ innerWidth: 1366, navigator: { userAgent: 'Macintosh', maxTouchPoints: 0 } }), true)
+  assert.equal(shouldAutoFocusSearchInput({ innerWidth: 1366, navigator: { userAgent: 'Windows NT', maxTouchPoints: 5 }, matchMedia: () => ({ matches: false }) }), true)
+  assert.equal(shouldAutoFocusSearchInput({ innerWidth: 390, navigator: { userAgent: 'Android', maxTouchPoints: 5 } }), false)
+  assert.equal(shouldAutoFocusSearchInput({ innerWidth: 1366, navigator: { userAgent: 'Macintosh', maxTouchPoints: 5 } }), false)
+  assert.equal(shouldAutoFocusSearchInput({
+    innerWidth: 1280,
+    navigator: { userAgent: 'X11; Linux x86_64', maxTouchPoints: 5 },
+    matchMedia: (query) => ({ matches: query === '(hover: none) and (pointer: coarse)' }),
+  }), false)
 })
