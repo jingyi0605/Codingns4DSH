@@ -296,9 +296,10 @@ export class CodexAppServerDriver implements CodingNsCliDriver {
   async probeSession(input: CodingNsCliSessionProbeInput): Promise<CodingNsCliSessionProbeResult> {
     return probeStoredSession(input, {
       roots: this.sessionRoots,
-      matches: (path, entry, id) => entry.isFile() && basename(path).endsWith(`${id}.jsonl`),
+      matches: (_path, entry, id) => entry.isFile() &&
+        (entry.name.endsWith(`${id}.jsonl`) || entry.name.endsWith(`${id}.jsonl.zst`)),
       validate: async (path, id) => {
-        const record = await readFirstJsonRecord(path)
+        const record = await readFirstJsonRecord(path, input.signal)
         return isRecord(record?.payload) && record.payload.id === id
       },
     })
