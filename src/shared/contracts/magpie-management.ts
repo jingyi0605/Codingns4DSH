@@ -204,7 +204,7 @@ export interface MagpieUsageRequestPage {
   readonly items: readonly MagpieUsageRequest[]
 }
 
-export type MagpieContextPartKind = 'system' | 'tools' | 'memory' | 'files' | 'results' | 'chat'
+export type MagpieContextPartKind = 'system' | 'tools' | 'skills' | 'memory' | 'files' | 'results' | 'chat' | 'upstream'
 
 export interface MagpieContextItem {
   readonly name: string

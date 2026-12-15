@@ -235,6 +235,16 @@ test('有额度窗口时入口显示百分比环，金额余额留在弹层里',
   assert.doesNotMatch(textOf(trigger.props?.children), /74\.40/u, 'the folded entry stays a single readout')
 })
 
+test('Kiro 月度积分耗尽后入口显示同账号剩余赠送积分比例', async t => {
+  const { mount } = registerSlot(t)
+  const account = quota({ provider: 'kiro', active: true, windows: [
+    creditWindow({ usedPercent: 100, remainingPercent: 0, amount: 1000, limit: 1000, unit: 'credits' }),
+    creditWindow({ name: 'Kiro re:Invent bonus credits', usedPercent: 6.8349, remainingPercent: 93.1651, amount: 683.49, limit: 10000, unit: 'credits' }),
+  ] })
+  const trigger = await waitForTrigger(mount(magpieSlotRpc(() => [account], null)))
+  assert.match(textOf(trigger.props?.children), /93\s*%/u)
+})
+
 test('只有积分额度时入口显示剩余积分而不是 0% 空环', async (t) => {
   const { mount } = registerSlot(t)
   const creditQuotas = [{

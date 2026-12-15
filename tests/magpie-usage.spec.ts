@@ -40,6 +40,14 @@ function createWebUsageService(options: ConstructorParameters<typeof MagpieUsage
   return new MagpieUsageService({ ...options, webApi: options.webApi ?? fakeMagpieWebApi(fetcher) })
 }
 
+test('Magpie distinguishes a failed context poll from a successful empty session lookup', async () => {
+  const target = { agents: ['claude'], sessionIds: ['cache-session'] }
+  const failed = createWebUsageService({ fetch: async () => new Response(null, { status: 503 }) })
+  await assert.rejects(failed.readContext(target), /Magpie context request failed/u)
+  const empty = createWebUsageService({ fetch: async () => Response.json({ sessions: [] }) })
+  assert.equal(await empty.readContext(target), null)
+})
+
 function cacheContextReply(points: readonly Record<string, unknown>[], cacheUnknown = false) {
   return { sessions: [{ agent: 'claude', key: 'cache-session', model: 'kiro/claude-opus-5.5', cache_unknown: cacheUnknown,
     points, latestId: 36, latest: { tokens: 55_411, window: 1_000_000, turns: 2,

@@ -847,8 +847,13 @@ export function createCliAdaptersFeature(options: {
           const request = readMagpieContextRequest(payload)
           const target = await resolveMagpieContextTarget(request.sessionId, sessionStore, nativeSessions, magpieUsage, signal)
           if (target === null || !magpieInstalled) return null
-          try { await magpieWeb.start() } catch { return null }
-          return magpieUsage.readContext(target, signal)
+          try {
+            await magpieWeb.start()
+            return await magpieUsage.readContext(target, signal)
+          } catch {
+            signal.throwIfAborted()
+            throw new CodingNsRpcError('CODINGNS_MAGPIE_CONTEXT_UNAVAILABLE', 'Magpie context is unavailable')
+          }
         }
         if (context.services.settings?.get().modules.magpieManagement !== true) {
           throw new CodingNsRpcError('CODINGNS_MAGPIE_DISABLED', 'Magpie management is disabled')
@@ -2194,6 +2199,10 @@ function collectMigrationChain(
   return chain.reverse()
 }
 
+// The native bridge and Cordis injection may expose different proxies for
+// the same service. Track the actual wrapper on the service across proxies.
+const installedForkHooks = new WeakSet<object>()
+
 /**
  * DSH's native fork command creates the child with the global native default.
  * Capture the source binding around that command so the child is immediately
@@ -2210,6 +2219,7 @@ function installForkAdapterBinding(
   const original = controller?.fork
   if (controller === undefined || original === undefined) return undefined
   const originalDescriptor = Object.getOwnPropertyDescriptor(controller, 'fork')
+  if (installedForkHooks.has(originalDescriptor?.value ?? original)) return undefined
   const fork = async function (
     this: CodingNsNativeSessionController,
     request: { readonly sessionId: string; readonly atSeq?: number; readonly allowMigration?: boolean },
@@ -2292,12 +2302,15 @@ function installForkAdapterBinding(
     return result
   }
   try {
+    installedForkHooks.add(fork)
     controller.fork = fork
   } catch {
     return undefined
   }
   return () => {
     try {
+      // A second cleanup must not overwrite a replacement installed by another plugin.
+      if (Object.getOwnPropertyDescriptor(controller, 'fork')?.value !== fork) return
       // Cordis 代理上的赋值会落到真实服务实例，`fork` 原本在原型上；没有自有描述符时
       // 删除自有属性才能还原，而不是在实例上再留一个指向原函数的自有属性。
       if (originalDescriptor !== undefined) Object.defineProperty(controller, 'fork', originalDescriptor)
