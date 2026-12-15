@@ -63,6 +63,21 @@ codingns:
   })
 })
 
+test('ZCode reply language survives partial session updates and a store restart', () => {
+  const store = new CodingNsCliSessionStore()
+  store.upsert('one', { adapterId: 'zcode', zcodeReplyLanguage: 'zh-CN' })
+  store.upsert('one', { modelId: 'GLM-5.4' })
+  store.upsert('two', { adapterId: 'zcode' })
+  const settings = { get: () => ({ cliSessions: [store.get('one'), store.get('two')] }) } as never
+  const restored = new CodingNsCliSessionStore({ settings })
+  assert.equal(restored.get('one')?.zcodeReplyLanguage, 'zh-CN')
+  assert.equal(restored.get('two')?.zcodeReplyLanguage, undefined)
+  restored.upsert('one', { zcodeReplyLanguage: 'auto' })
+  assert.equal(restored.get('one')?.zcodeReplyLanguage, 'auto')
+  store.dispose()
+  restored.dispose()
+})
+
 test('Antigravity Orchestrator survives partial updates and reload, and can reset to native defaults', () => {
   const store = new CodingNsCliSessionStore()
   const pair = { planner: 'Gemini 4 Carbon (Low)', executor: 'Gemini 4 Hydrogen (XHigh)' }

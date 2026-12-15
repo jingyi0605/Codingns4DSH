@@ -21,6 +21,7 @@ import type {
   CodingNsCliDetection,
   CodingNsDelegatedTarget,
 } from '../../shared/contracts/cli-adapter.js'
+import { hasConcreteModels, supportsModelRetry } from '../../shared/contracts/cli-adapter.js'
 import { invalidateCommandEnvironment, withCommandSignal } from './process-utils.js'
 import { isRecord } from './rpc-driver-utils.js'
 import { failedDetection } from './binary-detection.js'
@@ -342,11 +343,11 @@ export class CodingNsCliAdapterRegistry {
     return () => { this.maintenanceAdapters.delete(adapterId) }
   }
 
-  async models(adapterId: CodingNsCliAdapterId): Promise<CodingNsCliModelCatalog> {
+  async models(adapterId: CodingNsCliAdapterId, refresh = false): Promise<CodingNsCliModelCatalog> {
     const driver = this.requireEnabledDriver(adapterId)
     // Provider 配置（供应商、登录方式、默认档位）变化时必须先作废目录，否则
     // 账号级判定会跟着 10 分钟 TTL 一起被沿用，界面上的档位开关等控件长期缺失。
-    if (this.invalidateOnCatalogFingerprintChange(adapterId, driver)) {
+    if (this.invalidateOnCatalogFingerprintChange(adapterId, driver) || (refresh && supportsModelRetry(adapterId))) {
       return this.refreshModels(driver)
     }
     const cached = this.modelCache.get(adapterId)
@@ -481,6 +482,7 @@ export class CodingNsCliAdapterRegistry {
     const providerSessionId = config.providerSessionId?.trim()
     const providerIdentityChanged = providerSessionId !== undefined
       && providerSessionId !== previous?.providerSessionId
+    const zcodeReplyLanguage = config.zcodeReplyLanguage ?? (sameAdapter ? previous?.zcodeReplyLanguage : undefined)
     const antigravityOrchestrator = config.antigravityOrchestrator ?? (sameAdapter ? previous?.antigravityOrchestrator : undefined)
     const normalized = {
       adapterId: config.adapterId,
@@ -520,6 +522,9 @@ export class CodingNsCliAdapterRegistry {
         : sameAdapter && previous?.providerId
           ? { providerId: previous.providerId }
           : {}),
+      ...(config.adapterId === 'zcode' && zcodeReplyLanguage !== undefined
+        ? { zcodeReplyLanguage }
+        : {}),
       ...(config.adapterId === 'antigravity' && antigravityOrchestrator !== undefined ? { antigravityOrchestrator } : {}),
       ...(providerSessionId ? { providerSessionId } : sameAdapter && previous?.providerSessionId ? { providerSessionId: previous.providerSessionId } : {}),
       ...(config.rawStoreRef?.trim()
@@ -760,6 +765,7 @@ export class CodingNsCliAdapterRegistry {
         ...(stored.effortId === undefined ? {} : { effortId: stored.effortId }),
         ...(stored.serviceTierId === undefined ? {} : { serviceTierId: stored.serviceTierId }),
         ...(stored.translationEnabled === undefined ? {} : { translationEnabled: stored.translationEnabled }),
+        ...(stored.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: stored.zcodeReplyLanguage }),
         ...(stored.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: stored.antigravityOrchestrator }),
         ...(stored.providerId === undefined ? {} : { providerId: stored.providerId }),
         ...(stored.providerSessionId === undefined ? {} : { providerSessionId: stored.providerSessionId }),
@@ -1786,6 +1792,8 @@ export class CodingNsCliAdapterRegistry {
         if (modelGeneration !== (this.modelGenerations.get(adapterId) ?? 0)) return this.models(adapterId)
 
         this.modelFailures.delete(adapterId)
+        // 向刷新发起者报告探测失败，保留上一次成功的缓存供普通读取使用。
+        if (supportsModelRetry(adapterId) && (catalog.fallback || !hasConcreteModels(catalog))) return { ...catalog, fallback: true }
         const hasModels = catalogHasModels(catalog)
         const keepPrevious = !hasModels && previous !== undefined && catalogHasModels(previous.value)
         const value = keepPrevious ? previous.value : catalog
@@ -1802,6 +1810,8 @@ export class CodingNsCliAdapterRegistry {
           throw error
         }
         if (modelGeneration !== (this.modelGenerations.get(adapterId) ?? 0)) return this.models(adapterId)
+        // 冷启动或网络异常可以恢复，不能让后续重试一直命中同一个错误。
+        if (supportsModelRetry(adapterId)) throw error
         if (probeFingerprint !== undefined) this.catalogFingerprints.set(adapterId, probeFingerprint)
         if (previous !== undefined) {
           this.modelCache.set(adapterId, { value: previous.value })
@@ -2126,6 +2136,7 @@ function mergeStoredSessionFields(
     ...(config.effortId === undefined && stored.effortId !== undefined ? { effortId: stored.effortId } : {}),
     ...(config.serviceTierId === undefined && stored.serviceTierId !== undefined ? { serviceTierId: stored.serviceTierId } : {}),
     ...(config.translationEnabled === undefined && stored.translationEnabled !== undefined ? { translationEnabled: stored.translationEnabled } : {}),
+    ...(config.zcodeReplyLanguage === undefined && stored.zcodeReplyLanguage !== undefined ? { zcodeReplyLanguage: stored.zcodeReplyLanguage } : {}),
     ...(config.antigravityOrchestrator === undefined && stored.antigravityOrchestrator !== undefined ? { antigravityOrchestrator: stored.antigravityOrchestrator } : {}),
     ...(config.delegatedTargets === undefined && stored.delegatedTargets !== undefined && stored.delegatedTargets.length > 0 ? { delegatedTargets: stored.delegatedTargets } : {}),
   }

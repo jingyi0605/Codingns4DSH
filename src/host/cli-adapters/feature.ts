@@ -1,3 +1,4 @@
+import { isZcodeReplyLanguage } from '../../shared/contracts/cli-adapter.js'
 import { deriveChildNativeApprovalMode, deriveDshPermissionPreset, isNativeApprovalMode, resolveNativeApprovalPermission } from '../../shared/native-approval-modes.js'
 import {
   applyDshPermissionPreset,
@@ -636,7 +637,7 @@ export function createCliAdaptersFeature(options: {
             const adapterId = readAdapterId(payload)
             const catalog = adapterId === 'dsh'
               ? readCachedDshModelCatalog()
-              : registry.models(adapterId)
+              : registry.models(adapterId, asRecord(payload)?.stage === 'base' && asRecord(payload)?.refresh === true)
             if (asRecord(payload)?.stage === 'base') {
               const base = await catalog
               return base.fallback === true || magpieAgentForAdapter(adapterId) === null ? base : { ...base, magpiePending: true }
@@ -1212,6 +1213,7 @@ export function createCliAdaptersFeature(options: {
             ...(config.effortId ? { effortId: config.effortId } : {}),
             ...(config.serviceTierId ? { serviceTierId: config.serviceTierId } : {}),
             ...(config.translationEnabled === undefined ? {} : { translationEnabled: config.translationEnabled }),
+            ...(config.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: config.zcodeReplyLanguage }),
             ...(config.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: config.antigravityOrchestrator }),
             ...(config.providerSessionId ? { providerSessionId: config.providerSessionId } : {}),
             ...(config.rawStoreRef ? { rawStoreRef: config.rawStoreRef } : {}),
@@ -1972,6 +1974,7 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
     // Registry 回退成上一次记住的加速档。
     ...(typeof record?.serviceTierId === 'string' && record.serviceTierId.trim() ? { serviceTierId: record.serviceTierId.trim() } : {}),
     ...(typeof record?.translationEnabled === 'boolean' ? { translationEnabled: record.translationEnabled } : {}),
+    ...(adapterId === 'zcode' && isZcodeReplyLanguage(record?.zcodeReplyLanguage) ? { zcodeReplyLanguage: record.zcodeReplyLanguage } : {}),
     ...(antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator }),
     ...(typeof record?.providerId === 'string' && record.providerId.trim() ? { providerId: record.providerId.trim() } : {}),
     ...(typeof record?.providerSessionId === 'string' && record.providerSessionId.trim() ? { providerSessionId: record.providerSessionId.trim() } : {}),
@@ -2276,6 +2279,7 @@ function installForkAdapterBinding(
           ...(sourceConfig.effortId === undefined ? {} : { effortId: sourceConfig.effortId }),
           ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
           ...(sourceConfig.translationEnabled === undefined ? {} : { translationEnabled: sourceConfig.translationEnabled }),
+          ...(sourceConfig.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: sourceConfig.zcodeReplyLanguage }),
           ...(sourceConfig.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: sourceConfig.antigravityOrchestrator }),
           ...(forkedBinding === null ? {} : {
             providerSessionId: forkedBinding.providerSessionId,

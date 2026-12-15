@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ZcodeAppServerDriver } from '../data/build/dist/host/cli-adapters/zcode-driver.js'
+import { CodingNsCliAdapterRegistry } from '../data/build/dist/host/cli-adapters/registry.js'
 
 const ACCOUNT = 'fixture-account-a'
 const OTHER_ACCOUNT = 'fixture-account-b'
@@ -121,6 +122,68 @@ function fixture(options: { oauth?: boolean; family?: string; discoveredDesktop?
 
 const currentOf = (call: any) => Object.entries(call.params.states).find(([, s]: any) => s.current)?.[0]
 const firstUpdate = (calls: any[]) => calls.find(v => v.method === 'provider/updateAccountConfig')
+
+test('ZCode 首次启动失败、套餐探测中断均不锁定目录，刷新穿透驱动缓存', async (t) => {
+  const { driver, ids, calls } = fixture()
+  const registry = new CodingNsCliAdapterRegistry([driver])
+  t.after(() => registry.dispose())
+  const original = (driver as any).startAppServer.bind(driver)
+  let launches = 0
+  Object.assign(driver, { startAppServer() {
+    launches++
+    if (launches === 1 || launches === 4) throw Error('offline')
+    const rpc = original()
+    const request = rpc.request.bind(rpc)
+    let creates = 0
+    rpc.request = (method: string, ...args: unknown[]) => {
+      if (launches === 2 && method === 'session/create' && ++creates === 2) throw Error('interrupted')
+      return request(method, ...args)
+    }
+    return rpc
+  } })
+  const read = (refresh = false) => registry.models('zcode', refresh)
+  assert.equal((await read()).fallback, true)
+  const partial = await read()
+  assert.equal(partial.fallback, true)
+  assert.ok(partial.groups.some(group => group.id === ids.paid))
+  const complete = await read()
+  assert.deepEqual(complete.groups.map(group => group.id), [ids.paid, ids.start])
+  assert.equal(await read(), complete)
+  assert.equal(launches, 3)
+  assert.ok((await Promise.all([read(true), read(true)])).every(c => c.fallback))
+  assert.equal(await read(), complete)
+  assert.equal(launches, 4)
+  assert.equal((await read(true)).groups.length, 2)
+  assert.equal(launches, 5)
+  assert.ok(!calls.some(call => call.method === 'session/send'))
+})
+
+test('ZCode 探测只返回其他来源时，不能把缺少已连接套餐的结果缓存成完整列表', async (t) => {
+  const { driver, ids } = fixture()
+  const registry = new CodingNsCliAdapterRegistry([driver])
+  t.after(() => registry.dispose())
+  const original = (driver as any).startAppServer.bind(driver)
+  let first = true
+  Object.assign(driver, { startAppServer() {
+    const rpc = original()
+    const request = rpc.request.bind(rpc)
+    rpc.request = async (method: string, ...args: unknown[]) => {
+      const result = await request(method, ...args)
+      if (first && method === 'session/create') {
+        first = false
+        result.settings.model.available = [{ ref: { providerId: 'custom', modelId: 'local' } }]
+      }
+      return result
+    }
+    return rpc
+  } })
+  const partial = await registry.models('zcode')
+  assert.ok(partial.groups.some(group => group.id === 'custom'))
+  assert.equal(partial.fallback, true)
+  const recovered = await registry.models('zcode')
+  assert.ok(recovered.groups.some(group => group.id === ids.paid))
+  assert.ok(!recovered.fallback)
+})
 
 test('个人版 key 记在别的槽位时：同家族复用该 key，个人版可用并成为 current', async () => {
   const f = fixture({ discoveredDesktop: true })

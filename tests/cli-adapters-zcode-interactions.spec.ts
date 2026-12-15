@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -27,7 +28,7 @@ const permissionRequest = {
   },
 }
 
-function createReplay(request?: JsonRpcMessage, duplicate: 'before' | 'after' | undefined = undefined, toolEvents = false, workflowPolicy = true) {
+function createReplay(request?: JsonRpcMessage, duplicate: 'before' | 'after' | undefined = undefined, toolEvents = false, workflowPolicy = true, goalEndpoint = true, currentModel = 'default') {
   const calls: any[] = []
   const responses: any[] = []
   let notify!: (message: any) => void
@@ -66,10 +67,13 @@ function createReplay(request?: JsonRpcMessage, duplicate: 'before' | 'after' | 
           reply(value.id, { session: { sessionId: value.method === 'session/resume' ? value.params.sessionId : 'sess-probe' }, settings: { model: {
             available: [{ ref: { providerId: 'deepseek', modelId: 'deepseek-flash' },
               reasoning: { defaultLevel: 'high', levels: [{ value: 'disabled' }, { value: 'high' }] } }],
-            current: { providerId: 'other', modelId: 'default' },
+            current: { providerId: 'other', modelId: currentModel },
           } } })
         } else if (value.method === 'workspace/updateDynamicWorkflowPolicy') {
           if (workflowPolicy) reply(value.id, { enabled: true })
+          else notify({ id: value.id, error: { code: -32601, message: 'Method not found' } })
+        } else if (value.method === 'session/goal') {
+          if (goalEndpoint) reply(value.id, { response: 'No goal is set.', startedTurn: false })
           else notify({ id: value.id, error: { code: -32601, message: 'Method not found' } })
         } else if (value.method === 'session/send') {
           sendId = value.id
@@ -109,6 +113,63 @@ test('ZCode 权限模式覆盖只读、工作区审批、工作区免审批、�
   assert.equal(zcodePermissionMode(base), 'build')
   assert.equal(zcodePermissionMode({ ...base, permission: { approvalPolicy: 'never' } }), 'build')
   assert.equal(zcodePermissionMode({ ...base, plan: true, permission: { sandboxMode: 'danger-full-access', approvalPolicy: 'never' } }), 'plan')
+})
+
+test('ZCode sends supported images once to GLM-5.4 and preserves ordinary file references after a model change', async () => {
+  const { driver, calls } = createReplay(undefined, undefined, false, true, true, 'GLM-5.4')
+  const image = fileURLToPath(new URL('../assets/provider-icons/codex.png', import.meta.url))
+  const attachments = [
+    { kind: 'image' as const, path: image, name: 'sample.png', mimeType: 'image/png' },
+    { kind: 'file' as const, path: 'notes.txt' },
+  ]
+  try {
+    for (const modelId of ['provider-default', 'deepseek/deepseek-flash']) {
+      for await (const _ of driver.executeTurn({ sessionId: 'pictures', messages: [], prompt: 'Describe', modelId, attachments })) {}
+    }
+    const [first, second] = calls.filter(call => call.method === 'session/send').map(call => call.params)
+    assert.deepEqual(first.attachments, [{ kind: 'image', localPath: image, filename: 'sample.png', mimeType: 'image/png' }])
+    assert.doesNotMatch(first.content, /sample\.png/)
+    assert.match(first.content, /notes\.txt/)
+    assert.equal(second.attachments, undefined)
+    assert.match(second.content, /sample\.png/)
+    assert.match(second.content, /notes\.txt/)
+  } finally { driver.dispose() }
+})
+
+test('ZCode replies to the native language request for each turn and can restore automatic selection', async () => {
+  const { driver, responses } = createReplay({ id: 'language', method: 'session/readReplyLanguage', params: { sessionId: 'sess-probe' } })
+  try {
+    for (const zcodeReplyLanguage of ['en-US', 'auto'] as const) {
+      const chunks = []
+      for await (const chunk of driver.executeTurn({ sessionId: 'lang', messages: [], prompt: '测试', zcodeReplyLanguage })) chunks.push(chunk)
+      assert.equal(chunks.at(-1)?.type, 'finish')
+    }
+    assert.deepEqual(responses.filter(call => call.id === 'language').map(call => call.result), [
+      { language: 'English' }, { language: null },
+    ])
+  } finally { driver.dispose() }
+})
+
+test('ZCode routes the goal slash command to the native controller without sending a model prompt', async () => {
+  const { driver, calls } = createReplay()
+  try {
+    const chunks = []
+    for await (const chunk of driver.executeTurn({ sessionId: 'goal', messages: [], prompt: '/goal' })) chunks.push(chunk)
+    assert.deepEqual(calls.find(call => call.method === 'session/goal')?.params, { sessionId: 'sess-probe', action: 'show' })
+    assert.equal(calls.some(call => call.method === 'session/send'), false)
+    assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'No goal is set.'))
+    assert.deepEqual(chunks.at(-1), { type: 'finish', reason: 'stop' })
+  } finally { driver.dispose() }
+})
+
+test('ZCode keeps the legacy goal-prompt route when the native endpoint is absent', async () => {
+  const { driver, calls } = createReplay(undefined, undefined, false, true, false)
+  try {
+    for await (const _ of driver.executeTurn({ sessionId: 'legacy', messages: [], prompt: '/goal' })) {}
+    const sends = calls.filter(call => call.method === 'session/send')
+    assert.equal(sends.length, 1)
+    assert.match(sends[0]?.params.content, /^\/goal\n/u)
+  } finally { driver.dispose() }
 })
 
 test('ZCode 多选和自由文本按原始问题正文及 option.value 回传', () => {
