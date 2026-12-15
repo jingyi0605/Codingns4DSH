@@ -105,6 +105,8 @@ test('ZCode 默认路径命中、配置路径命中（目录/exe/入口文件）
 
   // 4) 未配置且默认路径也不存在：明确提示可通过 CODINGNS_AGENT_ZCODE_PATH 配置
   const absentDriver = new ZcodeAppServerDriver({
+    // 不让其它盘的真实 ZCode 安装改变「未安装」夹具。默认发现由上面的用例覆盖。
+    desktopRuntime: null,
     platform: 'win32',
     homeDirectory: home,
     binaries: ['missing-zcode-cli'],

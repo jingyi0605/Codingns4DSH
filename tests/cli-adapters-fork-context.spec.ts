@@ -519,7 +519,8 @@ test('CodexAppServerDriver forks natively via thread/fork RPC', async () => {
 test('ClaudeCodeDriver passes --fork-session only when forkSession is true alongside providerSessionId', async () => {
   const spawnArgs: (readonly string[])[] = []
   const driver = new ClaudeCodeDriver({
-    binaries: ['claude'],
+    // Use native argv. Windows wrapper commands pass one quoted command line to cmd.exe.
+    binaries: ['fake-claude.exe'],
     spawnSync: (() => ({ status: 0, stdout: '2.1.0 (Claude Code)\n', stderr: '' })) as never,
     spawn: ((_command: string, args: readonly string[]) => {
       spawnArgs.push([...args])

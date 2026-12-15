@@ -171,7 +171,13 @@ test('ZCode uses a configured folder with spaces ahead of PATH and restores auto
     desktopRuntime: null,
     installDirectory: () => selected,
     binaries: ['zcode-on-path'],
-    spawnSync: (() => { pathProbes++; return { status: 0, stdout: 'zcode 3.13.0', stderr: '' } }) as never,
+    spawnSync: ((command: string, args: readonly string[]) => {
+      // Windows may first read the system PATH. Count only probes for the CLI under test.
+      if (command !== 'zcode-on-path') return { status: 1, stdout: '', stderr: '' }
+      pathProbes++
+      assert.deepEqual(args, ['--version'])
+      return { status: 0, stdout: 'zcode 3.13.0', stderr: '' }
+    }) as never,
     spawn: ((command: string, args: string[], options: { shell: boolean }) => {
       launches.push({ command, args, shell: options.shell })
       const stdout = new PassThrough()
