@@ -388,7 +388,8 @@ export class MagpieUsageService {
     signal?.throwIfAborted()
     const days = options.days === undefined ? 7 : Math.max(1, Math.min(30, Math.trunc(options.days)))
     const response = await this.readWebJson(`/api/context?days=${days}`, signal)
-    if (!response.ok) return null
+    // A successful null clears the client's snapshot. A failed poll must retain it.
+    if (!response.ok) throw new Error('Magpie context request failed')
     const knownCachePoints = new Set<MagpieContextPoint>()
     const context = parseMagpieContextResponse(response.value, { ...options, onCacheKnown: point => knownCachePoints.add(point) })
     if (context === null || !context.points.some(point => point.cacheTokens === 0)) return context

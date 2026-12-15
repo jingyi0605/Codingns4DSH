@@ -14,6 +14,8 @@ const STYLE_ID = 'codingns4dsh-magpie-context-meter'
 const COLORS: Readonly<Record<MagpieContextPartKind, string>> = {
   system: '#8b5cf6',
   tools: '#1ea7d9',
+  skills: '#b45309',
+  upstream: '#64748b',
   memory: '#f1a31a',
   files: '#20b98b',
   results: '#e13d8d',
@@ -22,12 +24,14 @@ const COLORS: Readonly<Record<MagpieContextPartKind, string>> = {
 const PART_LABEL_KEYS: Readonly<Record<MagpieContextPartKind, string>> = {
   system: 'magpie.context.system',
   tools: 'magpie.context.tools',
+  skills: 'magpie.context.skills',
+  upstream: 'magpie.context.upstream',
   memory: 'magpie.context.memory',
   files: 'magpie.context.files',
   results: 'magpie.context.results',
   chat: 'magpie.context.chat',
 }
-const PART_ORDER: readonly MagpieContextPartKind[] = ['system', 'tools', 'memory', 'files', 'results', 'chat']
+const PART_ORDER: readonly MagpieContextPartKind[] = ['system', 'tools', 'skills', 'memory', 'files', 'results', 'chat', 'upstream']
 const NATIVE_PARTS = [
   { key: 'systemTokens', label: 'magpie.context.system', color: 'var(--dsw-static-neutral-bluish-400, #aeb3bc)' },
   { key: 'toolsTokens', label: 'magpie.context.nativeTools', color: '#a78bfa' },
@@ -260,7 +264,11 @@ function createContextPanel(
   const used = formatTokens(value.usedTokens)
   const windowSize = formatTokens(value.contextWindow)
   const cache = value.cacheRate === null ? '—' : `${Math.round(value.cacheRate * 100)}%`
-  const parts = PART_ORDER.map(kind => value.parts.find(part => part.kind === kind) ?? emptyPart(kind))
+  const parts = PART_ORDER.flatMap(kind => {
+    const part = value.parts.find(item => item.kind === kind)
+    if (part !== undefined) return [part]
+    return kind === 'skills' || kind === 'upstream' ? [] : [emptyPart(kind)]
+  })
   const total = Math.max(1, parts.reduce((sum, part) => sum + part.tokens, 0))
   const visibleParts = activeKind === 'all' ? parts : parts.filter(part => part.kind === activeKind)
   const contentItems = visibleParts.flatMap(part => part.items.map(item => ({ ...item, kind: part.kind })))
@@ -342,7 +350,7 @@ function installStyles(): null {
 .codingns4dsh-magpie-context-legend{display:flex;flex-wrap:wrap;gap:5px 13px;border-bottom:1px solid ${dshThemeColor.fieldBorder};padding-bottom:10px}.codingns4dsh-magpie-context-legend button,.codingns4dsh-magpie-context-tabs button{border:0;background:transparent;color:${dshThemeColor.labelSecondary};cursor:pointer;padding:3px 0;font-size:${uiFontSize(11)};font-variant-numeric:tabular-nums}.codingns4dsh-magpie-context-legend button.is-active,.codingns4dsh-magpie-context-tabs button.is-active{color:${dshThemeColor.labelPrimary};font-weight:700}.codingns4dsh-magpie-context-legend i{display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:2px}
 .codingns4dsh-magpie-context-content-heading{display:flex;justify-content:space-between;align-items:center;margin-top:13px;font-size:${uiFontSize(13)}}.codingns4dsh-magpie-context-content-heading span{color:${dshThemeColor.labelTertiary};font-size:${uiFontSize(11)}}.codingns4dsh-magpie-context-tabs{display:flex;gap:13px;overflow:auto;margin:8px 0 2px;border-bottom:1px solid ${dshThemeColor.fieldBorder}}.codingns4dsh-magpie-context-list{display:flex;flex-direction:column;min-height:60px}.codingns4dsh-magpie-context-row{display:grid;grid-template-columns:minmax(90px,1.1fr) minmax(70px,.7fr) minmax(100px,1fr) 52px;gap:9px;align-items:center;min-height:27px;border-bottom:1px solid color-mix(in srgb,currentColor 7%,transparent)}.codingns4dsh-magpie-context-row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.codingns4dsh-magpie-context-row-tag{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${dshThemeColor.labelTertiary};font-size:${uiFontSize(10)}}.codingns4dsh-magpie-context-row-bar{height:5px;border-radius:99px;background:var(--dsw-alias-fill-tertiary,rgba(127,127,127,.12));overflow:hidden}.codingns4dsh-magpie-context-row-bar i{display:block;height:100%;border-radius:inherit}.codingns4dsh-magpie-context-row-value{text-align:right;color:${dshThemeColor.labelSecondary};font-variant-numeric:tabular-nums}.codingns4dsh-magpie-context-empty{padding:22px;text-align:center;color:${dshThemeColor.labelTertiary}}
 .codingns4dsh-magpie-context-session{display:flex;justify-content:space-between;gap:10px;margin-top:13px;color:${dshThemeColor.labelTertiary};font-size:${uiFontSize(11)};font-variant-numeric:tabular-nums}.codingns4dsh-magpie-context-breadcrumb{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.codingns4dsh-magpie-context-rounds{display:flex;flex-direction:column;gap:3px;margin-top:7px}.codingns4dsh-magpie-context-round{display:grid;grid-template-columns:75px minmax(80px,1fr) 50px;gap:8px;align-items:center;color:${dshThemeColor.labelTertiary};font-size:${uiFontSize(10)}}.codingns4dsh-magpie-context-round i{height:4px;border-radius:99px;background:var(--dsw-alias-fill-tertiary,rgba(127,127,127,.12));overflow:hidden}.codingns4dsh-magpie-context-round b{display:block;height:100%;border-radius:inherit;background:#4f46d8}.codingns4dsh-magpie-context-round>span:last-child{text-align:right;font-variant-numeric:tabular-nums}
-@media (max-width:640px){.codingns4dsh-magpie-context-panel{padding:13px 12px 10px}.codingns4dsh-magpie-context-heading{grid-template-columns:1fr 1fr;gap:10px}.codingns4dsh-magpie-context-model{grid-column:1 / -1}.codingns4dsh-magpie-context-treemap{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,54px)}.codingns4dsh-magpie-context-block{flex:initial!important}.codingns4dsh-magpie-context-row{grid-template-columns:minmax(90px,1fr) minmax(90px,1fr) 52px}.codingns4dsh-magpie-context-row-tag{display:none}.codingns4dsh-magpie-context-session{display:block}.codingns4dsh-magpie-context-session>span{display:block;margin-top:3px}}
+@media (max-width:640px){.codingns4dsh-magpie-context-panel{padding:13px 12px 10px}.codingns4dsh-magpie-context-heading{grid-template-columns:1fr 1fr;gap:10px}.codingns4dsh-magpie-context-model{grid-column:1 / -1}.codingns4dsh-magpie-context-treemap{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:54px}.codingns4dsh-magpie-context-block{flex:initial!important}.codingns4dsh-magpie-context-row{grid-template-columns:minmax(90px,1fr) minmax(90px,1fr) 52px}.codingns4dsh-magpie-context-row-tag{display:none}.codingns4dsh-magpie-context-session{display:block}.codingns4dsh-magpie-context-session>span{display:block;margin-top:3px}}
 @media (prefers-reduced-motion:reduce){.codingns4dsh-magpie-context-panel{transition:none}}
 `
   document.head.appendChild(style)

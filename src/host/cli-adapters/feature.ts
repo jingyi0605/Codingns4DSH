@@ -847,8 +847,13 @@ export function createCliAdaptersFeature(options: {
           const request = readMagpieContextRequest(payload)
           const target = await resolveMagpieContextTarget(request.sessionId, sessionStore, nativeSessions, magpieUsage, signal)
           if (target === null || !magpieInstalled) return null
-          try { await magpieWeb.start() } catch { return null }
-          return magpieUsage.readContext(target, signal)
+          try {
+            await magpieWeb.start()
+            return await magpieUsage.readContext(target, signal)
+          } catch {
+            signal.throwIfAborted()
+            throw new CodingNsRpcError('CODINGNS_MAGPIE_CONTEXT_UNAVAILABLE', 'Magpie context is unavailable')
+          }
         }
         if (context.services.settings?.get().modules.magpieManagement !== true) {
           throw new CodingNsRpcError('CODINGNS_MAGPIE_DISABLED', 'Magpie management is disabled')

@@ -2192,6 +2192,14 @@ function resolveMagpieQuotaRemaining(quotas: readonly MagpieQuota[]): number | n
       // remaining share, so the compact trigger must use that normalized value too.
       const remaining = quotaWindowRemaining(window)
       if (remaining === null) continue
+      // Kiro can keep serving from bonus credits after monthly credits run out.
+      if (quota.provider === 'kiro' && remaining === 0 && window.unit === 'credits') {
+        for (const extra of quota.windows.slice(index + 1)) {
+          if (extra.unit !== 'credits') continue
+          const available = quotaWindowRemaining(extra)
+          if (available !== null && available > 0) return available
+        }
+      }
       if (isWeeklyMagpieWindow(window.name)) {
         const pool = magpieWindowPoolPrefix(window.name)
         for (let candidateIndex = index + 1; candidateIndex < quota.windows.length; candidateIndex += 1) {

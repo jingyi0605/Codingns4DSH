@@ -6,8 +6,8 @@ import type {
   MagpieContextSession,
 } from '../../shared/contracts/magpie-management.js'
 
-const PART_KINDS: readonly MagpieContextPartKind[] = ['system', 'tools', 'memory', 'files', 'results', 'chat']
-const MAX_PARTS = 6
+const PART_KINDS: readonly MagpieContextPartKind[] = ['system', 'tools', 'skills', 'memory', 'files', 'results', 'chat', 'upstream']
+const MAX_PARTS = PART_KINDS.length
 const MAX_ITEMS = 24
 const MAX_POINTS = 160
 const MAX_TEXT = 240
@@ -72,12 +72,13 @@ export function parseMagpieContextResponse(value: unknown, options: ParseOptions
 
 function parseParts(value: unknown): readonly MagpieContextPart[] {
   if (!Array.isArray(value) || value.length > MAX_PARTS) return []
-  return value.flatMap((item): MagpieContextPart[] => {
+  const parts = value.flatMap((item): MagpieContextPart[] => {
     const record = asRecord(item)
     const kind = readPartKind(record?.kind)
     if (record === null || kind === null) return []
     return [{ kind, tokens: safeInt(record.tokens), items: parseItems(record.items) }]
   })
+  return new Set(parts.map(part => part.kind)).size === parts.length ? parts : []
 }
 
 function parseItems(value: unknown): readonly MagpieContextItem[] {
