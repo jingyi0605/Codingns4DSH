@@ -391,7 +391,7 @@ test('presentAdapterOverview projects flat windows, multi-group windows, and bal
     'Gemini 模型 · 周额度',
     'Claude 与 GPT 模型 · 5 小时',
   ])
-  assert.deepEqual(agy.ringPercents, [57, 84])
+  assert.deepEqual(agy.ringPercents, [84, 57])
 
   const dshEntry: CliSubscriptionOverviewEntry = {
     adapterId: 'dsh',
@@ -408,6 +408,109 @@ test('presentAdapterOverview projects flat windows, multi-group windows, and bal
   assert.deepEqual(dsh.ringPercents, [])
   assert.equal(dsh.windows.length, 0)
   assert.deepEqual(dsh.balances, [{ key: 'deepseek-CNY', label: 'CNY', value: '¥18.50' }])
+})
+
+test('presentAdapterOverview keeps 5-hour outer and weekly inner rings across multi-group and 3-window adapters', () => {
+  const tZh = resolveCodingNsTranslator(undefined)
+
+  // Antigravity: Gemini weekly (19%) is much lower than 5-hour (99%), while third-party is 100%/100%.
+  // Outer ring must still represent 5-hour (99%) and inner ring weekly (19%).
+  const agyWeeklyLower = presentAdapterOverview({
+    adapterId: 'antigravity',
+    adapterName: 'Antigravity',
+    usage: emptyUsage({
+      planType: 'Google AI Ultra',
+      groups: [
+        {
+          id: 'gemini',
+          displayName: 'Gemini Models',
+          windows: [
+            { kind: 'five-hour', label: '5h', window: { usedPercent: 1, remainingPercent: 99, windowDurationMins: null, resetsAt: null } },
+            { kind: 'weekly', label: 'Weekly', window: { usedPercent: 81, remainingPercent: 19, windowDurationMins: null, resetsAt: null } },
+          ],
+        },
+        {
+          id: 'third-party',
+          displayName: 'Claude and GPT models',
+          windows: [
+            { kind: 'five-hour', label: '5h', window: { usedPercent: 0, remainingPercent: 100, windowDurationMins: null, resetsAt: null } },
+            { kind: 'weekly', label: 'Weekly', window: { usedPercent: 0, remainingPercent: 100, windowDurationMins: null, resetsAt: null } },
+          ],
+        },
+      ],
+    }),
+  }, tZh)
+  assert.ok(agyWeeklyLower !== null)
+  assert.deepEqual(agyWeeklyLower.ringPercents, [99, 19])
+
+  // Antigravity: most constrained 5-hour (25%, third-party) on outer ring,
+  // most constrained weekly (19%, gemini) on inner ring.
+  const agyCrossGroup = presentAdapterOverview({
+    adapterId: 'antigravity',
+    adapterName: 'Antigravity',
+    usage: emptyUsage({
+      groups: [
+        {
+          id: 'gemini',
+          displayName: 'Gemini Models',
+          windows: [
+            { kind: 'five-hour', label: '5h', window: { usedPercent: 1, remainingPercent: 99, windowDurationMins: null, resetsAt: null } },
+            { kind: 'weekly', label: 'Weekly', window: { usedPercent: 81, remainingPercent: 19, windowDurationMins: null, resetsAt: null } },
+          ],
+        },
+        {
+          id: 'third-party',
+          displayName: 'Claude and GPT models',
+          windows: [
+            { kind: 'five-hour', label: '5h', window: { usedPercent: 75, remainingPercent: 25, windowDurationMins: null, resetsAt: null } },
+            { kind: 'weekly', label: 'Weekly', window: { usedPercent: 0, remainingPercent: 100, windowDurationMins: null, resetsAt: null } },
+          ],
+        },
+      ],
+    }),
+  }, tZh)
+  assert.ok(agyCrossGroup !== null)
+  assert.deepEqual(agyCrossGroup.ringPercents, [25, 19])
+
+  // Claude with model-scoped weekly limit: 5-hour stays outer (85%), constrained weekly stays inner (20%).
+  const claudeGrouped = presentAdapterOverview({
+    adapterId: 'claude-code',
+    adapterName: 'Claude Code',
+    usage: emptyUsage({
+      groups: [
+        {
+          id: 'all-models',
+          displayName: 'All models',
+          windows: [
+            { kind: 'five-hour', label: null, window: { usedPercent: 15, remainingPercent: 85, windowDurationMins: 300, resetsAt: null } },
+            { kind: 'weekly', label: null, window: { usedPercent: 30, remainingPercent: 70, windowDurationMins: 10_080, resetsAt: null } },
+          ],
+        },
+        {
+          id: 'model-opus',
+          displayName: 'Opus',
+          windows: [
+            { kind: 'weekly', label: null, window: { usedPercent: 80, remainingPercent: 20, windowDurationMins: 10_080, resetsAt: null } },
+          ],
+        },
+      ],
+    }),
+  }, tZh)
+  assert.ok(claudeGrouped !== null)
+  assert.deepEqual(claudeGrouped.ringPercents, [85, 20])
+
+  // Flat 3-window adapter (5h + 7d + monthly): 5-hour outer (95%), 7-day inner (60%), never displaced by lower monthly (10%).
+  const threeFlat = presentAdapterOverview({
+    adapterId: 'kimi',
+    adapterName: 'Kimi',
+    usage: emptyUsage({
+      primary: { usedPercent: 5, remainingPercent: 95, windowDurationMins: 300, resetsAt: null },
+      secondary: { usedPercent: 40, remainingPercent: 60, windowDurationMins: 10_080, resetsAt: null },
+      monthly: { usedPercent: 90, remainingPercent: 10, windowDurationMins: null, resetsAt: null },
+    }),
+  }, tZh)
+  assert.ok(threeFlat !== null)
+  assert.deepEqual(threeFlat.ringPercents, [95, 60])
 })
 
 test('formatCompactResetCountdown renders compact durations and soon fallback', () => {
