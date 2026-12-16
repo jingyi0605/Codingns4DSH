@@ -10,6 +10,7 @@ import {
   type CliSubscriptionOverviewCandidatesResult,
   type CliSubscriptionOverviewEntry,
   type CliSubscriptionOverviewSnapshot,
+  type CliSubscriptionQuotaWindowKind,
   type CliSubscriptionUsage,
   type CliSubscriptionWindow,
   type DeepseekUsage,
@@ -55,6 +56,7 @@ export interface PresentedQuotaWindow {
   readonly remainingPercent: number
   readonly resetsAt: number | null
   readonly detail?: string
+  readonly kind?: CliSubscriptionQuotaWindowKind
 }
 
 export interface PresentedBalanceRow {
@@ -331,6 +333,7 @@ export function presentAdapterOverview(
           label: winLabel === '' ? groupName : `${groupName} · ${winLabel}`,
           remainingPercent: clampPercent(item.window.remainingPercent),
           resetsAt: item.window.resetsAt,
+          kind: item.kind,
         })
       }
     }
@@ -345,6 +348,7 @@ export function presentAdapterOverview(
           : formatFlatWindowLabel(usage.primary, t('usage.windowFiveHour'), t),
         remainingPercent: clampPercent(usage.primary.remainingPercent),
         resetsAt: usage.primary.resetsAt,
+        kind: 'five-hour',
         ...(creditDetail === undefined ? {} : { detail: creditDetail }),
       })
     }
@@ -354,6 +358,7 @@ export function presentAdapterOverview(
         label: formatFlatWindowLabel(usage.secondary, t('usage.windowWeekly'), t),
         remainingPercent: clampPercent(usage.secondary.remainingPercent),
         resetsAt: usage.secondary.resetsAt,
+        kind: 'weekly',
       })
     }
     if (usage.monthly !== null) {
@@ -362,6 +367,7 @@ export function presentAdapterOverview(
         label: formatFlatWindowLabel(usage.monthly, t('usage.windowMonthly'), t),
         remainingPercent: clampPercent(usage.monthly.remainingPercent),
         resetsAt: usage.monthly.resetsAt,
+        kind: 'monthly',
       })
     }
   }
@@ -399,17 +405,44 @@ export function presentAdapterOverview(
   }
 }
 
+const WINDOW_KIND_ORDER: readonly CliSubscriptionQuotaWindowKind[] = [
+  'five-hour',
+  'weekly',
+  'monthly',
+  'other',
+]
+
+const WINDOW_KIND_RANK: Readonly<Record<CliSubscriptionQuotaWindowKind, number>> = {
+  'five-hour': 0,
+  weekly: 1,
+  monthly: 2,
+  other: 3,
+}
+
 function pickRingPercents(windows: readonly PresentedQuotaWindow[]): readonly number[] {
   if (windows.length === 0) return []
   if (windows.length === 1) return [windows[0]!.remainingPercent]
-  // When an adapter exposes 2 windows (e.g., 5h + 7d), show both in concentric rings;
-  // when there are 3+ windows (e.g., Antigravity multi-group), highlight the most constrained window
-  // on the outer ring and the next distinct window on the inner ring.
-  if (windows.length === 2) {
-    return [windows[0]!.remainingPercent, windows[1]!.remainingPercent]
+  // Keep concentric ring slots aligned across every adapter: outer ring = shorter
+  // window (e.g., 5h), inner ring = longer window (e.g., 7d/weekly). When multiple
+  // groups share a window kind (e.g., Antigravity Gemini + Claude/GPT), pick the most
+  // constrained remaining percentage within each kind rather than swapping outer/inner.
+  const minByKind = new Map<CliSubscriptionQuotaWindowKind, number>()
+  for (const win of windows) {
+    const kind = win.kind ?? 'other'
+    const prev = minByKind.get(kind)
+    if (prev === undefined || win.remainingPercent < prev) {
+      minByKind.set(kind, win.remainingPercent)
+    }
   }
-  const sorted = [...windows].sort((left, right) => left.remainingPercent - right.remainingPercent)
-  return [sorted[0]!.remainingPercent, sorted[1]!.remainingPercent]
+  const ordered: number[] = []
+  for (const kind of WINDOW_KIND_ORDER) {
+    const value = minByKind.get(kind)
+    if (value !== undefined) {
+      ordered.push(value)
+      if (ordered.length === 2) break
+    }
+  }
+  return ordered
 }
 
 function clampPercent(value: number): number {
@@ -475,13 +508,7 @@ function formatGroupWindowShortLabel(entry: CliSubscriptionGroupWindow, t: Codin
 }
 
 function orderGroupWindows(windows: readonly CliSubscriptionGroupWindow[]): readonly CliSubscriptionGroupWindow[] {
-  const rank: Record<CliSubscriptionGroupWindow['kind'], number> = {
-    'five-hour': 0,
-    weekly: 1,
-    monthly: 2,
-    other: 3,
-  }
-  return [...windows].sort((left, right) => rank[left.kind] - rank[right.kind])
+  return [...windows].sort((left, right) => WINDOW_KIND_RANK[left.kind] - WINDOW_KIND_RANK[right.kind])
 }
 
 function formatFlatWindowLabel(window: CliSubscriptionWindow, fallback: string, t: CodingNsTranslator): string {
@@ -519,6 +546,7 @@ function appendProviderBalancePresentation(
       remainingPercent,
       resetsAt: normalizeExpiresAtUnixSeconds(balance.expiresAt),
       detail: `${formatCompactNumber(balance.remaining)} / ${formatCompactNumber(balance.total)}${unit}`,
+      kind: 'other',
     })
     return
   }
