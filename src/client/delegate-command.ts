@@ -16,6 +16,7 @@ import { debugInfo, debugWarn } from '../shared/debug.js'
 import { encodeDelegationCarrier, encodeRoleDelegationCarrier } from '../shared/delegation-carrier.js'
 import { refreshAgentRoles } from './roles/store.js'
 import { createMagpieModelTagNode } from './magpie-model-tag.js'
+import { ensureDelegatePopupStyle } from './delegate-popup-styles.js'
 import { agentHostIdForSession } from './agent-host-catalog.js'
 import { bareSlashSpanAtCaret } from './command-token.js'
 
@@ -466,11 +467,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popup = document.createElement('div')
     popup.setAttribute('data-codingns-delegate-hash-popup', '')
     popup.setAttribute('role', 'listbox')
+    popup.className = 'codingns-dlg-popup'
+    ensureDelegatePopupStyle(document)
+    // 外观由样式表负责；这里只留定位和滚动，它们和弹层怎么摆放有关，不属于样式。
     Object.assign(popup.style, {
-      position: 'fixed', zIndex: '2147483647', maxWidth: 'min(360px, calc(100vw - 16px))', maxHeight: 'min(420px, calc(100vh - 24px))', overflowX: 'hidden', overflowY: 'auto', boxSizing: 'border-box',
-      padding: '6px', border: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35))', borderRadius: '10px',
-      background: 'var(--dsw-alias-bg-layer-3,#242526)', color: 'var(--dsw-alias-label-primary,#f5f5f5)',
-      boxShadow: '0 10px 30px rgba(0,0,0,.28)', font: '13px var(--dsw-font,system-ui,sans-serif)',
+      position: 'fixed', zIndex: '2147483647', maxWidth: 'min(360px, calc(100vw - 16px))', maxHeight: 'min(420px, calc(100vh - 24px))', overflowX: 'hidden', overflowY: 'auto',
     })
     document.body.append(popup)
     position()
@@ -480,49 +481,43 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   const render = (title: string, rows: readonly { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; magpie?: boolean; magpieProviderId?: string; efforts?: ModelRow['efforts']; onClick?: () => void }[], showEmpty = true): void => {
     if (popup === undefined) return
     popup.replaceChildren()
+    const top = document.createElement('div')
+    top.className = 'codingns-dlg-top'
     const heading = document.createElement('div')
-    heading.textContent = title
-    Object.assign(heading.style, { padding: '5px 8px 7px', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px', fontWeight: '600' })
-    popup.append(heading)
+    heading.className = 'codingns-dlg-head'
+    const caption = document.createElement('span')
+    caption.className = 'codingns-dlg-title'
+    caption.textContent = title
+    caption.title = title
+    heading.append(caption)
+    top.append(heading)
+    popup.append(top)
+    // 当前选中过的模型和思考强度，用来在列表里标出「上次用的是哪一档」。
+    const recent = popupMode === 'model' && popupAdapter ? lastSelection(popupSessionId, popupAdapter.id, popupModels) : undefined
     if (popupMode === 'model' && popupAdapter) {
       const back = document.createElement('button')
       back.type = 'button'
+      back.className = 'codingns-dlg-back'
       back.title = t('delegate.backToAgents')
       back.setAttribute('aria-label', back.title)
-      Object.assign(back.style, {
-        background: 'rgba(91, 164, 255, .12)', border: '0', borderRadius: '8px', color: '#60a5fa',
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        cursor: 'pointer', width: '34px', height: '34px',
-        flexShrink: '0', padding: '0', marginLeft: '-6px', marginRight: '3px',
-      })
       const arrow = document.createElement('span')
+      arrow.className = 'codingns-dlg-back-icon'
       arrow.setAttribute('aria-hidden', 'true')
-      Object.assign(arrow.style, {
-        width: '18px', height: '20px', background: 'currentColor', pointerEvents: 'none',
-        clipPath: 'polygon(0 50%, 55% 0, 70% 13%, 40% 40%, 100% 40%, 100% 60%, 40% 60%, 70% 87%, 55% 100%)',
-      })
       back.append(arrow)
-      Object.assign(heading.style, { display: 'flex', alignItems: 'center', gap: '5px', paddingBlock: '0 5px' })
+      heading.setAttribute('data-back', 'true')
+      heading.insertBefore(back, caption)
       back.addEventListener('click', () => {
         if (popup) showAdapters(popup, popupSessionId, '')
       })
-      const caption = document.createElement('span')
-      caption.textContent = title
-      heading.replaceChildren(back, caption)
-      const recent = lastSelection(popupSessionId, popupAdapter.id, popupModels)
       if (recent && rows.includes(recent.model)) {
         const shortcut = document.createElement('button')
         shortcut.type = 'button'
+        shortcut.className = 'codingns-dlg-recent'
         shortcut.setAttribute('data-codingns-delegate-recent', '')
         shortcut.dataset.modelSearch = `${recent.model.id} ${recent.model.label}`.toLowerCase()
-        Object.assign(shortcut.style, {
-          width: '100%', padding: '9px', marginBottom: '6px', borderRadius: '8px', textAlign: 'left',
-          border: '1px solid rgba(91, 164, 255, .3)', background: 'rgba(91, 164, 255, .09)',
-          color: 'inherit', cursor: 'pointer', font: 'inherit', overflowWrap: 'anywhere',
-        })
         const prefix = document.createElement('span')
+        prefix.className = 'codingns-dlg-recent-label'
         prefix.textContent = t('delegate.lastSelection')
-        Object.assign(prefix.style, { color: 'var(--dsw-alias-accent,#528bea)', fontSize: '12px', marginRight: '9px' })
         const value = document.createElement('strong')
         value.textContent = [recent.model.label, recent.effort?.label].filter(Boolean).join(' · ')
         shortcut.append(prefix, value)
@@ -532,10 +527,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       if (popupModels.length > 5) {
         const search = document.createElement('input')
         search.type = 'search'
+        search.className = 'codingns-dlg-search'
         search.placeholder = t('cli.modelSearch')
         search.setAttribute('aria-label', search.placeholder)
-        Object.assign(search.style, { width: '100%', boxSizing: 'border-box', padding: '7px 8px', marginBottom: '4px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3))', borderRadius: '6px' })
         const empty = document.createElement('div')
+        empty.className = 'codingns-dlg-empty'
         empty.textContent = t('cli.modelSearchEmpty')
         empty.hidden = true
         search.addEventListener('input', () => {
@@ -548,13 +544,14 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
           empty.hidden = matches > 0
           position()
         })
-        popup.append(search, empty)
+        top.append(search)
+        popup.append(empty)
       }
     }
     if (rows.length === 0 && showEmpty) {
       const empty = document.createElement('div')
+      empty.className = 'codingns-dlg-empty'
       empty.textContent = t('delegate.popupNoResults')
-      Object.assign(empty.style, { padding: '8px', color: 'var(--dsw-alias-label-secondary,#a9adb5)' })
       popup.append(empty)
       position()
       return
@@ -567,18 +564,15 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         button.setAttribute('role', 'option')
       }
       button.dataset.value = row.id
+      button.className = 'codingns-dlg-item'
+      if (!onClick) button.setAttribute('data-static', 'true')
       const descriptionText = row.description?.replace(/\s+/gu, ' ').trim()
       const hasDescription = descriptionText !== undefined && descriptionText !== ''
+      // 只保留决定行内排布的样式；圆角、内边距、悬停底色都在样式表里。
       Object.assign(button.style, hasDescription
-        ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '3px', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer', overflow: 'hidden' }
-        : { display: 'flex', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '8px', alignItems: 'center', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' })
-      if (onClick) {
-        button.addEventListener('mouseenter', () => { button.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))' })
-        button.addEventListener('mouseleave', () => { button.style.background = 'transparent' })
-        button.addEventListener('click', onClick)
-      } else {
-        button.style.cursor = 'default'
-      }
+        ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', minWidth: '0', gap: '2px', overflow: 'hidden' }
+        : { display: 'flex', width: '100%', minWidth: '0', gap: '8px', alignItems: 'center' })
+      if (onClick) button.addEventListener('click', onClick)
       const header = hasDescription ? document.createElement('span') : button
       if (hasDescription) {
         Object.assign(header.style, { display: 'flex', width: '100%', minWidth: '0', gap: '8px', alignItems: 'center' })
@@ -606,31 +600,34 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         description.textContent = descriptionText
         description.setAttribute('data-codingns-delegate-role-description', '')
         description.setAttribute('title', descriptionText)
-        Object.assign(description.style, { display: 'block', width: '100%', maxWidth: '100%', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px', lineHeight: '1.35' })
+        description.className = 'codingns-dlg-desc'
+        Object.assign(description.style, { display: 'block', width: '100%', maxWidth: '100%', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' })
         button.append(description)
       } else if (row.detail) {
         const detail = document.createElement('span')
         detail.textContent = row.detail
-        Object.assign(detail.style, { flex: '0 1 auto', minWidth: '0', maxWidth: '45%', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px' })
+        detail.className = 'codingns-dlg-detail'
         button.append(detail)
       }
       const container: HTMLElement = row.efforts ? document.createElement('div') : popup
       if (container !== popup) {
+        container.className = 'codingns-dlg-model'
         container.dataset.modelSearch = `${row.id} ${row.label}`.toLowerCase()
         popup.append(container)
       }
       container.append(button)
       if (row.efforts?.length) {
         const levels = document.createElement('div')
-        Object.assign(levels.style, { display: 'flex', flexWrap: 'wrap', gap: '5px', padding: '0 8px 9px', borderBottom: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.15))' })
+        levels.className = 'codingns-dlg-levels'
+        levels.setAttribute('role', 'group')
+        levels.setAttribute('aria-label', row.label)
         for (const effort of row.efforts) {
           const choice = document.createElement('button')
           choice.type = 'button'
+          choice.className = 'codingns-dlg-level'
           choice.textContent = effort.label
           choice.setAttribute('aria-label', `${row.label} · ${effort.label}`)
-          Object.assign(choice.style, { font: 'inherit', fontSize: '12px', color: 'inherit', cursor: 'pointer', background: 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))', border: '1px solid transparent', borderRadius: '6px', padding: '5px 8px' })
-          choice.addEventListener('mouseenter', () => { choice.style.borderColor = 'currentColor' })
-          choice.addEventListener('mouseleave', () => { choice.style.borderColor = 'transparent' })
+          if (recent?.model.id === row.id && recent.effort?.id === effort.id) choice.setAttribute('data-selected', 'true')
           choice.addEventListener('click', () => selectModel(row, effort))
           levels.append(choice)
         }
