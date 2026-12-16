@@ -122,7 +122,12 @@ test('separate assignments keep their positions in the parent prompt and rendere
 test('mixed carrier versions and repeated mentions follow the draft, independent of catalog order', () => {
   const first = encodeDelegationCarrier('codex', 'Codex')
   const second = encodeDelegationCarrier('pi', 'Pi Agent', 'model')
-  const html = renderCard(hostInstruction(`${first} review, ${second} implement, ${first} verify`))
+  const instruction = hostInstruction(`${first} review, ${second} implement, ${first} verify`)
+  assert.deepEqual(instruction.split('\n').filter(line => line.startsWith('assignment_id=')), [
+    'assignment_id="A1" agent="codex"', 'assignment_id="A2" agent="pi"', 'assignment_id="A3" agent="codex"',
+  ])
+  const html = renderCard(instruction)
+  assert.doesNotMatch(html, /assignment_id/u)
   assert.match(html, /Codex.*review, .*Pi Agent.*implement, .*Codex.*verify/u)
   assert.equal(html.match(/data-part="target"/gu)?.length, 3)
 })
