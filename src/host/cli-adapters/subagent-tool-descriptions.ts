@@ -28,6 +28,14 @@ export const AGENT_SUBAGENT_DESCRIPTIONS = {
     zh: '发送给已创建子代理的后续消息。',
     en: 'A follow-up message for an already created child.',
   },
+  assignmentId: {
+    zh: '执行 start 或 send 时，如果当前委派指令提供了委派编号，请原样复制该 assignment ID。',
+    en: 'For start and send, copy the assignment ID from the current delegation instructions when provided.',
+  },
+  role: {
+    zh: '已分配的 CodingNS 自定义角色标识（slug）。',
+    en: 'Assigned CodingNS custom role slug.',
+  },
 } as const
 
 /** Only unchanged descriptions owned by this tool qualify for the local translation. */
