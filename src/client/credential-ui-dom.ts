@@ -6,6 +6,7 @@
  * to that section, so this layer mirrors the delegation compatibility path:
  * hide the real React row and proxy it into Add without moving React-owned DOM.
  */
+import { slashProxySources, watchSlashMenuOrder } from './slash-menu-order.js'
 
 export const CREDENTIAL_MENU_ROW_ATTRIBUTE = 'data-codingns-credential-row'
 export const CREDENTIAL_MENU_PROXY_ATTRIBUTE = 'data-codingns-credential-proxy'
@@ -61,6 +62,7 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
     })
   })
 
+  const stopMenuOrder = watchSlashMenuOrder(dom)
   dom.addEventListener('focusin', onFocusIn, true)
   installStyles(dom)
   observer.observe(dom.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected'] })
@@ -69,6 +71,7 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
   return () => {
     if (disposed) return
     disposed = true
+    stopMenuOrder()
     observer.disconnect()
     dom.removeEventListener('focusin', onFocusIn, true)
     if (inputPrototype !== undefined && originalFocus !== undefined && inputPrototype.focus === patchedFocus) {
@@ -106,7 +109,7 @@ function scan(dom: Document, label: string, popupPlaceholder: string): void {
   }
 
   let proxy = listbox.querySelector(`[${CREDENTIAL_MENU_PROXY_ATTRIBUTE}]`)
-  if (proxy !== null && proxy.getAttribute('data-codingns-credential-source') !== row.getAttribute('id')) {
+  if (proxy !== null && slashProxySources.get(proxy) !== row) {
     proxy.remove()
     proxy = null
   }
@@ -118,6 +121,7 @@ function scan(dom: Document, label: string, popupPlaceholder: string): void {
     proxy.setAttribute(CREDENTIAL_MENU_PROXY_ATTRIBUTE, '')
     proxy.setAttribute('data-codingns-credential-source', row.getAttribute('id') ?? '')
     proxy.setAttribute('data-active', 'false')
+    slashProxySources.set(proxy, row)
     forwardEvent(proxy, row, 'mousemove')
     forwardEvent(proxy, row, 'mousedown')
     proxy.addEventListener('click', (event) => {

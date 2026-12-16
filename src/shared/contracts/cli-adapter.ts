@@ -235,6 +235,7 @@ export interface CodingNsCliSessionConfig {
 
 /** A session-scoped delegation target authorized via /delegate. */
 export interface CodingNsDelegatedTarget {
+  readonly effortId?: string
   readonly adapterId: CodingNsCliAdapterId
   readonly modelId?: string
   readonly roleSlug?: string

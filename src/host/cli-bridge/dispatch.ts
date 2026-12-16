@@ -2,7 +2,7 @@ import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { createRoleSnapshot, formatRoleInstructions } from '../../shared/contracts/agent-role.js'
 import type { AgentRoleService } from '../roles/service.js'
 import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from '../cli-adapters/native-subagent-dispatch.js'
-import { getDelegationAttachmentContext, getDelegationModel, getDelegationRoleTarget, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationTarget, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
 import { getNativeSubagents } from '../cli-adapters/native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from '../cli-adapters/native-team-subagent.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
@@ -103,7 +103,6 @@ export async function dispatchBridgeSubagent(
     return bridgeFailure(`ROLE_NOT_FOUND: custom role "${requestedRoleSlug}" was not found.`)
   }
   const roleSnapshot = resolvedRole === undefined ? undefined : createRoleSnapshot(resolvedRole)
-  const authorizedRoleTarget = requestedRoleSlug === undefined ? undefined : getDelegationRoleTarget(parentId, requestedRoleSlug)
   const requestedAgent = request.agent?.trim() ?? ''
   const fallbackAdapterId = (resolvedRole?.adapterId ?? authorizedTarget?.adapterId ?? sessionAdapterId ?? '').trim()
   const adapterId = isExternalSubagentId(requestedAgent) ? requestedAgent : fallbackAdapterId
@@ -142,17 +141,19 @@ export async function dispatchBridgeSubagent(
         : 'DELEGATE_DEPENDENCY_FAILED_REVIEW_REQUIRED: a prerequisite subagent failed; call read/wait to inspect it before recreating or taking it over.')
     }
     const rememberedTarget = sessionDelegatedTargets.find((target) => (
-      resolvedRole !== undefined ? target.roleSlug === resolvedRole.slug : target.adapterId === adapterId
+      target.adapterId === adapterId && target.roleSlug === requestedRoleSlug
     ))
     const sameRoleAdapter = resolvedRole !== undefined && resolvedRole.adapterId === adapterId
     const explicitModelId = request.model?.trim() || inferredModelId
-    const roleModelId = sameRoleAdapter ? (authorizedRoleTarget?.modelId ?? resolvedRole?.modelId) : undefined
-    const roleEffortId = sameRoleAdapter ? (authorizedRoleTarget?.effortId ?? resolvedRole?.effortId) : undefined
-    const roleServiceTierId = sameRoleAdapter ? (authorizedRoleTarget?.serviceTierId ?? resolvedRole?.serviceTierId) : undefined
-    const modelId = getDelegationModel(parentId, adapterId)
+    const target = getDelegationTarget(parentId, adapterId, requestedRoleSlug)
+    const roleModelId = sameRoleAdapter ? resolvedRole.modelId : undefined
+    const roleServiceTierId = target?.serviceTierId ?? (sameRoleAdapter ? resolvedRole.serviceTierId : undefined)
+    const modelId = target?.modelId
       ?? (enforceSessionTargets
         ? (rememberedTarget?.modelId ?? explicitModelId ?? roleModelId)
         : (explicitModelId ?? roleModelId ?? rememberedTarget?.modelId))
+    const effortId = target?.effortId ?? (sameRoleAdapter ? resolvedRole.effortId : undefined)
+      ?? (rememberedTarget?.modelId === modelId ? rememberedTarget?.effortId : undefined)
     const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const effectivePrompt = adapterId === 'dsh' && resolvedRole !== undefined && resolvedRole.instructions.trim() !== ''
       ? `${formatRoleInstructions(resolvedRole)}\n\n${request.prompt}`
@@ -165,12 +166,13 @@ export async function dispatchBridgeSubagent(
       turnWatcher,
       delegation,
       modelId,
+      effortId,
       // 外部 CLI 的桥接调用由调用方决定是否后台运行。MCP/Command Code 入口
       // 会显式传 true，避免工具调用被迫等待子会话首轮完成；保留缺省同步语义
       // 兼容 Host 内部直接调用 dispatchBridgeSubagent 的旧消费者。
       background: request.runInBackground === true,
       select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, action, {
-        ...(roleEffortId === undefined ? {} : { effortId: roleEffortId }),
+        ...(effortId === undefined ? {} : { effortId }),
         ...(roleServiceTierId === undefined ? {} : { serviceTierId: roleServiceTierId }),
         ...(resolvedRole === undefined ? {} : { roleSlug: resolvedRole.slug }),
         ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
@@ -183,7 +185,7 @@ export async function dispatchBridgeSubagent(
         origin: 'subagent',
         ...(sameRoleAdapter && resolvedRole.providerId ? { providerId: resolvedRole.providerId } : {}),
         ...(modelId ? { modelId } : {}),
-        ...(roleEffortId ? { effortId: roleEffortId } : {}),
+        ...(effortId ? { effortId } : {}),
         roleSlug: resolvedRole.slug,
         ...(roleSnapshot === undefined ? {} : { roleSnapshot }),
         roleInstructionsDelivered: true,

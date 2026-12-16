@@ -5,11 +5,12 @@
  * DSH 的富文本渲染中不可见，但仍会随普通草稿序列化，Host 提交时会完整消费。
  */
 export interface DelegationCarrier {
-  readonly version: 1 | 2 | 3
+  readonly version: 1 | 2 | 3 | 4
   readonly adapterId: string
   readonly label: string
   /** 用户明确选择的目标模型；v1 carrier 没有该字段。 */
   readonly modelId?: string
+  readonly effortId?: string
   /** Custom CodingNS role slug selected via v3 role carrier. */
   readonly roleSlug?: string
 }
@@ -18,7 +19,7 @@ const CARRIER_PREFIX = '<!--codingns:delegate:v1:'
 const CARRIER_V2_PREFIX = '<!--codingns:delegate:v2:'
 const CARRIER_V3_ROLE_PREFIX = '<!--codingns:delegate:v3:role:'
 const CARRIER_V1_PATTERN = /<!--codingns:delegate:v1:([^:>]+):([^>]+)-->/gu
-const CARRIER_V2_PATTERN = /<!--codingns:delegate:v2:([^:>]+):([^:>]+):([^>]+)-->/gu
+const MODEL_CARRIER_PATTERN = /<!--codingns:delegate:(?:v2:|v4:([^:>]+):)([^:>]+):([^:>]+):([^>]+)-->/gu
 const CARRIER_V3_ROLE_PATTERN = /<!--codingns:delegate:v3:role:([^:>]+):([^>]+)-->/gu
 const MALFORMED_CARRIER_PATTERN = /<!--codingns:delegate:[^>]*-->/gu
 
@@ -29,13 +30,14 @@ export interface ParsedDelegationCarriers {
   readonly found: boolean
 }
 
-export function encodeDelegationCarrier(adapterId: string, label: string, modelId?: string): string {
+export function encodeDelegationCarrier(adapterId: string, label: string, modelId?: string, effortId?: string): string {
   const normalizedId = adapterId.trim()
   const normalizedLabel = label.trim() || normalizedId
   const normalizedModel = modelId?.trim() || ''
   if (normalizedId === '') throw new Error('The delegation carrier adapterId cannot be empty.')
   if (normalizedModel !== '') {
-    return `@${normalizedLabel}${CARRIER_V2_PREFIX}${encodeURIComponent(normalizedId)}:${encodeURIComponent(normalizedModel)}:${encodeURIComponent(normalizedLabel)}-->`
+    const prefix = effortId?.trim() ? `<!--codingns:delegate:v4:${encodeURIComponent(effortId.trim())}:` : CARRIER_V2_PREFIX
+    return `@${normalizedLabel}${prefix}${encodeURIComponent(normalizedId)}:${encodeURIComponent(normalizedModel)}:${encodeURIComponent(normalizedLabel)}-->`
   }
   return `@${normalizedLabel}${CARRIER_PREFIX}${encodeURIComponent(normalizedId)}:${encodeURIComponent(normalizedLabel)}-->`
 }
@@ -71,11 +73,13 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
   const ranges: Array<readonly [number, number]> = []
   let found = false
 
-  for (const match of text.matchAll(CARRIER_V2_PATTERN)) {
+  for (const match of text.matchAll(MODEL_CARRIER_PATTERN)) {
     found = true
-    const rawId = match[1] ?? ''
-    const rawModel = match[2] ?? ''
-    const rawLabel = match[3] ?? ''
+    const effortId = decodePart(match[1])
+    if (match[1] !== undefined && !effortId) errors.push('DELEGATE_CARRIER_INVALID: invalid effort')
+    const rawId = match[2] ?? ''
+    const rawModel = match[3] ?? ''
+    const rawLabel = match[4] ?? ''
     const index = match.index ?? -1
     if (index < 0) continue
     let adapterId = ''
@@ -95,7 +99,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
       : index
     ranges.push([start, index + match[0].length])
     if (adapterId !== '' && modelId !== '' && label !== '' && !carriers.some((item) => item.adapterId === adapterId)) {
-      carriers.push({ version: 2, adapterId, label, modelId })
+      carriers.push(effortId ? { version: 4, adapterId, label, modelId, effortId } : { version: 2, adapterId, label, modelId })
     }
   }
 
@@ -153,7 +157,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     const index = match.index ?? -1
     if (index < 0
       || /^<!--codingns:delegate:v1:[^:>]+:[^>]+-->$/u.test(match[0])
-      || /^<!--codingns:delegate:v2:[^:>]+:[^:>]+:[^>]+-->$/u.test(match[0])
+      || /^<!--codingns:delegate:(?:v2:|v4:[^:>]+:)[^:>]+:[^:>]+:[^>]+-->$/u.test(match[0])
       || /^<!--codingns:delegate:v3:role:[^:>]+:[^>]+-->$/u.test(match[0])) continue
     found = true
     errors.push('DELEGATE_CARRIER_INVALID: carrier format is not supported')
@@ -197,10 +201,10 @@ function decodePart(value: string | undefined): string | undefined {
  */
 export function findDelegationCarrier(text: string, from: number): FoundDelegationCarrier | undefined {
   let best: FoundDelegationCarrier | undefined
-  const collect = (pattern: RegExp, labelGroup: number): void => {
+  const collect = (pattern: RegExp, labelGroup: number, adapterGroup = 1): void => {
     for (const match of text.matchAll(pattern)) {
       const index = match.index ?? -1
-      const adapterId = decodePart(match[1])
+      const adapterId = decodePart(match[adapterGroup])
       const label = decodePart(match[labelGroup])
       if (index < 0 || adapterId === undefined || label === undefined) continue
       const mention = `@${label}`
@@ -224,7 +228,7 @@ export function findDelegationCarrier(text: string, from: number): FoundDelegati
     }
   }
   collect(CARRIER_V1_PATTERN, 2)
-  collect(CARRIER_V2_PATTERN, 3)
+  collect(MODEL_CARRIER_PATTERN, 4, 2)
   collectRole(CARRIER_V3_ROLE_PATTERN)
   return best
 }

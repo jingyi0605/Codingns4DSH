@@ -1,4 +1,6 @@
 import { DEFAULT_SUBAGENT_BRIDGE_SETTINGS } from '../../shared/contracts/config.js'
+import { toCliProviderId } from '../../shared/cli-provider-route.js'
+import { supportsFlatSubagentActivation } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { isDelegationTargetAllowed, watchDelegationTurn, type DelegationAttachmentContext, type DelegationTurnWatcher } from './delegation-authorization.js'
 import { resolveNativeSubagentModel } from './native-subagent-model.js'
@@ -58,6 +60,7 @@ export interface NativeSubagentDispatchRequest {
   readonly parentAgent: NativeParentAgent
   readonly parentId: string
   readonly modelId?: string | undefined
+  readonly effortId?: string | undefined
   /**
    * 子会话起始目录。缺省时子会话继承父级当前目录；旧版本 DSH 会忽略该字段。
    * 相对路径由 DSH 相对父级当前目录解析，这里不做本地拼接。
@@ -588,7 +591,12 @@ export async function dispatchNativeSubagent(
       const signal = AbortSignal.any([request.signal, request.delegation?.signal, turnWatcher.signal]
         .filter((signal) => signal !== undefined))
       signal.throwIfAborted()
-      agentOptions = request.adapterId === 'dsh' ? await resolveNativeSubagentModel(sessions, request.modelId) : undefined
+      if (request.adapterId === 'dsh') {
+        agentOptions = await resolveNativeSubagentModel(sessions, request.modelId, request.effortId)
+      } else if (supportsFlatSubagentActivation(service)) {
+        // DSH initializes the child model before subagent/start. Effort belongs to the CLI binding.
+        agentOptions = { provider: toCliProviderId(request.adapterId), model: request.modelId || 'provider-default' }
+      }
       started = await select(async () => {
         signal.throwIfAborted()
         if (!isDelegationTargetAllowed(request.parentId, request.adapterId)) {

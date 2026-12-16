@@ -14,8 +14,7 @@ export interface DelegationAttachmentContext {
 }
 
 interface DelegationAuthorization extends DelegationAttachmentContext {
-  readonly targets: ReadonlyMap<string, string | undefined>
-  readonly roleTargets: ReadonlyMap<string, DelegationAuthorizationTarget>
+  readonly targets: ReadonlySet<string>
   readonly orderedTargets: readonly DelegationAuthorizationTarget[]
   release(): void
 }
@@ -67,8 +66,7 @@ export function setDelegationAuthorization(
 ): () => void {
   const id = sessionId.trim()
   if (id === '' || signal?.aborted) return () => {}
-  const normalized = new Map<string, string | undefined>()
-  const roleTargets = new Map<string, DelegationAuthorizationTarget>()
+  const normalized = new Set<string>()
   const orderedTargets: DelegationAuthorizationTarget[] = []
   for (const target of targets) {
     const adapterId = typeof target === 'string' ? target.trim() : target.adapterId.trim()
@@ -77,16 +75,13 @@ export function setDelegationAuthorization(
     const roleSlug = typeof target === 'string' ? undefined : target.roleSlug?.trim() || undefined
     const effortId = typeof target === 'string' ? undefined : target.effortId?.trim() || undefined
     const serviceTierId = typeof target === 'string' ? undefined : target.serviceTierId?.trim() || undefined
-    if (!normalized.has(adapterId)) normalized.set(adapterId, modelId)
+    normalized.add(adapterId)
     const entry: DelegationAuthorizationTarget = {
       adapterId,
       ...(modelId === undefined ? {} : { modelId }),
       ...(roleSlug === undefined ? {} : { roleSlug }),
       ...(effortId === undefined ? {} : { effortId }),
       ...(serviceTierId === undefined ? {} : { serviceTierId }),
-    }
-    if (roleSlug !== undefined && !roleTargets.has(roleSlug)) {
-      roleTargets.set(roleSlug, entry)
     }
     if (!orderedTargets.some((item) => item.adapterId === entry.adapterId && item.roleSlug === entry.roleSlug)) {
       orderedTargets.push(entry)
@@ -103,7 +98,7 @@ export function setDelegationAuthorization(
     abortTurnWatchers(id, reason)
     lifetime.abort(reason)
   }
-  const authorization = { targets: normalized, roleTargets, orderedTargets, attachments, signal: lifetime.signal, release }
+  const authorization = { targets: normalized, orderedTargets, attachments, signal: lifetime.signal, release }
   authorizations.set(id, authorization)
   signal?.addEventListener('abort', release, { once: true })
   return release
@@ -131,9 +126,10 @@ export function isDelegationTargetAllowed(sessionId: string, adapterId: string):
   return targets === undefined || targets.has(adapterId.trim())
 }
 
-/** 读取 carrier 明确授权的模型；旧 v1 或未授权模型时返回 undefined。 */
-export function getDelegationModel(sessionId: string, adapterId: string): string | undefined {
-  return authorizations.get(sessionId.trim())?.targets.get(adapterId.trim())
+/** Keep the model and effort together when several roles use the same adapter. */
+export function getDelegationTarget(sessionId: string, adapterId: string, roleSlug?: string): DelegationAuthorizationTarget | undefined {
+  return authorizations.get(sessionId.trim())?.orderedTargets.find(target =>
+    target.adapterId === adapterId.trim() && target.roleSlug === roleSlug)
 }
 
 export function getDelegationAttachmentContext(sessionId: string, adapterId: string): DelegationAttachmentContext | undefined {
@@ -148,10 +144,6 @@ export function getDelegationAttachmentContext(sessionId: string, adapterId: str
  * 直接回退到父会话适配器，就会把“选择 Claude Code”的任务错误地再次创建成
  * Command Code。多个目标时不猜测，仍要求模型显式传入目标。
  */
-export function getDelegationRoleTarget(sessionId: string, roleSlug: string): DelegationAuthorizationTarget | undefined {
-  return authorizations.get(sessionId.trim())?.roleTargets.get(roleSlug.trim())
-}
-
 export function getSingleDelegationTarget(sessionId: string): DelegationAuthorizationTarget | undefined {
   const ordered = authorizations.get(sessionId.trim())?.orderedTargets
   if (ordered === undefined || ordered.length !== 1) return undefined

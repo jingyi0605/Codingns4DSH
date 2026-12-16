@@ -9,7 +9,7 @@ export interface NativeSubagentStartSpec {
     readonly parent: unknown
     /** 相对目录由 DSH 相对父会话解析；未指定时继承父目录。 */
     readonly cwd?: string
-    /** 仅原生 spawn 目标支持逐个子代理覆盖模型路由。 */
+    /** 原生 spawn 和支持顶层 Activation 的外部 Provider 可指定子会话初始路由。 */
     readonly agentOptions?: {
       readonly provider?: string
       readonly model?: string

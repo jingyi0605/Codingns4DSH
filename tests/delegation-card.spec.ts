@@ -37,6 +37,14 @@ test('Host 实际生成的委派指令能解析出任务和目标 Agent', () => 
   assert.equal(parseDelegationInstruction(`为什么界面显示了这段？\n${instruction}`), undefined, '引用指令的普通消息保持原样')
 })
 
+test('委派卡片同时保留模型与明确指定的思考强度', () => {
+  const instruction = hostInstruction('检查改动 @Codex<!--codingns:delegate:v4:max:codex:hl%2Fsol:Codex-->')
+  assert.deepEqual(parseDelegationInstruction(instruction), {
+    task: '检查改动',
+    targets: [{ adapterId: 'codex', label: 'Codex', modelId: 'hl/sol', effortId: 'max' }],
+  })
+})
+
 test('历史会话里的中文委派指令仍能解析', () => {
   const instruction = [
     '[CodingNS 委派指令]',

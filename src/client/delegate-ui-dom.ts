@@ -9,7 +9,7 @@
  *    绝不搬动它；「添加」分类末尾放一个克隆行，交互事件转发回真实行。
  *    - 不用 CSS `order` 让真实行「看起来」在添加分类里：`order` 只改视觉位置，
  *      而菜单高亮由 store 的候选顺序（等于 DOM 顺序）驱动，两者会分叉——方向键
- *      走到委派时高亮会突然跳到上面去。克隆行则让视觉与键盘顺序保持一致。
+ *      走到委派时高亮会突然跳到上面去。方向键由 watchSlashMenuOrder 按克隆行的位置校正。
  *    - 绝不移动 React 拥有的节点，否则下一次协调时 React 的 insertBefore 会抛
  *      NotFoundError 打断整个菜单。
  *    - 克隆行**不能继承**隐藏标记，否则真实行和克隆行都被隐藏，委派入口整个消失；
@@ -21,6 +21,7 @@
  *   `span[class*="itemName"]`；分类标题在 `div[class*="sectionTitle"]`，「添加」恒为首个；
  * - 委派弹层的搜索框 placeholder 由插件自己提供，行标题在 `span[class*="labelText"]`。
  */
+import { slashProxySources, watchSlashMenuOrder } from './slash-menu-order.js'
 import { providerIconUrl } from './provider-icons.js'
 import type { DelegateAdapterOption } from './delegate-plan.js'
 import { parseDelegationInstructionDetails } from '../shared/delegation-instruction.js'
@@ -69,7 +70,7 @@ const DELEGATE_UI_STYLE_TEXT = `[${DELEGATE_MENU_ROW_ATTRIBUTE}]:not([${DELEGATE
   + `[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}] [data-codingns-delegation-card-task]{display:inline;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`
 
 /** 克隆行 → 真实行；真实行被 React 重建时据此判定需要重建克隆。 */
-const proxySources = new WeakMap<Element, Element>()
+
 const timelineCardSources = new WeakMap<Element, Node>()
 
 let popupOptions: readonly DelegateAdapterOption[] = []
@@ -128,6 +129,7 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
   let needsMenu = false
   let needsChips = false
   let needsTimeline = false
+  const stopMenuOrder = dom && watchSlashMenuOrder(dom)
   let activeProxies: Element[] = []
 
   const observe = (): void => {
@@ -225,6 +227,7 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
       if (disposed) return
       disposed = true
       observer?.disconnect()
+      stopMenuOrder?.()
       activeProxies = []
       if (requestRefresh === scheduleFullScan) requestRefresh = undefined
       if (dom !== undefined) removeDelegateNodes(dom)
@@ -268,12 +271,12 @@ function relocateMenuRow(listboxes: readonly Element[], label: string): void {
     return
   }
   const existing = listbox.querySelector(`[${DELEGATE_MENU_PROXY_ATTRIBUTE}]`)
-  let proxy = existing !== null && proxySources.get(existing) === row ? existing : undefined
+  let proxy = existing !== null && slashProxySources.get(existing) === row ? existing : undefined
   if (proxy === undefined) {
     existing?.remove()
     proxy = buildProxyRow(row)
     insertAfterSectionOptions(section, proxy)
-    proxySources.set(proxy, row)
+    slashProxySources.set(proxy, row)
   }
   // 克隆行没挂进文档就撤回隐藏，宁可留在原分类，也不能让委派入口两边都看不见。
   if (proxy.parentNode === null) row.removeAttribute(DELEGATE_MENU_ROW_ATTRIBUTE)
@@ -491,7 +494,7 @@ function decorateTimelineNode(node: Node, dom: Document, iconUrl: (adapterId: st
 }
 
 const TIMELINE_CARRIER_V1_PATTERN = /<!--codingns:delegate:v1:([^:>]+):([^>]+)-->/gu
-const TIMELINE_CARRIER_V2_PATTERN = /<!--codingns:delegate:v2:([^:>]+):([^:>]+):([^>]+)-->/gu
+const TIMELINE_CARRIER_V2_PATTERN = /<!--codingns:delegate:(?:v2:|v4:[^:>]+:)([^:>]+):([^:>]+):([^>]+)-->/gu
 
 export interface DelegationTimelineMention {
   readonly raw: string
@@ -505,6 +508,7 @@ export interface DelegationTimelineTarget {
   readonly adapterId: string
   readonly label: string
   readonly modelId?: string
+  readonly effortId?: string
 }
 
 export interface DelegationTimelineCard {
@@ -528,7 +532,8 @@ export function parseDelegationTimelineCard(value: string): DelegationTimelineCa
     const label = target[2]?.trim() ?? ''
     const modelId = target[3]?.trim() ?? ''
     if (adapterId === '' || label === '' || targets.some((item) => item.adapterId === adapterId)) continue
-    targets.push({ adapterId, label, ...(modelId !== '' && modelId !== 'adapter default' && modelId !== DEFAULT_ADAPTER_MODEL_LABEL ? { modelId } : {}) })
+    const effortId = /, effort: ([^,]+), capabilities:/u.exec(line)?.[1]
+    targets.push({ adapterId, label, ...(effortId ? { effortId } : {}), ...(modelId !== '' && modelId !== 'adapter default' && modelId !== DEFAULT_ADAPTER_MODEL_LABEL ? { modelId } : {}) })
   }
   if (targets.length === 0) return undefined
   return { raw: value, task: instruction.task, targets }
@@ -609,7 +614,7 @@ function buildTimelineCard(
       badge.append(logo)
     }
     const label = dom.createElement('span')
-    label.textContent = target.modelId === undefined ? target.label : `${target.label} · ${target.modelId}`
+    label.textContent = [target.label, target.modelId, target.effortId].filter(Boolean).join(' · ')
     badge.append(label)
     targets.append(badge)
   }

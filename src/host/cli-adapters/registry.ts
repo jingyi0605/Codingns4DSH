@@ -35,7 +35,7 @@ import type {
   CodingNsCliSessionProbeInput,
   CodingNsCliSessionProbeResult,
 } from './driver.js'
-import { CodingNsCliSessionStore } from './session-store.js'
+import { CodingNsCliSessionStore, normalizeDelegatedTargets } from './session-store.js'
 import { readLegacyImportedAdapterPreferences } from './legacy-session-settings.js'
 import { knownAntigravityContextWindow, knownClaudeContextWindow, knownCodexContextWindow, knownCommandCodeContextWindow, knownOpenCodeContextWindow } from './model-catalog.js'
 import { toCliProviderId } from '../../shared/cli-provider-route.js'
@@ -677,20 +677,9 @@ export class CodingNsCliAdapterRegistry {
   recordDelegatedTargets(sessionId: string, targets: readonly CodingNsDelegatedTarget[]): void {
     const id = sessionId.trim()
     if (id === '' || targets.length === 0) return
-    const merged = new Map<string, string | undefined>()
-    for (const existing of this.delegatedTargets.get(id) ?? this.sessionStore?.get(id)?.delegatedTargets ?? []) {
-      const adapterId = existing.adapterId.trim()
-      if (adapterId !== '') merged.set(adapterId, existing.modelId?.trim() || undefined)
-    }
-    for (const target of targets) {
-      const adapterId = target.adapterId.trim()
-      if (adapterId === '') continue
-      merged.set(adapterId, target.modelId?.trim() || undefined)
-    }
-    if (merged.size === 0) return
-    const next: readonly CodingNsDelegatedTarget[] = [...merged.entries()].map(([adapterId, modelId]) => (
-      modelId === undefined ? { adapterId } : { adapterId, modelId }
-    ))
+    const previous = this.delegatedTargets.get(id) ?? this.sessionStore?.get(id)?.delegatedTargets ?? []
+    const next = normalizeDelegatedTargets([...previous, ...targets])
+    if (next.length === 0) return
     this.delegatedTargets.set(id, next)
     const current = this.sessions.get(id)
     if (current !== undefined) this.sessions.set(id, { ...current, delegatedTargets: next })
@@ -702,28 +691,16 @@ export class CodingNsCliAdapterRegistry {
   getDelegatedTargets(sessionId: string): readonly CodingNsDelegatedTarget[] {
     const id = sessionId.trim()
     if (id === '') return []
-    const byAdapter = new Map<string, string | undefined>()
-    const addTarget = (adapterId: string, modelId?: string, overwrite = true): void => {
-      const normalized = adapterId.trim()
-      if (normalized === '') return
-      if (!overwrite && byAdapter.has(normalized)) return
-      const normalizedModel = modelId?.trim() || undefined
-      byAdapter.set(normalized, normalizedModel)
-    }
-    for (const target of this.sessionStore?.get(id)?.delegatedTargets ?? []) {
-      addTarget(target.adapterId, target.modelId, true)
-    }
-    for (const target of this.delegatedTargets.get(id) ?? []) {
-      addTarget(target.adapterId, target.modelId, true)
-    }
+    const targets = [...(this.delegatedTargets.get(id) ?? this.sessionStore?.get(id)?.delegatedTargets ?? [])]
+    const adapters = new Set(targets.map(target => target.adapterId))
     for (const record of this.sessionStore?.list({ includeArchived: true }) ?? []) {
-      if (record.origin === 'subagent' && record.parentSessionId === id) {
-        addTarget(record.adapterId, record.modelId, false)
+      if (record.origin === 'subagent' && record.parentSessionId === id && !adapters.has(record.adapterId)) {
+        const { adapterId, modelId } = record
+        adapters.add(adapterId)
+        targets.push(modelId ? { adapterId, modelId } : { adapterId })
       }
     }
-    return [...byAdapter.entries()].map(([adapterId, modelId]) => (
-      modelId === undefined ? { adapterId } : { adapterId, modelId }
-    ))
+    return targets
   }
 
   /** 读取宿主原生 Session；身份判断必须优先使用其 header。 */

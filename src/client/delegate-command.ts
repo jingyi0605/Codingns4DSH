@@ -16,20 +16,41 @@ import { debugInfo, debugWarn } from '../shared/debug.js'
 import { encodeDelegationCarrier, encodeRoleDelegationCarrier } from '../shared/delegation-carrier.js'
 import { refreshAgentRoles } from './roles/store.js'
 import { createMagpieModelTagNode } from './magpie-model-tag.js'
+import { agentHostIdForSession } from './agent-host-catalog.js'
 import { bareSlashSpanAtCaret } from './command-token.js'
 
 const DELEGATE_REFERENCE_SOURCE = 'codingns-delegate'
 const delegateReferenceLabels = new Map<string, string>()
-interface DelegateReferenceSelection {
-  readonly adapterId: string
-  readonly label: string
-  readonly modelId?: string
-}
-const delegateReferenceSelections = new Map<string, DelegateReferenceSelection>()
+const delegateAdapterLabels = new Map<string, string>()
 
-function delegateReferenceKey(adapterId: string, modelId?: string): string {
-  return modelId?.trim() ? `${adapterId}\u0000${modelId.trim()}` : adapterId
+interface ModelRow {
+  readonly id: string
+  readonly label: string
+  readonly efforts: readonly { id: string; label: string }[]
+  readonly detail?: string
+  readonly magpie?: boolean
+  readonly magpieProviderId?: string
 }
+
+function lastSelectionKey(sessionId: string, adapterId: string): string {
+  return `codingns.delegate.last:${agentHostIdForSession(sessionId)}:${adapterId}`
+}
+
+function lastSelection(sessionId: string, adapterId: string, models: readonly ModelRow[]) {
+  try {
+    const saved = window.localStorage.getItem(lastSelectionKey(sessionId, adapterId))
+    if (!saved) return
+    const [modelId, effortId] = JSON.parse(saved)
+    const model = models.find(item => item.id === modelId)
+    const effort = model?.efforts.find(item => item.id === effortId)
+    if (model && (effort || (!effortId && !model.efforts.length))) return { model, effort }
+  } catch {
+    // Local storage may be disabled or contain an unreadable preference.
+    return undefined
+  }
+}
+
+type OpenDelegateModels = (sessionId: string, adapter: SelectOption, span: TokenSpan) => boolean
 
 interface TokenSpan {
   readonly start: number
@@ -95,9 +116,11 @@ interface SelectOption {
   readonly label: string
   readonly detail?: string
   readonly badge?: string
+  readonly supportsEffort?: boolean
 }
 
 interface DelegateCapability {
+  readonly supportsEffort?: boolean
   readonly supported: boolean
   readonly code: string
   readonly message: string
@@ -181,7 +204,7 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
   }
   const t = options.locale.bind('codingns')
   try {
-    registerDelegateReferenceCodec(ctx, options)
+    const openModels = registerDelegateReferenceCodec(ctx, options)
     // 注册必须由本作用域的 effect 持有：commandUi.register 的 disposer 只在显式
     // 调用时才移除命令，effect 保证停用时一定会调用它。
     ctx.effect(() => commandUi.register({
@@ -217,7 +240,7 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
             const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
             const list = [
               ...delegateRoleOptions(rolesState.roles, fullCatalog),
-              ...delegateAdapterOptions(fullCatalog),
+              ...delegateAdapterOptions(fullCatalog).map(item => ({ ...item, supportsEffort: capability.supportsEffort === true })),
             ]
             setDelegatePopupOptions(list)
             return list
@@ -240,6 +263,10 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
             : delegateCommandSpan(draft, snapshot.draftRev, selection)
               ?? bareSlashSpanAtCaret(draft, snapshot.draftRev, selection)
               ?? (selection === undefined ? undefined : { ...selection, draftRev: snapshot.draftRev })
+          if (!option.id.startsWith('role:')) {
+            const token = span ?? { start: draft.length, end: draft.length, draftRev: snapshot.draftRev ?? 0 }
+            if (openModels(session.sessionId, option, token)) return
+          }
           const inserted = span !== undefined && input.insertReference?.({
             source: DELEGATE_REFERENCE_SOURCE,
             ref: option.id,
@@ -300,7 +327,8 @@ function delegateCommandSpan(
  * inputTriggers 登记 codec，是因为 DSH 在提交 ReferenceChip 时按 source 查找
  * 序列化器；候选列表固定为空，并隐藏分组标题，因此不会产生可见的 `@` 菜单项。
  */
-function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateCommandOptions): void {
+function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateCommandOptions): OpenDelegateModels {
+  let openModels: OpenDelegateModels | undefined
   const inputTriggers = readService<InputTriggersService>(ctx, 'inputTriggers')
   const source: InputTriggerSource = {
     trigger: '@',
@@ -311,8 +339,7 @@ function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateC
     },
     onPick(pick) {
       const ref = pick.candidate.value ?? pick.candidate.name
-      const selection = delegateReferenceSelections.get(ref)
-      const label = pick.candidate.label?.trim() || selection?.label || delegateReferenceLabels.get(ref) || ref
+      const label = pick.candidate.label?.trim() || delegateReferenceLabels.get(ref) || ref
       delegateReferenceLabels.set(ref, label)
       return { insert: { source: DELEGATE_REFERENCE_SOURCE, ref, label, appearance: 'session', clipboardText: `@${label}` } }
     },
@@ -326,10 +353,9 @@ function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateC
           const label = delegateReferenceLabels.get(ref) || slug
           return encodeRoleDelegationCarrier(slug, label)
         }
-        const selection = delegateReferenceSelections.get(ref)
-        const adapterId = selection?.adapterId || ref.split('\u0000', 1)[0] || ref
-        const label = selection?.label || delegateReferenceLabels.get(ref) || adapterId
-        return encodeDelegationCarrier(adapterId, label, selection?.modelId)
+        const [adapterId = ref, modelId, effortId] = ref.split('\u0000')
+        const label = delegateAdapterLabels.get(adapterId) || delegateReferenceLabels.get(adapterId) || adapterId
+        return encodeDelegationCarrier(adapterId, label, modelId, effortId)
       },
     },
   }
@@ -337,18 +363,21 @@ function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateC
     ctx.effect(() => {
       // 自定义 `#` 入口不依赖 inputTriggers。移动端服务装配顺序可能是
       // commandUi 先就绪、inputTriggers 后就绪；不能因为一次性探测失败而丢掉核心入口。
-      const disposeHashShortcut = registerDelegateHashShortcut(ctx, options)
+      const shortcut = registerDelegateHashShortcut(ctx, options)
+      openModels = shortcut.openModels
       const disposeSource = inputTriggers !== undefined && typeof inputTriggers.registerSource === 'function'
         ? inputTriggers.registerSource(source)
         : undefined
       return () => {
-        disposeHashShortcut()
+        openModels = undefined
+        shortcut.dispose()
         disposeSource?.()
       }
     }, 'codingns4dsh: delegate reference source')
   } catch (error) {
     debugWarn('codingns4dsh: Agent 引用源注册失败', { error: error instanceof Error ? error.message : String(error) })
   }
+  return (...args) => openModels?.(...args) ?? false
 }
 
 /**
@@ -359,15 +388,16 @@ function registerDelegateReferenceCodec(ctx: Context, options: RegisterDelegateC
  * `#` 触发适配器列表，点击适配器后立即请求它的模型目录，点击模型时才写入结构化
  * ReferenceChip。草稿里不会留下“已选择，请继续输入”的持久提示。
  */
-function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCommandOptions): () => void {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return () => undefined
+function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCommandOptions): { openModels: OpenDelegateModels; dispose: () => void } {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return { openModels: () => false, dispose: () => undefined }
   const t = options.locale.bind('codingns')
   let popup: HTMLElement | undefined
   let popupSessionId = ''
   let popupMode: 'adapter' | 'model' = 'adapter'
-  let popupAdapter: DelegateAdapterOption | undefined
+  let popupAdapter: SelectOption | undefined
   let popupOptions: readonly DelegateAdapterOption[] = []
-  let popupModels: readonly { id: string; label: string; detail?: string; magpie?: boolean; magpieProviderId?: string }[] = []
+  let popupModels: readonly ModelRow[] = []
+  let slashDraft: string | undefined
   let popupEditor: HTMLElement | undefined
   let popupToken: { start: number; end: number; draftRev: number } | undefined
   let popupQuery = ''
@@ -391,6 +421,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popupToken = undefined
     popupAdapter = undefined
     popupOptions = []
+    slashDraft = undefined
     popupModels = []
     popupMode = 'adapter'
     popupQuery = ''
@@ -404,7 +435,8 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const viewportTop = viewport?.offsetTop ?? 0
     const viewportWidth = viewport?.width ?? window.innerWidth
     const viewportHeight = viewport?.height ?? window.innerHeight
-    const popupWidth = Math.min(340, Math.max(220, rect.width))
+    const popupWidth = Math.min(340, Math.max(220, rect.width), viewportWidth - 16)
+    popup.style.maxHeight = `${Math.min(420, viewportHeight - 24)}px`
     const gap = 6
     const minEdge = 8
     const below = rect.bottom + gap
@@ -445,13 +477,80 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     return popup
   }
 
-  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; magpie?: boolean; magpieProviderId?: string; onClick: () => void }[], showEmpty = true): void => {
+  const render = (title: string, rows: readonly { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; magpie?: boolean; magpieProviderId?: string; efforts?: ModelRow['efforts']; onClick?: () => void }[], showEmpty = true): void => {
     if (popup === undefined) return
     popup.replaceChildren()
     const heading = document.createElement('div')
     heading.textContent = title
     Object.assign(heading.style, { padding: '5px 8px 7px', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px', fontWeight: '600' })
     popup.append(heading)
+    if (popupMode === 'model' && popupAdapter) {
+      const back = document.createElement('button')
+      back.type = 'button'
+      back.title = t('delegate.backToAgents')
+      back.setAttribute('aria-label', back.title)
+      Object.assign(back.style, {
+        background: 'rgba(91, 164, 255, .12)', border: '0', borderRadius: '8px', color: '#60a5fa',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        cursor: 'pointer', width: '34px', height: '34px',
+        flexShrink: '0', padding: '0', marginLeft: '-6px', marginRight: '3px',
+      })
+      const arrow = document.createElement('span')
+      arrow.setAttribute('aria-hidden', 'true')
+      Object.assign(arrow.style, {
+        width: '18px', height: '20px', background: 'currentColor', pointerEvents: 'none',
+        clipPath: 'polygon(0 50%, 55% 0, 70% 13%, 40% 40%, 100% 40%, 100% 60%, 40% 60%, 70% 87%, 55% 100%)',
+      })
+      back.append(arrow)
+      Object.assign(heading.style, { display: 'flex', alignItems: 'center', gap: '5px', paddingBlock: '0 5px' })
+      back.addEventListener('click', () => {
+        if (popup) showAdapters(popup, popupSessionId, '')
+      })
+      const caption = document.createElement('span')
+      caption.textContent = title
+      heading.replaceChildren(back, caption)
+      const recent = lastSelection(popupSessionId, popupAdapter.id, popupModels)
+      if (recent && rows.includes(recent.model)) {
+        const shortcut = document.createElement('button')
+        shortcut.type = 'button'
+        shortcut.setAttribute('data-codingns-delegate-recent', '')
+        shortcut.dataset.modelSearch = `${recent.model.id} ${recent.model.label}`.toLowerCase()
+        Object.assign(shortcut.style, {
+          width: '100%', padding: '9px', marginBottom: '6px', borderRadius: '8px', textAlign: 'left',
+          border: '1px solid rgba(91, 164, 255, .3)', background: 'rgba(91, 164, 255, .09)',
+          color: 'inherit', cursor: 'pointer', font: 'inherit', overflowWrap: 'anywhere',
+        })
+        const prefix = document.createElement('span')
+        prefix.textContent = t('delegate.lastSelection')
+        Object.assign(prefix.style, { color: 'var(--dsw-alias-accent,#528bea)', fontSize: '12px', marginRight: '9px' })
+        const value = document.createElement('strong')
+        value.textContent = [recent.model.label, recent.effort?.label].filter(Boolean).join(' · ')
+        shortcut.append(prefix, value)
+        shortcut.addEventListener('click', () => selectModel(recent.model, recent.effort))
+        popup.append(shortcut)
+      }
+      if (popupModels.length > 5) {
+        const search = document.createElement('input')
+        search.type = 'search'
+        search.placeholder = t('cli.modelSearch')
+        search.setAttribute('aria-label', search.placeholder)
+        Object.assign(search.style, { width: '100%', boxSizing: 'border-box', padding: '7px 8px', marginBottom: '4px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3))', borderRadius: '6px' })
+        const empty = document.createElement('div')
+        empty.textContent = t('cli.modelSearchEmpty')
+        empty.hidden = true
+        search.addEventListener('input', () => {
+          const query = search.value.trim().toLowerCase()
+          let matches = 0
+          for (const item of popup?.querySelectorAll<HTMLElement>('[data-model-search]') ?? []) {
+            item.hidden = !item.dataset.modelSearch?.includes(query)
+            if (!item.hidden) matches++
+          }
+          empty.hidden = matches > 0
+          position()
+        })
+        popup.append(search, empty)
+      }
+    }
     if (rows.length === 0 && showEmpty) {
       const empty = document.createElement('div')
       empty.textContent = t('delegate.popupNoResults')
@@ -461,18 +560,25 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       return
     }
     for (const row of rows) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.setAttribute('role', 'option')
+      const onClick = row.efforts?.length === 0 ? () => selectModel(row) : row.onClick
+      const button = document.createElement(onClick ? 'button' : 'div')
+      if (onClick) {
+        button.setAttribute('type', 'button')
+        button.setAttribute('role', 'option')
+      }
       button.dataset.value = row.id
       const descriptionText = row.description?.replace(/\s+/gu, ' ').trim()
       const hasDescription = descriptionText !== undefined && descriptionText !== ''
       Object.assign(button.style, hasDescription
         ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '3px', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer', overflow: 'hidden' }
         : { display: 'flex', width: '100%', minWidth: '0', boxSizing: 'border-box', gap: '8px', alignItems: 'center', padding: '8px', border: '0', borderRadius: '7px', background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' })
-      button.addEventListener('mouseenter', () => { button.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))' })
-      button.addEventListener('mouseleave', () => { button.style.background = 'transparent' })
-      button.addEventListener('click', row.onClick)
+      if (onClick) {
+        button.addEventListener('mouseenter', () => { button.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))' })
+        button.addEventListener('mouseleave', () => { button.style.background = 'transparent' })
+        button.addEventListener('click', onClick)
+      } else {
+        button.style.cursor = 'default'
+      }
       const header = hasDescription ? document.createElement('span') : button
       if (hasDescription) {
         Object.assign(header.style, { display: 'flex', width: '100%', minWidth: '0', gap: '8px', alignItems: 'center' })
@@ -508,25 +614,75 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         Object.assign(detail.style, { flex: '0 1 auto', minWidth: '0', maxWidth: '45%', overflowWrap: 'anywhere', color: 'var(--dsw-alias-label-secondary,#a9adb5)', fontSize: '12px' })
         button.append(detail)
       }
-      popup.append(button)
+      const container: HTMLElement = row.efforts ? document.createElement('div') : popup
+      if (container !== popup) {
+        container.dataset.modelSearch = `${row.id} ${row.label}`.toLowerCase()
+        popup.append(container)
+      }
+      container.append(button)
+      if (row.efforts?.length) {
+        const levels = document.createElement('div')
+        Object.assign(levels.style, { display: 'flex', flexWrap: 'wrap', gap: '5px', padding: '0 8px 9px', borderBottom: '1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.15))' })
+        for (const effort of row.efforts) {
+          const choice = document.createElement('button')
+          choice.type = 'button'
+          choice.textContent = effort.label
+          choice.setAttribute('aria-label', `${row.label} · ${effort.label}`)
+          Object.assign(choice.style, { font: 'inherit', fontSize: '12px', color: 'inherit', cursor: 'pointer', background: 'var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))', border: '1px solid transparent', borderRadius: '6px', padding: '5px 8px' })
+          choice.addEventListener('mouseenter', () => { choice.style.borderColor = 'currentColor' })
+          choice.addEventListener('mouseleave', () => { choice.style.borderColor = 'transparent' })
+          choice.addEventListener('click', () => selectModel(row, effort))
+          levels.append(choice)
+        }
+        container.append(levels)
+      }
     }
     position()
   }
 
-  const selectModel = (model: { id: string; label: string; detail?: string }): void => {
+  // DSH may remove the slash command after onSelect, leaving whitespace at the insertion point.
+  const syncSlashToken = (snapshot: { draft: string; draftRev?: number }): void => {
+    if (slashDraft === undefined || !popupToken) return
+    const before = slashDraft.slice(0, popupToken.start).trimEnd()
+    const after = slashDraft.slice(popupToken.start).trimStart()
+    const end = snapshot.draft.length - after.length
+    if (end < before.length || !snapshot.draft.startsWith(before) || !snapshot.draft.endsWith(after)) return
+    if (snapshot.draft.slice(before.length, end).trim()) return
+    const start = Math.min(popupToken.start, end)
+    popupToken = { start, end: start, draftRev: snapshot.draftRev ?? 0 }
+  }
+
+  const selectModel = (model: { id: string; label: string }, effort?: { id: string; label: string }): void => {
     const input = readSessionInput(ctx, popupSessionId)
-    const token = popupToken
     const adapter = popupAdapter
-    if (input === undefined || token === undefined || adapter === undefined) return
-    const ref = delegateReferenceKey(adapter.id, model.id)
-    delegateReferenceSelections.set(ref, { adapterId: adapter.id, label: adapter.label, modelId: model.id })
-    delegateReferenceLabels.set(ref, adapter.label)
-    const inserted = input.insertReference?.({ source: DELEGATE_REFERENCE_SOURCE, ref, label: adapter.label, appearance: 'session', clipboardText: `@${adapter.label}` }, token) === true
+    if (!input || !adapter) return
+    const snapshot = input.state.getSnapshot()
+    syncSlashToken(snapshot)
+    const token = popupToken
+    if (!token) return
+    if (snapshot.draftRev !== undefined && snapshot.draftRev !== token.draftRev) {
+      input.notify('info', t('delegate.draftChanged'))
+      close()
+      return
+    }
+    const ref = [adapter.id, model.id, effort?.id].filter(Boolean).join('\u0000')
+    const label = [adapter.label, model.label, effort?.label].filter(Boolean).join(' · ')
+    delegateAdapterLabels.set(adapter.id, adapter.label)
+    delegateReferenceLabels.set(ref, label)
+    const inserted = input.insertReference?.({ source: DELEGATE_REFERENCE_SOURCE, ref, label, appearance: 'session', clipboardText: `@${label}` }, token) === true
     if (!inserted) {
-      const snapshot = input.state.getSnapshot()
       const draft = snapshot.draft ?? ''
-      const replacement = encodeDelegationCarrier(adapter.id, adapter.label, model.id)
-      input.setDraft?.(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
+      const replacement = encodeDelegationCarrier(adapter.id, adapter.label, model.id, effort?.id)
+      if (!input.setDraft) {
+        input.notify('error', t('delegate.draftUnsupported'))
+        return
+      }
+      input.setDraft(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
+    }
+    try {
+      window.localStorage.setItem(lastSelectionKey(popupSessionId, adapter.id), JSON.stringify([model.id, effort?.id]))
+    } catch {
+      // The draft remains usable when browser storage is unavailable.
     }
     close()
   }
@@ -534,41 +690,59 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   const renderModelCatalog = (catalog: CodingNsCliModelCatalog, query = popupQuery): void => {
     const adapter = popupAdapter
     if (popup === undefined || popupMode !== 'model' || adapter === undefined) return
-    popupModels = catalog.groups.flatMap((group) => group.models.map((model) => {
-      const efforts = model.efforts.map((effort) => model.effortLabels?.[effort] ?? effort)
-      const effortsLabel = efforts.length === 0 ? undefined : t('cli.thinkingLevel', { value: efforts.join(t('common.listSeparator')) })
-      const details = [model.description, effortsLabel].filter((value): value is string => value !== undefined && value.trim() !== '')
+    popupModels = catalog.groups.flatMap((group) => group.models.filter(model => model.id.trim()).map((model) => {
+      const efforts = (adapter.supportsEffort ? model.efforts ?? [] : []).filter(id => id.trim() && id !== 'default').map(id => ({ id, label: model.effortLabels?.[id] ?? id }))
       return {
         id: adapter.id === 'dsh' ? `${group.id}/${model.id}` : model.id,
         label: adapter.id === 'dsh' ? `${model.name || model.id} · ${group.name.trim() || group.id}` : model.name || model.id,
-        ...(details.length === 0 ? {} : { detail: details.join(' · ') }),
+        efforts,
+        ...(efforts.length === 0 ? { detail: t(adapter.supportsEffort ? 'delegate.noEffort' : 'delegate.legacyHost') } : {}),
         ...(model.source === 'magpie' ? { magpie: true } : {}),
         ...(model.magpieProviderId === undefined ? {} : { magpieProviderId: model.magpieProviderId }),
       }
     }))
     render(t('delegate.selectModel', { name: adapter.label }), popupModels
-      .filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query))
-      .map((model) => ({ ...model, onClick: () => selectModel(model) })))
+      .filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)))
   }
 
-  const selectAdapter = async (adapter: DelegateAdapterOption): Promise<void> => {
+  const selectAdapter = async (adapter: SelectOption): Promise<void> => {
     // 选择适配器后进入模型目录，取消触发 `#` 时为确保快照发布而安排的旧重试，
     // 避免它把已加载的模型列表重新按旧 token 过滤为空。
     cancelRefresh()
     popupAdapter = adapter
+    if (popup) popup.scrollTop = 0
+    popupModels = []
     popupMode = 'model'
     popupQuery = ''
     const requestId = ++popupRequestId
     const sessionId = popupSessionId
-    render(t('delegate.selectModel', { name: adapter.label }), [{ id: 'loading', label: t('delegate.loadingModels'), onClick: () => undefined }])
+    render(t('delegate.selectModel', { name: adapter.label }), [{ id: 'loading', label: t('delegate.loadingModels') }])
     try {
       const catalog = await loadModelCatalog(options.rpc, adapter.id, sessionId)
       if (popup === undefined || popupMode !== 'model' || popupRequestId !== requestId || popupSessionId !== sessionId || popupAdapter?.id !== adapter.id) return
       renderModelCatalog(catalog, '')
     } catch (error) {
       if (popup === undefined || popupMode !== 'model' || popupRequestId !== requestId || popupSessionId !== sessionId || popupAdapter?.id !== adapter.id) return
-      render(t('delegate.selectModel', { name: adapter.label }), [{ id: 'error', label: error instanceof Error ? error.message : t('delegate.modelCatalogFailed'), onClick: () => undefined }])
+      render(t('delegate.selectModel', { name: adapter.label }), [{ id: 'error', label: error instanceof Error ? error.message : t('delegate.modelCatalogFailed') }])
     }
+  }
+
+  const openModels: OpenDelegateModels = (sessionId, adapter, token) => {
+    const roots = [...document.querySelectorAll('[data-conversation-session]')]
+    const root = roots.find(node => node.getAttribute('data-conversation-session') === sessionId) ?? singleComposerRoot(roots)
+    if (!(root instanceof HTMLElement)) return false
+    const editor = root.querySelector('[contenteditable="true"], textarea, [role="textbox"], [data-composer-input="true"]')
+    ensurePopup(editor instanceof HTMLElement ? editor : root, sessionId)
+    const draft = readSessionInput(ctx, sessionId)?.state.getSnapshot().draft ?? ''
+    slashDraft = draft.slice(0, token.start) + draft.slice(token.end)
+    popupToken = token
+    void selectAdapter(adapter)
+    return true
+  }
+
+  const singleComposerRoot = (roots: Element[]): Element | undefined => {
+    const candidates = roots.filter(root => root.querySelector('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]') !== null)
+    return candidates.length === 1 ? candidates[0] : undefined
   }
 
   const sessionIdFor = (element: Element | null): string | undefined => {
@@ -578,12 +752,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     // 当前页面只有一个可见会话时，按 Composer 反查对应根节点即可继续使用 scoped input。
     const editor = element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')
     if (editor === null || editor === undefined) return undefined
-    const candidates = [...document.querySelectorAll('[data-conversation-session]')]
-      .filter((root) => root.querySelector('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]') !== null)
-    return candidates.length === 1 ? candidates[0]?.getAttribute('data-conversation-session')?.trim() : undefined
+    return singleComposerRoot([...document.querySelectorAll('[data-conversation-session]')])?.getAttribute('data-conversation-session')?.trim()
   }
 
   const refresh = (target: EventTarget | null): void => {
+    if (target instanceof HTMLElement && target.closest('[data-codingns-delegate-hash-popup]')) return
     const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
     const editor = element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')
     const sessionId = sessionIdFor(element)
@@ -591,6 +764,12 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const input = readSessionInput(ctx, sessionId)
     if (input === undefined) return
     const snapshot = input.state.getSnapshot()
+    // DSH closes its slash menu and restores composer focus after onSelect.
+    // The native command removal can publish a newer revision during that handoff.
+    if (slashDraft !== undefined && sessionId === popupSessionId && popupToken) {
+      syncSlashToken(snapshot)
+      if (popupToken.draftRev === snapshot.draftRev) return
+    }
     if (snapshot.phase !== undefined && snapshot.phase !== 'plain') { close(); return }
     const snapshotDraft = snapshot.draft ?? ''
     const selection = input.caretSpan?.()
@@ -608,11 +787,19 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const query = token.query.trim().toLowerCase()
     popupQuery = query
     if (popupMode === 'model' && popupAdapter !== undefined) {
-      render(t('delegate.selectModel', { name: popupAdapter.label }), popupModels.filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)).map((model) => ({ ...model, onClick: () => selectModel(model) })))
+      render(t('delegate.selectModel', { name: popupAdapter.label }), popupModels.filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)))
       return
     }
+    showAdapters(root, sessionId, query)
+  }
+
+  const showAdapters = (root: HTMLElement, sessionId: string, query: string): void => {
+    popupModels = []
+    popupQuery = query
+    root.scrollTop = 0
     popupMode = 'adapter'
     popupAdapter = undefined
+    render(t('delegate.selectAdapter'), [], false)
     const requestId = ++popupRequestId
     popupCatalogRequest?.abort()
     const controller = new AbortController()
@@ -664,7 +851,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
             ...(item.avatarUrl !== undefined ? { iconUrl: item.avatarUrl } : { iconId: item.id }),
             onClick: () => {
               if (item.roleSlug !== undefined) selectRole(item)
-              else void selectAdapter(item)
+              else void selectAdapter({ ...item, supportsEffort: capability.supportsEffort === true })
             },
           }
           if (item.detail !== undefined) {
@@ -720,7 +907,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   window.addEventListener('resize', onResize)
   window.visualViewport?.addEventListener('resize', onResize)
   window.visualViewport?.addEventListener('scroll', onResize)
-  return () => {
+  const dispose = (): void => {
     unsubscribeCatalog()
     close()
     cancelRefresh()
@@ -734,6 +921,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     window.visualViewport?.removeEventListener('resize', onResize)
     window.visualViewport?.removeEventListener('scroll', onResize)
   }
+  return { openModels, dispose }
 }
 
 /** 读取编辑器当前文本；状态快照发布前先用 DOM 文本识别本轮输入。 */

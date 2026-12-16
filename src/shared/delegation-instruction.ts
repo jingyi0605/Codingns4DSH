@@ -18,6 +18,7 @@ export interface DelegationInstructionTarget {
   readonly adapterId: string
   readonly label: string
   readonly modelId?: string
+  readonly effortId?: string
   readonly roleSlug?: string
   readonly roleDescription?: string
 }
@@ -45,7 +46,7 @@ const CURRENT_FORMAT: InstructionFormat = {
   taskPrefix: 'Task: ',
   agentsHeader: 'Allowed external Agents:',
   defaultModel: 'adapter default',
-  targetLine: /^- (\S+) \((.+?)(?:, role: ([^,)]+))?(?:, model: (.+?))?, capabilities: .*\)$/u,
+  targetLine: /^- (\S+) \((.+?)(?:, role: ([^,)]+))?(?:, model: (.+?))?(?:, effort: ([^,]+))?, capabilities: .*\)$/u,
 }
 
 const LEGACY_FORMAT: InstructionFormat = {
@@ -65,7 +66,7 @@ export function buildDelegationInstruction(
   const allowed = targets.map((target) => {
     const rolePart = target.roleSlug === undefined ? '' : `, role: ${target.roleSlug}`
     const summaryPart = target.roleDescription?.trim() ? `; role summary: ${target.roleDescription.trim().replace(/\s+/gu, ' ')}` : ''
-    return `- ${target.adapterId} (${target.label}${rolePart}, model: ${target.modelId ?? CURRENT_FORMAT.defaultModel}, capabilities: ${target.capabilities.length === 0 ? 'none declared' : target.capabilities.join(', ')}${summaryPart})`
+    return `- ${target.adapterId} (${target.label}${rolePart}, model: ${target.modelId ?? CURRENT_FORMAT.defaultModel}${target.effortId ? `, effort: ${target.effortId}` : ''}, capabilities: ${target.capabilities.length === 0 ? 'none declared' : target.capabilities.join(', ')}${summaryPart})`
   }).join('\n')
   return [
     CURRENT_FORMAT.marker,
@@ -128,6 +129,7 @@ export function parseDelegationInstructionDetails(value: string): DelegationInst
       adapterId,
       label,
       ...(roleSlug === undefined ? {} : { roleSlug }),
+      ...(format === CURRENT_FORMAT && match[5] ? { effortId: match[5] } : {}),
       ...(modelId === undefined || modelId === format.defaultModel ? {} : { modelId }),
     })
   }

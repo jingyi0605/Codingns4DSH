@@ -616,7 +616,7 @@ function normalizeCredentialRefs(value: readonly CredentialReference[]): readonl
   }))
 }
 
-function normalizeDelegatedTargets(value: readonly unknown[]): readonly CodingNsDelegatedTarget[] {
+export function normalizeDelegatedTargets(value: readonly unknown[]): readonly CodingNsDelegatedTarget[] {
   const byKey = new Map<string, CodingNsDelegatedTarget>()
   for (const item of value) {
     if (!isRecord(item)) continue
@@ -624,10 +624,12 @@ function normalizeDelegatedTargets(value: readonly unknown[]): readonly CodingNs
     if (!rawAdapter) continue
     const adapterId = normalizeAdapterId(rawAdapter)
     const modelId = stringValue(item.modelId)?.trim() || undefined
+    const effortId = stringValue(item.effortId)?.trim()
     const roleSlug = isValidRoleSlug(stringValue(item.roleSlug)?.trim()) ? stringValue(item.roleSlug)!.trim() : undefined
     const key = roleSlug === undefined ? `adapter:${adapterId}` : `role:${roleSlug}`
     byKey.set(key, {
       adapterId,
+      ...(modelId && effortId ? { effortId } : {}),
       ...(modelId === undefined ? {} : { modelId }),
       ...(roleSlug === undefined ? {} : { roleSlug }),
     })
@@ -644,6 +646,7 @@ function sameDelegatedTargets(
   return left.every((item, index) => (
     item.adapterId === right[index]?.adapterId
     && item.modelId === right[index]?.modelId
+    && item.effortId === right[index]?.effortId
     && item.roleSlug === right[index]?.roleSlug
   ))
 }

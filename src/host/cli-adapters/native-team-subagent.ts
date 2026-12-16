@@ -1,4 +1,5 @@
 import { getAdapterRegistry } from './registry-holder.js'
+import { supportsFlatSubagentActivation } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import type { DshSubagentStartService } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 export { hasNativeSubagentStart, startNativeSubagent, type NativeSubagentStart, type NativeSubagentStartSpec } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import { DELEGATION_TARGET_IDS } from '../../shared/delegation-targets.js'
@@ -203,7 +204,7 @@ export function registerNativeTeamSubagentProviders(
     const result = service.registerProvider({
       name: externalTeamProvider(adapterId),
       // Unknown false capability flags are ignored by older providers.
-      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true, toolFilter: false, persona: false },
+      capabilities: { agentOptions: supportsFlatSubagentActivation(service), agentPreset: false, outputSchema: false, depthLimit: true, toolFilter: false, persona: false },
       // DSH >=0.3.0 中 `inheritsParentContext: true` 会把父会话历史直接分叉为子会话 seed；
       // 外部 CLI 子代理要求干净上下文，沙箱与审批策略由 DSH `captureDelegatedPolicyOverrides`
       // 及本插件的 `deriveChildNativeApprovalMode` 独立继承。

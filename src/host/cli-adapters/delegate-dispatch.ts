@@ -3,7 +3,7 @@ import type { AgentRoleService } from '../roles/service.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { hostBrowserText, type HostLocale } from '../browser-text.js'
 import { subagentBridgeActive } from '../cli-bridge/injections.js'
-import { getDelegationAttachmentContext, getDelegationModel, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
+import { getDelegationAttachmentContext, getDelegationTarget, isDelegationTargetAllowed, watchDelegationTurn } from './delegation-authorization.js'
 import { dispatchNativeSubagent, type NativeParentAgent } from './native-subagent-dispatch.js'
 import { getNativeSubagents } from './native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart } from './native-team-subagent.js'
@@ -48,6 +48,7 @@ export interface DelegateDispatchResult {
 
 /** 委派能力的结构化诊断；Client 在弹出适配器列表前用它决定菜单可用性。 */
 export interface DelegateCapability {
+  readonly supportsEffort?: boolean
   readonly supported: boolean
   readonly code: 'CODINGNS_DELEGATE_READY' | 'CODINGNS_DELEGATE_UNAVAILABLE'
   readonly message: string
@@ -88,6 +89,7 @@ export function delegateCapability(deps: DelegateDispatchDeps & {
   }
   return {
     supported: true,
+    supportsEffort: true,
     code: 'CODINGNS_DELEGATE_READY',
     message: '可以把任务委派给外部 Agent 的原生子智能体会话。',
   }
@@ -149,11 +151,12 @@ export async function dispatchDelegateSubagent(
       return { ok: false, adapterId, status: 'failed', error: `DELEGATE_TARGET_NOT_ALLOWED: 当前对话未授权使用 ${adapterId}` }
     }
     const sameRoleAdapter = resolvedRole !== undefined && resolvedRole.adapterId === adapterId
-    const modelId = getDelegationModel(parentId, adapterId)
+    const target = getDelegationTarget(parentId, adapterId, requestedRoleSlug)
+    const modelId = target?.modelId
       ?? (request.modelId?.trim() || undefined)
       ?? (sameRoleAdapter ? resolvedRole?.modelId : undefined)
-    const effortId = sameRoleAdapter ? resolvedRole?.effortId : undefined
-    const serviceTierId = sameRoleAdapter ? resolvedRole?.serviceTierId : undefined
+    const effortId = target?.effortId ?? (sameRoleAdapter ? resolvedRole?.effortId : undefined)
+    const serviceTierId = target?.serviceTierId ?? (sameRoleAdapter ? resolvedRole?.serviceTierId : undefined)
     const delegation = getDelegationAttachmentContext(parentId, adapterId)
     const effectivePrompt = adapterId === 'dsh' && resolvedRole !== undefined && resolvedRole.instructions.trim() !== ''
       ? `${formatRoleInstructions(resolvedRole)}\n\n${prompt}`
@@ -166,6 +169,7 @@ export async function dispatchDelegateSubagent(
       turnWatcher,
       delegation,
       modelId,
+      effortId,
       background: true,
       // 委派是异步的：父会话不等首轮结果，但创建阶段仍必须串行化。
       select: (action) => enqueueTeamSubagentSelection(parentId, adapterId, modelId, async () => {
