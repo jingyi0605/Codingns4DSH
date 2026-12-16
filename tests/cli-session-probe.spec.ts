@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { zstdCompressSync } from 'node:zlib'
 import { ClaudeCodeDriver } from '../data/build/dist/host/cli-adapters/claude-driver.js'
 import { CodeBuddyCliDriver } from '../data/build/dist/host/cli-adapters/codebuddy-driver.js'
 import { CodexAppServerDriver } from '../data/build/dist/host/cli-adapters/codex-driver.js'
@@ -217,6 +218,37 @@ test('Kimi 和 Gemini 按各自原生目录格式验证会话', async () => {
     assert.deepEqual(await gemini.probeSession({ providerSessionId: geminiId }), {
       state: 'available', reason: 'Provider 原始会话可用', rawStoreRef: geminiPath,
     })
+  } finally { files.dispose() }
+})
+
+test('Codex 识别压缩后的旧绑定、分帧记录和归档目录，并核对首条记录 ID', async () => {
+  const files = fixture()
+  try {
+    const id = 'compressed-codex-thread'
+    const oldPath = join(files.root, 'sessions', 'rollout-' + id + '.jsonl')
+    const path = join(files.root, 'archived_sessions', 'rollout-' + id + '.jsonl.zst')
+    mkdirSync(dirname(path))
+    const driver = new CodexAppServerDriver({ codexHome: files.root })
+    const header = JSON.stringify({ type: 'session_meta', payload: { id, padding: 'a'.repeat(24000) } })
+    writeFileSync(path, Buffer.concat([
+      zstdCompressSync(header.slice(0, 12000)),
+      zstdCompressSync(header.slice(12000) + '\n' + 'b'.repeat(200000)),
+    ]))
+    for (const rawStoreRef of [undefined, oldPath, path]) {
+      assert.deepEqual(await driver.probeSession({ providerSessionId: id, rawStoreRef }), {
+        state: 'available', reason: 'Provider 原始会话可用', rawStoreRef: path,
+      })
+    }
+    writeFileSync(path, zstdCompressSync(JSON.stringify({ payload: { id: 'other' } })))
+    assert.equal((await driver.probeSession({ providerSessionId: id })).state, 'corrupt')
+    writeFileSync(path, 'not zstd')
+    assert.equal((await driver.probeSession({ providerSessionId: id })).state, 'corrupt')
+    assert.equal((await driver.probeSession({ providerSessionId: 'absent' })).state, 'missing')
+    write(oldPath, header + '\n')
+    assert.deepEqual(await driver.probeSession({ providerSessionId: id, rawStoreRef: path }), {
+      state: 'available', reason: 'Provider 原始会话可用', rawStoreRef: oldPath,
+    })
+    assert.equal((await driver.probeSession({ providerSessionId: id, rawStoreRef: oldPath + '.zst' })).rawStoreRef, oldPath)
   } finally { files.dispose() }
 })
 

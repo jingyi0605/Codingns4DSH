@@ -1,6 +1,7 @@
 import { open, readdir, stat } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createZstdDecompress } from 'node:zlib'
 import type { CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 
 export interface StoredSessionProbeOptions {
@@ -79,11 +80,30 @@ export async function probeStoredSession(
 }
 
 /** 读取 JSONL 第一条非空记录，限制读取量，避免为一次探测加载完整历史。 */
-export async function readFirstJsonRecord(path: string): Promise<Record<string, unknown> | null> {
+export async function readFirstJsonRecord(path: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   const handle = await open(path, 'r')
   try {
-    const buffer = new Uint8Array(64 * 1024)
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    let bytesRead = 0
+    if (path.endsWith('.jsonl.zst')) {
+      const decoder = createZstdDecompress()
+      const source = handle.createReadStream({ autoClose: false, end: 128 * 1024 - 1, signal })
+      source.on('error', error => decoder.destroy(error))
+      try {
+        for await (const chunk of source.pipe(decoder)) {
+          bytesRead += chunk.copy(buffer, bytesRead)
+          if (buffer.subarray(0, bytesRead).toString('utf8').trimStart().includes('\n') || bytesRead === buffer.length) break
+        }
+      } catch (error) {
+        if (errorCode(error)?.startsWith('ZSTD_error_') || errorCode(error) === 'Z_BUF_ERROR') return null
+        throw error
+      } finally {
+        source.destroy()
+        decoder.destroy()
+      }
+    } else {
+      bytesRead = (await handle.read(buffer, 0, buffer.length, 0)).bytesRead
+    }
     const line = new TextDecoder().decode(buffer.subarray(0, bytesRead)).split(/\r?\n/u).find((value) => value.trim() !== '')
     if (line === undefined) return null
     const value: unknown = JSON.parse(line)
