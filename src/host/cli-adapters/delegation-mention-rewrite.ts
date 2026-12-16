@@ -2,11 +2,12 @@ import type { CodingNsCliAdapterDescriptor, CodingNsCliMessage } from '../../sha
 import type { AgentRole } from '../../shared/contracts/agent-role.js'
 import type { NativeAttachment } from '../../shared/attachments.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
-import { buildDelegationInstruction, DELEGATION_ATTACHMENT_NOTICE } from '../../shared/delegation-instruction.js'
+import { buildDelegationInstruction, delegationMention, DELEGATION_ATTACHMENT_NOTICE } from '../../shared/delegation-instruction.js'
 import { hostBrowserText, type HostLocale } from '../browser-text.js'
 import { isHumanUserMessage, isInjectedStepNotice } from './native-step-input.js'
 
 export interface DelegationRewriteTarget {
+  readonly assignmentIds?: readonly string[]
   readonly adapterId: string
   readonly label: string
   readonly capabilities: readonly string[]
@@ -143,9 +144,15 @@ export function rewriteDelegationMessages(
       },
     }
   }
+  // Only validated carriers establish assignments. Literal mentions in user text grant nothing.
+  const mentions = parsed.inlineMentions
+  const boundTargets = mentions && targets.length > 1 ? targets.map(target => {
+    const key = delegationMention(target.adapterId, target.roleSlug)
+    return { ...target, assignmentIds: mentions.flatMap((mention, index) => mention === key ? [`A${index + 1}`] : []) }
+  }) : targets
   const instruction = buildDelegationInstruction(
     task || hostBrowserText(locale, 'delegate.attachmentTask'),
-    targets,
+    boundTargets,
     attachments.length > 0 ? DELEGATION_ATTACHMENT_NOTICE : undefined,
   )
   const rewrittenMessage = replaceDelegationText(message, instruction)
@@ -153,7 +160,7 @@ export function rewriteDelegationMessages(
   rewritten[index] = rewrittenMessage
   return {
     kind: 'rewritten',
-    value: { messages: rewritten, targets, task, instruction, attachments },
+    value: { messages: rewritten, targets: boundTargets, task, instruction, attachments },
   }
 }
 

@@ -14,12 +14,24 @@ const ATTACHMENT_NOTICES = new Set([
   '这条消息的附件会自动随首条任务消息发送给每个已授权的子会话。',
 ])
 
-export interface DelegationInstructionTarget {
+export interface DelegationAssignmentTarget {
+  readonly assignmentIds?: readonly string[]
   readonly adapterId: string
+  readonly roleSlug?: string
+}
+
+export function delegationAssignmentLines(targets: readonly DelegationAssignmentTarget[], started?: ReadonlySet<string>): string[] {
+  return targets.flatMap(target => (target.assignmentIds ?? []).map(id => ({ id, target })))
+    .filter(({ id }) => !started?.has(id))
+    .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
+    .map(({ id, target }) =>
+      `assignment_id="${id}" agent="${target.adapterId}"${target.roleSlug ? ` role="${target.roleSlug}"` : ''}`)
+}
+
+export interface DelegationInstructionTarget extends DelegationAssignmentTarget {
   readonly label: string
   readonly modelId?: string
   readonly effortId?: string
-  readonly roleSlug?: string
   readonly roleDescription?: string
 }
 
@@ -84,6 +96,7 @@ export function buildDelegationInstruction(
   attachmentNotice?: string,
 ): string {
   const hasRoles = targets.some((target) => target.roleSlug !== undefined)
+  const assignments = delegationAssignmentLines(targets)
   const allowed = targets.map((target) => {
     const rolePart = target.roleSlug === undefined ? '' : `, role: ${target.roleSlug}`
     const summaryPart = target.roleDescription?.trim() ? `; role summary: ${target.roleDescription.trim().replace(/\s+/gu, ' ')}` : ''
@@ -95,6 +108,12 @@ export function buildDelegationInstruction(
     ...(attachmentNotice === undefined ? [] : [attachmentNotice]),
     CURRENT_FORMAT.agentsHeader,
     allowed,
+    ...(assignments.length ? [
+      'A1, A2, ... identify the selected Agent mentions in Task order. Decide how many steps the work needs from the user request. Map each step to its original assignment before starting. If one Agent owns all implementation, every implementation step inherits that assignment_id, even across multiple children.',
+      'For every start, pass the matching assignment_id and target below. For send, pass the same assignment_id as the child. Do not reassign work or reuse another assignment to bypass a rejection.',
+      'When one assignment finishes and others have not started, use their own IDs for the remaining work. For additional work within the finished assignment, send a follow-up to its existing child.',
+      ...assignments,
+    ] : []),
     'First create a short role and step plan from the task semantics. Specify the target Agent, responsibility, and dependsOn for every step. Honor the requested order and explicit assignments. For @agent:<id> use agent="<id>" and for @role:<slug> use role="<slug>". Assign only unspecified responsibilities yourself.',
     hasRoles
       ? 'Then use the existing agent_subagent tool to delegate. When delegating to a listed custom role, pass role="<slug>" (along with its adapterId if needed) so the Host injects that role\'s full Markdown instructions into the child session automatically. Every subtask must use one of the stable adapterIds/roles listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.'
@@ -168,10 +187,11 @@ export function parseDelegationInstructionDetails(value: string): DelegationInst
   }
 }
 
-export function delegationTaskTitle(value: string): string | undefined {
+export function delegationTaskTitle(value: string, original?: string): string | undefined {
   const instruction = parseDelegationInstruction(value)
   if (!instruction) return undefined
-  return delegationTaskParts(instruction).parts.map(part => typeof part === 'string' ? part : '@' + part.label).join('')
+  const source = original === undefined ? instruction : parseDelegationInstruction(original) ?? { ...instruction, task: original }
+  return delegationTaskParts(source).parts.map(part => typeof part === 'string' ? part : '@' + part.label).join('')
 }
 
 /** Return the user task when the value is a complete instruction or title-like protocol text. */

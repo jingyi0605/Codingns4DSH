@@ -113,7 +113,7 @@ import { antigravityPerformanceProjection } from './antigravity-performance-proj
 import { countSessionTurnSteps } from './session-performance-projection.js'
 import type { SessionPerformanceAdapter } from '../../dsh-capabilities/host/session-performance-adapter.js'
 import { fromCliProviderId, toCliProviderId } from '../../shared/cli-provider-route.js'
-import { extractDelegationTitle, parseDelegationInstruction, parseDelegationInstructionDetails } from '../../shared/delegation-instruction.js'
+import { delegationTaskTitle, extractDelegationTitle, parseDelegationInstruction, parseDelegationInstructionDetails } from '../../shared/delegation-instruction.js'
 import { DshAgentTeamAdapter, type TeamAgent } from '../../dsh-capabilities/host/agent-team-adapter.js'
 import { CodingNsTeamDispatcher } from '../cli-bridge/team-dispatch.js'
 import { createAgentTeamTool } from '../cli-bridge/team-tool.js'
@@ -1307,10 +1307,9 @@ export function createCliAdaptersFeature(options: {
           let suspendedForNextStep = false
           try {
             const humanMessage = messages[findLatestHumanMessage(messages)]
-            const task = parseDelegationInstruction(extractText(humanMessage?.content))?.task
             const original = readInputTranslation(humanMessage?.source)?.original
-            const originalTask = original === undefined ? task : parseDelegationInstruction(original)?.task ?? original
-            const sessionTitle = task === undefined || originalTask === undefined ? undefined : parseCredentialCarriers(originalTask).text
+            const originalTask = delegationTaskTitle(extractText(humanMessage?.content), original)
+            const sessionTitle = originalTask === undefined ? undefined : parseCredentialCarriers(originalTask).text
             for await (const chunk of registry.execute({ ...input, adapterId: config.adapterId }, sessionTitle, checkDelegation)) {
               if (chunk.type === 'tool-event') externalTerminalJobs.observeToolEvent(sessionId, config.adapterId, chunk)
               if (chunk.type === 'step-boundary') {
@@ -1984,7 +1983,7 @@ function readJobId(value: unknown): string {
 }
 
 /** `/委派` 请求：父会话、目标适配器与自包含任务描述。 */
-function readDelegateRequest(value: unknown): { sessionId: string; adapterId: string; prompt: string; modelId?: string; roleSlug?: string } {
+function readDelegateRequest(value: unknown): { sessionId: string; adapterId: string; prompt: string; modelId?: string; roleSlug?: string; assignmentId?: string } {
   const record = asRecord(value)
   const sessionId = readSessionId(value)
   const roleSlug = typeof record?.roleSlug === 'string' && isValidRoleSlug(record.roleSlug.trim()) ? record.roleSlug.trim() : undefined
@@ -1999,6 +1998,7 @@ function readDelegateRequest(value: unknown): { sessionId: string; adapterId: st
     sessionId,
     adapterId,
     prompt,
+    ...(typeof record?.assignmentId === 'string' ? { assignmentId: record.assignmentId.trim() } : {}),
     ...(typeof record?.modelId === 'string' && record.modelId.trim() !== '' ? { modelId: record.modelId.trim() } : {}),
     ...(roleSlug === undefined ? {} : { roleSlug }),
   }

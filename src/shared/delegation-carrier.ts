@@ -29,6 +29,7 @@ export interface ParsedDelegationCarriers {
   readonly carriers: readonly DelegationCarrier[]
   readonly text: string
   readonly inlineTask?: string
+  readonly inlineMentions?: readonly string[]
   readonly errors: readonly string[]
   readonly found: boolean
 }
@@ -171,6 +172,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
   ranges.sort((a, b) => a[0] - b[0])
   let clean = ''
   let inline = ''
+  const mentions: string[] = []
   let separated = false
   let cursor = 0
   for (const [start, end, mention] of ranges) {
@@ -180,12 +182,13 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     if (cursor > 0 && gap.trim() !== '') separated = true
     clean += gap
     inline += gap + (mention ?? '')
+    if (mention !== undefined) mentions.push(mention)
     cursor = end
   }
   clean += text.slice(cursor)
   return {
     carriers, text: clean.replace(/[ \t]{2,}/gu, ' ').trim(), errors, found,
-    ...(separated ? { inlineTask: (inline + text.slice(cursor)).trim() } : {}),
+    ...(separated ? { inlineTask: (inline + text.slice(cursor)).trim(), inlineMentions: mentions } : {}),
   }
 }
 
