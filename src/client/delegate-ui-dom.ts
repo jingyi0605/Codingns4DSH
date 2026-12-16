@@ -24,7 +24,7 @@
 import { slashProxySources, watchSlashMenuOrder } from './slash-menu-order.js'
 import { providerIconUrl } from './provider-icons.js'
 import type { DelegateAdapterOption } from './delegate-plan.js'
-import { parseDelegationInstructionDetails } from '../shared/delegation-instruction.js'
+import { delegationTaskParts, parseDelegationInstruction, type DelegationInstruction, type DelegationInstructionTarget } from '../shared/delegation-instruction.js'
 
 /** 被打在真实委派菜单行上的隐藏标记。 */
 export const DELEGATE_MENU_ROW_ATTRIBUTE = 'data-codingns-delegate-row'
@@ -504,39 +504,15 @@ export interface DelegationTimelineMention {
   readonly end: number
 }
 
-export interface DelegationTimelineTarget {
-  readonly adapterId: string
-  readonly label: string
-  readonly modelId?: string
-  readonly effortId?: string
-}
+export type DelegationTimelineTarget = DelegationInstructionTarget
 
-export interface DelegationTimelineCard {
+export interface DelegationTimelineCard extends DelegationInstruction {
   readonly raw: string
-  readonly task: string
-  readonly targets: readonly DelegationTimelineTarget[]
 }
 
-const DEFAULT_ADAPTER_MODEL_LABEL = String.fromCodePoint(0x9002, 0x914d, 0x5668, 0x9ed8, 0x8ba4)
-const DELEGATION_TARGET_PATTERN = /^-\s*([^\s（(]+)\s*[（(]([^，,）)]+)(?:[，,]\s*(?:model:|模型：)([^，,）)]*))?(?:[，,][^）)]*)?[）)]\s*$/u
-
-/** 解析 Host 改写后的委派指令，提取用户真正关心的任务和目标 Agent。 */
 export function parseDelegationTimelineCard(value: string): DelegationTimelineCard | undefined {
-  const instruction = parseDelegationInstructionDetails(value)
-  if (instruction === undefined) return undefined
-  const targets: DelegationTimelineTarget[] = []
-  for (const line of instruction.targetLines) {
-    const target = DELEGATION_TARGET_PATTERN.exec(line)
-    if (target === null) continue
-    const adapterId = target[1]?.trim() ?? ''
-    const label = target[2]?.trim() ?? ''
-    const modelId = target[3]?.trim() ?? ''
-    if (adapterId === '' || label === '' || targets.some((item) => item.adapterId === adapterId)) continue
-    const effortId = /, effort: ([^,]+), capabilities:/u.exec(line)?.[1]
-    targets.push({ adapterId, label, ...(effortId ? { effortId } : {}), ...(modelId !== '' && modelId !== 'adapter default' && modelId !== DEFAULT_ADAPTER_MODEL_LABEL ? { modelId } : {}) })
-  }
-  if (targets.length === 0) return undefined
-  return { raw: value, task: instruction.task, targets }
+  const instruction = parseDelegationInstruction(value)
+  return instruction && { raw: value, ...instruction }
 }
 
 /** 解析时间线文本中的有效 carrier；无效编码原样保留，避免误删用户内容。 */
@@ -600,8 +576,8 @@ function buildTimelineCard(
   const targets = dom.createElement('span')
   targets.setAttribute('data-codingns-delegation-card-targets', '')
   const tooltipPrefix = cardTitle()
-  for (const [index, target] of card.targets.entries()) {
-    if (index > 0) targets.append(dom.createTextNode(' '))
+  const { parts, remaining } = delegationTaskParts(card)
+  const createBadge = (target: DelegationTimelineTarget): HTMLElement => {
     const badge = dom.createElement('span')
     badge.setAttribute('data-codingns-delegation-card-target', target.adapterId)
     badge.setAttribute('title', `${tooltipPrefix}: ${cardTarget(target)}`)
@@ -616,13 +592,18 @@ function buildTimelineCard(
     const label = dom.createElement('span')
     label.textContent = [target.label, target.modelId, target.effortId].filter(Boolean).join(' · ')
     badge.append(label)
-    targets.append(badge)
+    return badge
+  }
+  for (const [index, target] of remaining.entries()) {
+    if (index > 0) targets.append(dom.createTextNode(' '))
+    targets.append(createBadge(target))
   }
 
   const task = dom.createElement('span')
   task.setAttribute('data-codingns-delegation-card-task', '')
-  task.textContent = card.task
-  root.append(targets, dom.createTextNode(' '), task)
+  for (const part of parts) task.append(typeof part === 'string' ? dom.createTextNode(part) : createBadge(part))
+  if (remaining.length > 0) root.append(targets, dom.createTextNode(' '))
+  root.append(task)
   return root
 }
 

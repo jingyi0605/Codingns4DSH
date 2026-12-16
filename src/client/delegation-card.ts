@@ -7,7 +7,7 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState, type 
 import { createDshCapabilityRegistry } from '../dsh-capabilities/routes.js'
 import type { UserTextBridge, UserTextRuleDefinition } from '../dsh-capabilities/client/user-text-adapter.js'
 import { findDelegationCarrier } from '../shared/delegation-carrier.js'
-import { parseDelegationInstruction, type DelegationInstruction } from '../shared/delegation-instruction.js'
+import { delegationTaskParts, parseDelegationInstruction, type DelegationInstruction, type DelegationInstructionTarget } from '../shared/delegation-instruction.js'
 import { useCodingNsTranslator, type CodingNsLocale } from './locale.js'
 import { providerIconUrl } from './provider-icons.js'
 
@@ -103,10 +103,20 @@ export interface DelegationCardServices {
   refresh(sessionId: string): void
 }
 
+function targetChip(target: DelegationInstructionTarget, key: number): ReactElement {
+  const icon = providerIconUrl(target.adapterId)
+  return h('span', { key, 'data-part': 'target' },
+    icon ? h('img', { src: icon, alt: '', 'aria-hidden': true }) : null,
+    h('span', { 'data-part': 'target-name' }, target.label),
+    target.modelId === undefined ? null : h('span', { 'data-part': 'model', title: target.modelId }, target.modelId),
+    target.effortId === undefined ? null : h('span', { 'data-part': 'effort' }, target.effortId))
+}
+
 export function createDelegationCard(services: DelegationCardServices): (props: any) => ReactElement {
   return function DelegationCard(props: any): ReactElement {
     const t = useCodingNsTranslator(services.locale)
     const instruction = props.node.data as DelegationInstruction
+    const { parts, remaining } = delegationTaskParts(instruction)
     const sessionId = props.sessionId as string
     const root = useRef<HTMLSpanElement>(null)
     const [nodeKey, setNodeKey] = useState<string | undefined>(undefined)
@@ -131,17 +141,12 @@ export function createDelegationCard(services: DelegationCardServices): (props: 
         h('span', { 'data-part': 'title' }, t('delegate.cardTitle')),
         state === undefined ? null : h('span', { 'data-part': 'badge', role: 'status' }, t(`delegate.cardState.${state}`))),
       // 会话引用的传输写法 `@[名称](dsh-session:...)` 只显示名称。
-      h('span', { 'data-part': 'task' }, instruction.task.replace(/@\[([^\]\n]+)\]\(dsh-session:[^)\s]+\)/gu, '@$1')),
-      h('span', { 'data-part': 'targets' },
+      h('span', { 'data-part': 'task' }, ...parts.map((part, index) => typeof part === 'string'
+        ? part.replace(/@\[([^\]\n]+)\]\(dsh-session:[^)\s]+\)/gu, '@$1')
+        : targetChip(part, index))),
+      remaining.length === 0 ? null : h('span', { 'data-part': 'targets' },
         h('span', { 'data-part': 'targets-label' }, t('delegate.cardTargetsLabel')),
-        ...instruction.targets.map((target) => {
-          const icon = providerIconUrl(target.adapterId)
-          return h('span', { key: target.adapterId, 'data-part': 'target' },
-            icon ? h('img', { src: icon, alt: '', 'aria-hidden': true }) : null,
-            h('span', { 'data-part': 'target-name' }, target.label),
-            target.modelId === undefined ? null : h('span', { 'data-part': 'model', title: target.modelId }, target.modelId),
-            target.effortId === undefined ? null : h('span', { 'data-part': 'effort' }, target.effortId))
-        })),
+        ...remaining.map(targetChip)),
       children.length === 0 ? null : h('span', { 'data-part': 'children' },
         ...children.map((child) => {
           const label = child.label || t('delegate.cardChildUnnamed')
@@ -177,11 +182,12 @@ export const DELEGATION_CARD_CSS = `[data-codingns-delegation-target]{display:in
   + `@keyframes codingns-delegation-pulse{50%{opacity:.25}}`
   + `@media (prefers-reduced-motion:reduce){${card} [data-part="badge"]::before{animation:none!important}}`
   + `${part('task')}{white-space:pre-wrap;word-break:break-word}`
+  + `${part('task')} [data-part="target"]{vertical-align:middle;box-sizing:border-box;margin-block:2px;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.6;white-space:normal}`
   + `${part('targets')}{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:10px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));font-size:var(--dsh-content-font-size-secondary,13px)}`
   + `${part('targets-label')}{color:var(--dsw-alias-label-secondary,GrayText)}`
   + `${part('target')}{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;padding:0 10px;border-radius:999px;background:var(--dsw-alias-bg-base,Canvas)}`
   + `${part('target')} img{flex:none;width:14px;height:14px;object-fit:contain;border-radius:3px}`
-  + `${part('target-name')}{flex:none;font-weight:500}`
+  + `${part('target-name')}{min-width:0;overflow-wrap:anywhere;font-weight:500}`
   + `${part('model')},${part('effort')}{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,GrayText)}`
   + `${part('children')}{display:flex;flex-direction:column;gap:4px}`
   + `${part('child')}{--child:var(--dsw-alias-label-tertiary,GrayText);display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border:0;border-radius:10px;background:var(--dsw-alias-bg-base,Canvas);color:inherit;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);text-align:left;cursor:pointer}`
