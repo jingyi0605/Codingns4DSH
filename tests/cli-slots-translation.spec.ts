@@ -335,6 +335,54 @@ test('Antigravity 模型目录初次落入回退态时，重新打开模型选�
   } finally { renderer.dispose(); probe.dispose() }
 })
 
+test('ZCode 占位和空目录自动重试，保留已选模型和思考等级，手动刷新可恢复', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
+  const modelId = 'account:bigmodel-individual-coding-plan/GLM-5.4'
+  const probe = createProbe('zcode', { modelId, translationEnabled: false, modelGroups: [
+    { id: 'plan', name: 'Plan', models: [{ id: modelId, name: 'GLM-5.4', efforts: ['low', 'high', 'max'] }] },
+  ] })
+  const original = probe.rpc.call
+  const refreshes: boolean[] = []
+  probe.rpc.call = async (channel, endpoint, payload) => {
+    if (endpoint === 'cli/models' && payload.adapterId === 'zcode') {
+      refreshes.push(payload.refresh === true)
+      if (refreshes.length === 1) return { ok: true, value: {
+        groups: [{ id: 'zcode', name: 'ZCode', models: [{ id: 'provider-default', name: 'Default', efforts: [] }] }],
+        currentModel: null, currentEffort: null,
+      } }
+      if (refreshes.length === 2) return { ok: true, value: { groups: [], currentModel: null, currentEffort: null } }
+      if (refreshes.length === 4) throw Error('offline')
+    }
+    return original(channel, endpoint, payload)
+  }
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  const find = (key: string) => elementWhere(renderer.render(), e => e.key === key)
+  const trigger = () => elementWhere(renderer.render(), e => e.props['aria-haspopup'] === 'menu')!
+  try {
+    renderer.render(); await flush()
+    renderer.render(); await flush()
+    assert.doesNotMatch(trigger().props['aria-label'], /account:/)
+    assert.match(trigger().props['aria-label'], /high/)
+    ctx.mock.timers.tick(2_000); await flush()
+    ctx.mock.timers.tick(6_000); await flush()
+    assert.deepEqual(refreshes, [false, true, true])
+    assert.match(trigger().props['aria-label'], /GLM-5\.4.*high/)
+    trigger().props.onClick()
+    find('refresh-models')!.props.onClick()
+    renderer.render(); await flush()
+    assert.match(trigger().props['aria-label'], /GLM-5\.4.*high/)
+    find('refresh-models')!.props.onClick()
+    renderer.render(); await flush()
+    find('effort')!.props.onClick()
+    assert.ok(find('max'))
+    assert.equal(find('high')?.props['aria-checked'], true)
+    assert.equal(probe.calls.filter(c => c.endpoint === 'cli/session/set').length, 0)
+    ctx.mock.timers.tick(30_000); await flush()
+    assert.deepEqual(refreshes, [false, true, true, true, true])
+  } finally { renderer.dispose(); probe.dispose() }
+})
+
 test('Claude model menu keeps context variants distinct and submits their exact IDs', async () => {
   const models = [
     { id: 'hl/claude-sonnet-5-5', name: 'Claude Sonnet 5.5 · hl', efforts: ['high'], source: 'magpie' as const, magpieProviderId: 'hl' },
@@ -473,7 +521,7 @@ test('DSH 原生会话保留原生模型席位，不显示独立的翻译按钮'
 })
 
 test('the settings icon precedes the master switch and opens a dialog for native and external models', async () => {
-  for (const adapterId of ['dsh', 'codex']) {
+  for (const adapterId of ['dsh', 'codex', 'zcode']) {
     const probe = createProbe(adapterId, { translationEnabled: false })
     const slot = probe.registered.get('codingns4dsh-model')!
     const dom = createNativeMenuProbe()

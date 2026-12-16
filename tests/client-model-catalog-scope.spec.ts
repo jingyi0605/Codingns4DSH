@@ -36,6 +36,40 @@ test('外部模型缓存按 RPC、Host 和适配器隔离，同 Host 的会话�
   assert.deepEqual(calls, ['local', 'stage0', 'mac', 'mac', 'mac'])
 })
 
+test('ZCode 仅合并尚未完成的请求，返回后可立即重试和刷新', async () => {
+  let calls = 0
+  const rpc = { call: async () => {
+    calls++
+    if (calls === 1) throw Error('offline')
+    return { ok: true as const, value: catalog(String(calls), calls === 2) }
+  } }
+  const read = (refresh = false) => loadModelCatalog(rpc, 'zcode', 'local-session', refresh)
+  const pending = read()
+  assert.equal(read(), pending)
+  await assert.rejects(pending, /offline/)
+  assert.equal((await read()).fallback, true)
+  assert.equal((await read()).currentModel, '3-model')
+  assert.equal((await read(true)).currentModel, '4-model')
+  assert.equal((await read()).currentModel, '4-model')
+  assert.equal(calls, 4)
+})
+
+test('ZCode 强制刷新绕过有效缓存，空目录不会覆盖原有档位或污染其他 Host', async () => {
+  const refreshes: unknown[] = []
+  const rpc = { call: async (_channel: string, _method: string, payload: any) => {
+    refreshes.push(payload.refresh)
+    const value = refreshes.length === 2 ? { ...catalog('empty'), groups: [] } : catalog(hostFor(payload))
+    return { ok: true as const, value }
+  } }
+  const original = await loadModelCatalog(rpc, 'zcode', session('mac'))
+  await setImmediate()
+  const failed = await loadModelCatalog(rpc, 'zcode', session('mac'), true)
+  assert.equal(failed.fallback, true)
+  assert.equal(await loadModelCatalog(rpc, 'zcode', session('mac')), original)
+  assert.equal(getModelCatalogCache(rpc, session('stage0')).size, 0)
+  assert.deepEqual(refreshes, [undefined, true])
+})
+
 test('不同 Host 的并发加载不合并，较晚响应不能覆盖其他 Host 的目录', async () => {
   const releases = new Map<string, (value: { ok: true; value: ReturnType<typeof catalog> }) => void>()
   const rpc = { call: (_channel: string, _method: string, payload: unknown) => new Promise<{ ok: true; value: ReturnType<typeof catalog> }>(resolve => {

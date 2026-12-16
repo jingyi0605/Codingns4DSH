@@ -152,6 +152,15 @@ export interface CodingNsCliModelCatalog {
   readonly defaultServiceTier?: string | null
 }
 
+/** ZCode 探测失败时可能只返回默认占位项。兼容未标记 fallback 的旧宿主。 */
+export function hasConcreteModels(catalog: CodingNsCliModelCatalog): boolean {
+  return catalog.groups.some(group => group.models.some(model => model.id !== 'provider-default'))
+}
+
+export function supportsModelRetry(adapterId: string): boolean {
+  return adapterId === 'zcode'
+}
+
 /** 读取适配器模型目录时使用的当前工作目录。OpenCode V2 按目录加载 Provider。 */
 export interface CodingNsCliModelListInput {
   readonly cwd?: string
@@ -186,6 +195,17 @@ export interface CodingNsCliTeamDiagnostic {
 /** 原生 CLI 审批选择；inherit 仅供保留旧会话权限，菜单不再展示。 */
 export type CodingNsNativeApprovalMode = 'inherit' | 'manual' | 'auto-review' | 'read-only' | 'accept-edits' | 'full-access' | 'full-access-confirm'
 
+export const ZCODE_REPLY_LANGUAGES = ['auto', 'zh-CN', 'en-US'] as const
+export type ZcodeReplyLanguage = typeof ZCODE_REPLY_LANGUAGES[number]
+export interface ZcodeGoalCommand {
+  readonly action: 'show' | 'pause' | 'resume' | 'replace' | 'clear' | 'set'
+  readonly objective?: string
+}
+
+export function isZcodeReplyLanguage(value: unknown): value is ZcodeReplyLanguage {
+  return ZCODE_REPLY_LANGUAGES.some(language => language === value)
+}
+
 /** 每个 DSH 会话绑定的 CLI 选择；不包含凭据。 */
 export interface CodingNsCliSessionConfig {
   readonly adapterId: CodingNsCliAdapterId
@@ -202,6 +222,7 @@ export interface CodingNsCliSessionConfig {
   readonly nativeApprovalMode?: CodingNsNativeApprovalMode
   /** 是否对当前外部 Agent 会话启用输入与输出翻译。 */
   readonly translationEnabled?: boolean
+  readonly zcodeReplyLanguage?: ZcodeReplyLanguage
   readonly antigravityOrchestrator?: AntigravityOrchestratorSelection
   /** DSH 原生模型提供商，例如 deepseek-official、glor；不包含凭据。 */
   readonly providerId?: string
@@ -329,6 +350,9 @@ export interface CodingNsCliTurnInput {
   readonly attachments?: readonly CodingNsCliAttachment[]
   /** Input language for host-generated prose; omitted when translation is disabled. */
   readonly translationLanguage?: SessionTranslationLanguage
+  readonly zcodeReplyLanguage?: ZcodeReplyLanguage
+  /** Host-parsed user command. Null prevents interpreting generated prompt text as a command. */
+  readonly zcodeGoal?: ZcodeGoalCommand | null
   readonly antigravityOrchestrator?: AntigravityOrchestratorSelection
   /** DSH 会话权限状态；缺省表示 Host 未读到，驱动沿用保守默认。 */
   readonly permission?: CodingNsCliPermissionState

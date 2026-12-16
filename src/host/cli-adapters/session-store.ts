@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import { extractDelegationTitle } from '../../shared/delegation-instruction.js'
+import { isZcodeReplyLanguage } from '../../shared/contracts/cli-adapter.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
 import type { DshHostSettingsScope } from '../../dsh-capabilities/host/config-forms-adapter.js'
 import type {
@@ -106,6 +107,7 @@ export interface CodingNsCliSessionPatch {
   readonly effortId?: string
   readonly serviceTierId?: string
   readonly translationEnabled?: boolean
+  readonly zcodeReplyLanguage?: CodingNsCliSessionConfig['zcodeReplyLanguage']
   readonly antigravityOrchestrator?: CodingNsCliSessionConfig['antigravityOrchestrator']
   readonly providerId?: string
   readonly providerSessionId?: string
@@ -271,6 +273,7 @@ export class CodingNsCliSessionStore {
         ...(parent.effortId === undefined ? {} : { effortId: parent.effortId }),
         ...(parent.serviceTierId === undefined ? {} : { serviceTierId: parent.serviceTierId }),
         ...(parent.translationEnabled === undefined ? {} : { translationEnabled: parent.translationEnabled }),
+        ...(parent.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: parent.zcodeReplyLanguage }),
         ...(parent.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: parent.antigravityOrchestrator }),
         ...(cwd === undefined ? {} : { cwd }),
         status: existing?.status ?? 'idle',
@@ -292,6 +295,7 @@ export class CodingNsCliSessionStore {
     const sameAdapter = previous?.adapterId === adapterId
     const base = sameAdapter ? previous : undefined
     const title = normalizeSessionTitle(patch.title?.trim()) ?? base?.title
+    const zcodeReplyLanguage = patch.zcodeReplyLanguage ?? base?.zcodeReplyLanguage
     const antigravityOrchestrator = patch.antigravityOrchestrator ?? base?.antigravityOrchestrator
     const delegatedTargets = patch.delegatedTargets !== undefined
       ? normalizeDelegatedTargets(patch.delegatedTargets)
@@ -324,6 +328,7 @@ export class CodingNsCliSessionStore {
       ...(patch.effortId?.trim() ? { effortId: patch.effortId.trim() } : base?.effortId ? { effortId: base.effortId } : {}),
       ...(patch.serviceTierId?.trim() ? { serviceTierId: patch.serviceTierId.trim() } : base?.serviceTierId ? { serviceTierId: base.serviceTierId } : {}),
       ...(patch.translationEnabled !== undefined ? { translationEnabled: patch.translationEnabled } : base?.translationEnabled === undefined ? {} : { translationEnabled: base.translationEnabled }),
+      ...(adapterId === 'zcode' && isZcodeReplyLanguage(zcodeReplyLanguage) ? { zcodeReplyLanguage } : {}),
       ...(adapterId === 'antigravity' && antigravityOrchestrator !== undefined ? { antigravityOrchestrator } : {}),
       ...(patch.providerId?.trim() ? { providerId: patch.providerId.trim() } : base?.providerId ? { providerId: base.providerId } : {}),
       ...(providerSessionId ? { providerSessionId } : base?.providerSessionId ? { providerSessionId: base.providerSessionId } : {}),
@@ -455,6 +460,7 @@ export class CodingNsCliSessionStore {
       ...(stringValue(value.effortId) ? { effortId: stringValue(value.effortId)! } : {}),
       ...(stringValue(value.serviceTierId) ? { serviceTierId: stringValue(value.serviceTierId)! } : {}),
       ...(typeof value.translationEnabled === 'boolean' ? { translationEnabled: value.translationEnabled } : {}),
+      ...(value.adapterId === 'zcode' && isZcodeReplyLanguage(value.zcodeReplyLanguage) ? { zcodeReplyLanguage: value.zcodeReplyLanguage } : {}),
       ...(antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator }),
       ...(stringValue(value.providerId) ? { providerId: stringValue(value.providerId)! } : {}),
       ...(stringValue(value.providerSessionId) ? { providerSessionId: stringValue(value.providerSessionId)! } : {}),

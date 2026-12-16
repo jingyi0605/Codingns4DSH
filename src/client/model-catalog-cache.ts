@@ -1,4 +1,4 @@
-import type { CodingNsCliModelCatalog } from '../shared/contracts/cli-adapter.js'
+import { hasConcreteModels, supportsModelRetry, type CodingNsCliModelCatalog } from '../shared/contracts/cli-adapter.js'
 import type { CodingNsRpcClient } from './features/types.js'
 import { callCliRpc } from './cli-catalog.js'
 import { notifyModelCatalogChanged } from './adapter-catalog-watch.js'
@@ -125,17 +125,19 @@ export function getModelCatalogCache(rpc: CodingNsRpcClient, sessionId?: string)
   return cache
 }
 
-export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sessionId?: string): Promise<CodingNsCliModelCatalog> {
+export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sessionId?: string, refresh = false): Promise<CodingNsCliModelCatalog> {
   const cached = getModelCatalogCache(rpc, sessionId).get(adapterId)
   const entry = cached === undefined ? undefined : cacheEntry(rpc, adapterId, sessionId)
   // A successful stale catalog stays visible while a fresh base and optional
   // Magpie enrichment load in the background.
-  if (cached !== undefined && cached.fallback !== true && entry?.value === cached && isFreshCacheEntry(rpc, adapterId, cached, sessionId)) {
+  if (!refresh && cached !== undefined && cached.fallback !== true && entry?.value === cached && isFreshCacheEntry(rpc, adapterId, cached, sessionId)) {
     return Promise.resolve(cached)
   }
   const loads = getModelCatalogLoadCache(rpc, sessionId)
   const running = loads.get(adapterId)
-  if (running !== undefined) return cached !== undefined && cached.fallback !== true ? Promise.resolve(cached) : running
+  if (running !== undefined && !(refresh && cached?.magpiePending)) {
+    return !refresh && cached !== undefined && cached.fallback !== true ? Promise.resolve(cached) : running
+  }
 
   const hasStaleCatalog = cached !== undefined && cached.fallback !== true && entry?.value === cached
   if (cached !== undefined && !hasStaleCatalog) invalidateModelCatalogCache(rpc, adapterId, sessionId)
@@ -143,10 +145,12 @@ export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sess
   const request = callCliRpc<CodingNsCliModelCatalog>(rpc, 'models', {
     adapterId,
     stage: 'base',
+    ...(refresh ? { refresh: true } : {}),
     ...(sessionId === undefined ? {} : { sessionId }),
   }).then((value) => {
     // 手动重新检测已替换请求时，迟到结果不能复活被作废的目录。
     if (loads.get(adapterId) !== request) return loadModelCatalog(rpc, adapterId, sessionId)
+    if (supportsModelRetry(adapterId) && (value.fallback || !hasConcreteModels(value))) return { ...value, fallback: true }
     if (value.fallback === true) {
       if (hasStaleCatalog && cached !== undefined) storeCatalog(rpc, adapterId, cached, sessionId, 5_000)
       else invalidateModelCatalogCache(rpc, adapterId, sessionId)
@@ -162,7 +166,12 @@ export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sess
   // is a second, shared Host request; its completed snapshot replaces the base
   // cache and wakes mounted selectors without a timer or blocking spinner.
   void request.then(async (base) => {
-    if (base.fallback === true || base.magpiePending !== true || loads.get(adapterId) !== request) return
+    if (loads.get(adapterId) !== request) return
+    if (base.fallback === true || base.magpiePending !== true) {
+      // 没有第二阶段时，在调用方 await 返回前释放请求，避免立即重试复用刚结束的探测。
+      if (supportsModelRetry(adapterId)) loads.delete(adapterId)
+      return
+    }
     try {
       const enriched = await callCliRpc<CodingNsCliModelCatalog>(rpc, 'models', {
         adapterId,
@@ -170,6 +179,7 @@ export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sess
         ...(sessionId === undefined ? {} : { sessionId }),
       })
       if (loads.get(adapterId) !== request || getModelCatalogCache(rpc, sessionId).get(adapterId) !== base || enriched.fallback === true) return
+      if (supportsModelRetry(adapterId) && !hasConcreteModels(enriched)) return
       storeCatalog(rpc, adapterId, enriched, sessionId)
       notifyModelCatalogChanged(rpc, adapterId)
     } catch {
@@ -178,8 +188,9 @@ export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sess
       storeCatalog(rpc, adapterId, readyBase, sessionId, 5_000)
       notifyModelCatalogChanged(rpc, adapterId)
     }
-  }).catch(() => {
+  }, () => {
     if (loads.get(adapterId) !== request) return
+    if (supportsModelRetry(adapterId)) loads.delete(adapterId)
     const current = getModelCatalogCache(rpc, sessionId).get(adapterId)
     if (current === undefined || current.fallback === true || cacheEntry(rpc, adapterId, sessionId)?.value !== current) return
     // Keep showing the last good snapshot and avoid immediately retrying a
@@ -189,7 +200,7 @@ export function loadModelCatalog(rpc: CodingNsRpcClient, adapterId: string, sess
     if (loads.get(adapterId) === request) loads.delete(adapterId)
   })
 
-  if (hasStaleCatalog) return Promise.resolve(cached)
+  if (hasStaleCatalog && !refresh && !supportsModelRetry(adapterId)) return Promise.resolve(cached)
   return request
 }
 

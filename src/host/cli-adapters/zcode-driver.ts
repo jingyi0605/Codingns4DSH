@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { decryptZcodeCredential } from './zcode-credentials.js'
@@ -13,6 +13,7 @@ import type {
   CodingNsCliDetection,
   CodingNsCliModelCatalog,
   CodingNsCliTurnInput,
+  ZcodeGoalCommand,
 } from '../../shared/contracts/cli-adapter.js'
 import { NATIVE_COMPACTION_TIMEOUT_CODE } from '../../shared/contracts/cli-adapter.js'
 import type { CodingNsCliCompactionInput, CodingNsCliCompactionResult, CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
@@ -21,7 +22,7 @@ import { detectBinary, emptyCatalog } from './rpc-driver-utils.js'
 import { ZCODE_CATALOG } from './model-catalog.js'
 import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, ZCODE_INSTALL_DIRECTORY_ERROR, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
 import { adapterInstallPathEnvVar, missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries, uninstalledOverrideHint } from './install-location-override.js'
-import { promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
+import { attachmentMimeType, promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
 import { zcodeBridgeMcpServers } from '../cli-bridge/injections.js'
 import { readZcodeInteraction, zcodePermissionMode, type ZcodeInteraction } from './zcode-interactions.js'
 import { ZcodeTurnTelemetry } from './zcode-telemetry.js'
@@ -47,6 +48,8 @@ export interface ZcodeCliDriverOptions {
 }
 
 interface ZcodeSession {
+  nativeModelId?: string | undefined
+  replyLanguage?: string | undefined
   readonly background: ZcodeBackgroundTurns
   readonly runtimeRevision: number
   readonly backgroundPermissions: Map<string, CodingNsCliTurnInput['permission']>
@@ -321,7 +324,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
   async listModels(): Promise<CodingNsCliModelCatalog> {
     if (!(await this.detect()).installed) return emptyCatalog()
     this.invalidateChangedCatalog()
-    if (this.cachedCatalog !== null) return this.cachedCatalog
+    // Registry 负责复用完整目录。驱动内还会合并会话快照，只能用于发起回合时
+    // 解析模型，不能把单个套餐的快照当作重新检测或手动刷新的结果。
     const revision = this.runtimeRevision
     let rpc: JsonRpcProcess | null = null
     let result: CodingNsCliModelCatalog | null = null
@@ -333,7 +337,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
       // 同一份额度，若逐个探测会在菜单里出现两条一模一样的套餐。这里只跳过
       // 「current 借用 key 的那个来源槽位」；start-plan 等自有凭据路径不受影响。
       const credentials = readJsonFile(join(this.homeDirectory, '.zcode', 'v2', 'credentials.json')) ?? {}
-      const currentProvider = Object.entries(isRecord(snapshot?.states) ? snapshot.states : {})
+      const states = isRecord(snapshot?.states) ? snapshot.states : {}
+      const currentProvider = Object.entries(states)
         .find(([, state]) => isRecord(state) && state.current === true)?.[0]
       const currentEntry = currentProvider === undefined ? null : accountProviderApiKeyEntry(currentProvider, credentials)
       const borrowedSource = currentEntry !== null && currentEntry.borrowed === true ? currentEntry.sourceProviderId : undefined
@@ -352,11 +357,17 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
         if (id) await rpc.request('session/close', { sessionId: id }).catch(() => undefined)
       }
       if (revision !== this.runtimeRevision) return emptyCatalog()
-      if (result !== null && result.groups.length > 0) this.cachedCatalog = result
-      return this.cachedCatalog ?? ZCODE_CATALOG
+      if (result === null || result.groups.length === 0) return { ...ZCODE_CATALOG, fallback: true }
+      // 自定义来源可能比套餐先就绪，非空也不一定完整。只核对本次应探测的已连接套餐。
+      const loaded = new Set(result.groups.map(group => group.id))
+      const missing = [currentProvider, ...candidates].some(id =>
+        id !== undefined && isRecord(states[id]) && states[id].entitled === true && !loaded.has(id))
+      if (missing) return { ...result, fallback: true }
+      this.cachedCatalog = result
+      return result
     } catch {
       return revision !== this.runtimeRevision ? emptyCatalog()
-        : result !== null && result.groups.length > 0 ? result : this.cachedCatalog ?? ZCODE_CATALOG
+        : { ...(result !== null && result.groups.length > 0 ? result : ZCODE_CATALOG), fallback: true }
     } finally { rpc?.dispose() }
   }
 
@@ -511,6 +522,8 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     // 每轮激活目标连接，防止原生把 Start Plan 模型映射回默认付费套餐。
     await this.syncAccountProviderConfig(session.rpc, input.signal, requestedProvider)
     session.permission = input.permission
+    session.replyLanguage = input.zcodeReplyLanguage === 'zh-CN' ? '简体中文'
+      : input.zcodeReplyLanguage === 'en-US' ? 'English' : undefined
     session.emittedInteractions.clear()
     // 每轮都清掉上一轮的终态痕迹；常驻 session 可能连续发送多轮。
     session.sawRunning = false
@@ -542,6 +555,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
         }, { signal: input.signal, killOnAbort: false })
       }
       session.acpSessionId = readSessionId(created) ?? input.sessionId
+      session.nativeModelId = catalogFromZcodeSnapshot(created).currentModel ?? undefined
       this.rememberCatalog(created)
       session.supportsContextSnapshot = isRecord(created) && isRecord(created.projection)
     }
@@ -611,21 +625,47 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
         pendingSteer += `\n\n${prompt}`
       }
     }
+    const nativeImages = session.nativeModelId?.split('/').at(-1)?.toLowerCase() === 'glm-5.4'
+      ? (input.attachments ?? []).filter((attachment) => attachment.kind === 'image'
+        && ['image/png', 'image/jpeg', 'image/webp'].includes(attachmentMimeType(attachment)))
+      : []
+    const attachments = nativeImages.map((image) => ({
+      kind: 'image', localPath: image.path, filename: image.name ?? basename(image.path), mimeType: attachmentMimeType(image),
+    }))
     const turnContent = promptWithAttachmentPaths(
       zcodePrompt(input.prompt, session.workflowEnabled),
-      input.attachments ?? [],
+      (input.attachments ?? []).filter((attachment) => !nativeImages.includes(attachment)),
       input.translationLanguage,
     )
+    const turnMessage = {
+      content: turnContent,
+      goal: input.attachments?.length ? null
+        : input.zcodeGoal === undefined ? readZcodeGoalCommand(input.prompt) : input.zcodeGoal,
+      ...(attachments.length === 0 ? {} : { attachments }),
+    }
     // exactOptionalPropertyTypes：未提供 signal 时不能传 undefined，只能不写这个键。
     const sendOptions: { signal?: AbortSignal; killOnAbort: boolean } = {
       killOnAbort: false,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     }
-    const requestSend = (content: string) => session.rpc.request('session/send', { sessionId: session.acpSessionId, content }, sendOptions)
-    const sendAfterSteer = async (content: string): Promise<unknown> => {
+    const requestSend = async ({ goal, ...message }: typeof turnMessage): Promise<unknown> => {
+      if (goal !== null) {
+        try {
+          const response = record(await session.rpc.request('session/goal', { sessionId: session.acpSessionId, ...goal }, sendOptions))
+          if (response.startedTurn !== true) {
+            eventQueue.push({ method: 'codingns/goal-response', params: { content: text(response.response) } })
+          }
+          return response
+        } catch (error) {
+          if (!isMethodUnavailable(error)) throw error
+        }
+      }
+      return session.rpc.request('session/send', { sessionId: session.acpSessionId, ...message }, sendOptions)
+    }
+    const sendAfterSteer = async (message: typeof turnMessage): Promise<unknown> => {
       for (let attempt = 1; ; attempt++) {
         try {
-          return await requestSend(content)
+          return await requestSend(message)
         } catch (error) {
           // Native idle can precede release of the turn's execution lock.
           if (!(error instanceof JsonRpcRequestError) || error.code !== -32010 || attempt >= ZCODE_STEER_SEND_ATTEMPTS) throw error
@@ -633,16 +673,16 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
         }
       }
     }
-    const send = (content: string, afterSteer = false) => {
+    const send = (message: typeof turnMessage, afterSteer = false) => {
       const attempt: { error: unknown; promise: Promise<void> } = { error: null, promise: Promise.resolve() }
-      attempt.promise = (afterSteer ? sendAfterSteer(content) : requestSend(content))
+      attempt.promise = (afterSteer ? sendAfterSteer(message) : requestSend(message))
         .then(() => undefined, (error: unknown) => {
           attempt.error = error
           eventQueue.push({ method: 'codingns/send-failed' })
         })
       return attempt
     }
-    let sendAttempt = send(turnContent)
+    let sendAttempt = send(turnMessage)
     let recoveredOrphan = false
     const onAbort = (): void => {
       session.acceptingInteractions = false
@@ -674,7 +714,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
               signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout, killOnAbort: false,
             })
           } catch { throw error }
-          sendAttempt = send(turnContent, true)
+          sendAttempt = send(turnMessage, true)
           continue
         }
         if (next.value.method === 'codingns/steer-stop-timeout' && waitingForStop) {
@@ -715,7 +755,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
             activeNativeTurnId = undefined
             replacedBySteer = true
             session.background.beginForeground()
-            sendAttempt = send(zcodePrompt(prompt, session.workflowEnabled), true)
+            sendAttempt = send({ content: zcodePrompt(prompt, session.workflowEnabled), goal: readZcodeGoalCommand(prompt) }, true)
             continue
           }
           if (terminalReason === null && !waitingForStop && (activeTools.size === 0 || next.value.method === 'codingns/steer-tool-timeout')) {
@@ -1041,6 +1081,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     // ZCode Protocol 没有 initialize 握手（服务端会回 Method not found），
     // 服务端反向请求（运行时偏好 / Provider 运行时认证头）必须在首个请求前就绪。
     rpc.setServerRequestHandler((request) => {
+      if (request.method === 'session/readReplyLanguage') return { language: session.replyLanguage ?? null }
       const interaction = readZcodeInteraction(request)
       // 创建、恢复和回合结束后的历史交互不能挂起；没有活动消费者时安全拒绝。
       return interaction === null || !(session.acceptingInteractions || session.background.hasActive)
@@ -1103,6 +1144,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     if (String(selection.providerId).startsWith('account:') && actual !== null && actual !== `${selection.providerId}/${selection.modelId}`) {
       throw new Error(`ZCode 返回的套餐模型与所选不一致，已停止发送: ${actual}`)
     }
+    session.nativeModelId = actual ?? (text(selection.modelId) || undefined)
   }
 
   private rememberDefaultEfforts(value: unknown): void {
@@ -1313,6 +1355,7 @@ function readZcodeTerminalReason(
 ): 'stop' | 'cancel' | 'error' | null {
   if (input.signal?.aborted) return 'cancel'
   const method = typeof message.method === 'string' ? message.method : ''
+  if (method === 'codingns/goal-response') return 'stop'
   const params = isRecord(message.params) ? message.params : {}
   if (method === 'state.updated') {
     const reason = typeof params.reason === 'string' ? params.reason : ''
@@ -1461,6 +1504,24 @@ async function enableZcodeWorkflows(rpc: JsonRpcProcess, cwd: string | undefined
     // Older CLI versions have no workflow policy API. Keep ordinary turns usable.
     if (error instanceof JsonRpcRequestError && error.code === -32601) return false
     throw error
+  }
+}
+
+/** Forward the native slash command before sending an ordinary model message. */
+export function readZcodeGoalCommand(prompt: string): ZcodeGoalCommand | null {
+  const command = /^\/(?:goal|target)(?:[ \t]+([^\r\n]+))?$/u.exec(prompt.trim())
+  if (command === null) return null
+  const argument = command[1]?.trim() ?? ''
+  switch (argument) {
+    case '': return { action: 'show' }
+    case 'pause':
+    case 'resume':
+    case 'replace':
+    case 'clear': return { action: argument }
+    default: {
+      const replacement = /^replace[ \t]+(.+)$/u.exec(argument)?.[1]?.trim()
+      return replacement ? { action: 'replace', objective: replacement } : { action: 'set', objective: argument }
+    }
   }
 }
 
@@ -1643,6 +1704,7 @@ async function readZcodeJwtToken(homeDirectory: string, installRoot: string | nu
 
 /** 处理 ZCode Protocol 的客户端反向请求；模型请求必须提供账号 API Key。 */
 async function handleZcodeServerRequest(request: JsonRpcMessage, homeDirectory: string, runtime: CodingNsDesktopAppRuntime | null): Promise<unknown> {
+  if (request.method === 'session/readReplyLanguage') return { language: null }
   if (request.method === 'session/requestRuntimePreferences') {
     // DSH 的问题组件等待用户回答，不允许 ZCode 五分钟后自行替用户回答。
     return { nativeSearchEnhancementsEnabled: false, memoryEnabled: false, askUserQuestionAutoResolutionEnabled: false }

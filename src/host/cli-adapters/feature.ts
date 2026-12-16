@@ -1,3 +1,4 @@
+import { isZcodeReplyLanguage } from '../../shared/contracts/cli-adapter.js'
 import { deriveChildNativeApprovalMode, deriveDshPermissionPreset, isNativeApprovalMode, resolveNativeApprovalPermission } from '../../shared/native-approval-modes.js'
 import {
   applyDshPermissionPreset,
@@ -24,7 +25,7 @@ import { CodexAppServerDriver } from './codex-driver.js'
 import { GrokBuildDriver } from './grok-driver.js'
 import { OpenCodeDriver } from './opencode-driver.js'
 import { MiniMaxCodeDriver } from './mcode-driver.js'
-import { ZcodeAppServerDriver } from './zcode-driver.js'
+import { readZcodeGoalCommand, ZcodeAppServerDriver } from './zcode-driver.js'
 import { resolveZCodeDesktopRuntime, validateZcodeInstallDirectory, ZCODE_INSTALL_DIRECTORY_ERROR } from './desktop-app-runtime.js'
 import type { ZcodeInstallDirectoryResult } from '../../shared/contracts/cli-management.js'
 import { CodeBuddyCliDriver, WorkBuddyCliDriver } from './codebuddy-driver.js'
@@ -638,7 +639,7 @@ export function createCliAdaptersFeature(options: {
             const adapterId = readAdapterId(payload)
             const catalog = adapterId === 'dsh'
               ? readCachedDshModelCatalog()
-              : registry.models(adapterId)
+              : registry.models(adapterId, asRecord(payload)?.stage === 'base' && asRecord(payload)?.refresh === true)
             if (asRecord(payload)?.stage === 'base') {
               const base = await catalog
               return base.fallback === true || magpieAgentForAdapter(adapterId) === null ? base : { ...base, magpiePending: true }
@@ -1075,7 +1076,7 @@ export function createCliAdaptersFeature(options: {
             yield { type: 'finish', reason: { kind: 'stop' } }
             return
           }
-          const turnInput = externalTurn
+          const turnInput: ReturnType<typeof extractTurnInput> = externalTurn
             ? { prompt: '', translationPrompt: '', untranslatedPrompt: '', translatePrompt: false, attachments: [], credentialCarriers: [], messages: [], priorMessages: [], stepContinuation: false }
             : extractTurnInput(messages, context.services.dshContext, teamInputs.take(sessionId, messages))
 
@@ -1126,8 +1127,10 @@ export function createCliAdaptersFeature(options: {
             ? AbortSignal.any([value.signal, lifetime.signal])
             : lifetime.signal
           const translationLanguage = translation?.enabled && isSessionTranslationInputEnabled(translation, config.adapterId) && config.translationEnabled === true ? readInputTargetLanguage(translation) : undefined
+          const zcodeGoal = config.adapterId === 'zcode' && turnInput.commandText !== undefined
+            ? readZcodeGoalCommand(turnInput.commandText) : null
           let translatedPrompt = turnInput.translationPrompt
-          if (turnInput.translatePrompt && turnInput.translationPrompt.trim() !== '' && translationLanguage !== undefined) {
+          if (!zcodeGoal && turnInput.translatePrompt && turnInput.translationPrompt.trim() !== '' && translationLanguage !== undefined) {
             try {
               const delegation = parseDelegationInstructionDetails(turnInput.translationPrompt)
               const result = await translationRecovery.translateInput(sessionId, config.adapterId, delegation?.task ?? turnInput.translationPrompt, requestSignal)
@@ -1233,6 +1236,8 @@ export function createCliAdaptersFeature(options: {
             ...(config.effortId ? { effortId: config.effortId } : {}),
             ...(config.serviceTierId ? { serviceTierId: config.serviceTierId } : {}),
             ...(config.translationEnabled === undefined ? {} : { translationEnabled: config.translationEnabled }),
+            ...(config.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: config.zcodeReplyLanguage }),
+            ...(config.adapterId === 'zcode' ? { zcodeGoal } : {}),
             ...(config.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: config.antigravityOrchestrator }),
             ...(config.providerSessionId ? { providerSessionId: config.providerSessionId } : {}),
             ...(config.rawStoreRef ? { rawStoreRef: config.rawStoreRef } : {}),
@@ -2002,6 +2007,7 @@ function readSessionConfig(value: unknown): CodingNsCliSessionConfig {
     // Registry 回退成上一次记住的加速档。
     ...(typeof record?.serviceTierId === 'string' && record.serviceTierId.trim() ? { serviceTierId: record.serviceTierId.trim() } : {}),
     ...(typeof record?.translationEnabled === 'boolean' ? { translationEnabled: record.translationEnabled } : {}),
+    ...(adapterId === 'zcode' && isZcodeReplyLanguage(record?.zcodeReplyLanguage) ? { zcodeReplyLanguage: record.zcodeReplyLanguage } : {}),
     ...(antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator }),
     ...(typeof record?.providerId === 'string' && record.providerId.trim() ? { providerId: record.providerId.trim() } : {}),
     ...(typeof record?.providerSessionId === 'string' && record.providerSessionId.trim() ? { providerSessionId: record.providerSessionId.trim() } : {}),
@@ -2306,6 +2312,7 @@ function installForkAdapterBinding(
           ...(sourceConfig.effortId === undefined ? {} : { effortId: sourceConfig.effortId }),
           ...(sourceConfig.serviceTierId === undefined ? {} : { serviceTierId: sourceConfig.serviceTierId }),
           ...(sourceConfig.translationEnabled === undefined ? {} : { translationEnabled: sourceConfig.translationEnabled }),
+          ...(sourceConfig.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: sourceConfig.zcodeReplyLanguage }),
           ...(sourceConfig.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: sourceConfig.antigravityOrchestrator }),
           ...(forkedBinding === null ? {} : {
             providerSessionId: forkedBinding.providerSessionId,
@@ -2946,6 +2953,7 @@ function extractTurnInput(
   acceptedPeerInput: readonly CodingNsCliMessage[] = pendingPeerInput(messages),
 ): {
   readonly prompt: string
+  readonly commandText?: string
   readonly peerInput?: boolean
   readonly attachments: readonly CodingNsCliAttachment[]
   /** 只翻译用户自然语言和引用文本；附件提示保持原文。 */
@@ -3003,10 +3011,12 @@ function extractTurnInput(
         : messages.filter((_candidate, candidateIndex) => !referenceIndexes.includes(candidateIndex))
       const priorMessages = stripCredentialCarriers(stripInputTranslationDisplay(messages.slice(0, index)))
       const translatedInput = readInputTranslation(message.source)
+      const standalone = direct.attachments.length === 0 && referenceText.length === 0
       if (translatedInput !== undefined) {
         const prompt = [translatedInputText(message, translatedInput.translated), ...referenceText].join('\n\n')
       return {
           prompt,
+          ...(standalone ? { commandText: translatedInput.original } : {}),
           translationPrompt: prompt,
           untranslatedPrompt: '',
           attachments: direct.attachments,
@@ -3019,6 +3029,7 @@ function extractTurnInput(
       }
       return {
         prompt: [direct.prompt, ...referenceText].filter(text => text.trim() !== '').join('\n\n').trim(),
+        ...(standalone ? { commandText: direct.prompt } : {}),
         translationPrompt: [direct.translationPrompt, ...referenceText].filter(text => text.trim() !== '').join('\n\n').trim(),
         untranslatedPrompt: direct.untranslatedPrompt,
         attachments: direct.attachments,

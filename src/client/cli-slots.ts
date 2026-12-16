@@ -9,6 +9,7 @@ import type { ReactElement } from 'react'
 import type { CSSProperties, ChangeEvent as ReactChangeEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CodingNsCliAdapterDescriptor, CodingNsCliModel, CodingNsCliModelCatalog, CodingNsCliSessionConfig } from '../shared/contracts/cli-adapter.js'
+import { hasConcreteModels, isZcodeReplyLanguage, supportsModelRetry } from '../shared/contracts/cli-adapter.js'
 import { antigravityOrchestratorOptions, isAntigravityOrchestratorModel, type AntigravityOrchestratorSelection } from '../shared/contracts/antigravity-orchestrator.js'
 import type { CodingNsClientServices, CodingNsRpcClient } from './features/types.js'
 import { adapterCatalogWithDsh, adapterDetectionLabel, callCliRpc, findModel, firstModel } from './cli-catalog.js'
@@ -384,6 +385,7 @@ function publishSelection(sessionId: string, next: SelectionState): void {
     ...(next.serviceTierId ? { serviceTierId: next.serviceTierId } : {}),
     ...(next.nativeApprovalMode === undefined ? {} : { nativeApprovalMode: next.nativeApprovalMode }),
     ...(next.translationEnabled === undefined ? {} : { translationEnabled: next.translationEnabled }),
+    ...(next.zcodeReplyLanguage === undefined ? {} : { zcodeReplyLanguage: next.zcodeReplyLanguage }),
     ...(next.antigravityOrchestrator === undefined ? {} : { antigravityOrchestrator: next.antigravityOrchestrator }),
     ...(next.credentialRefs === undefined ? {} : { credentialRefs: next.credentialRefs }),
     ...(!roleCleared && next.roleSlug ? { roleSlug: next.roleSlug } : {}),
@@ -1251,6 +1253,7 @@ interface ModelCatalogState {
   readonly sessionId: string | undefined
   readonly adapterId: string
   readonly value: CodingNsCliModelCatalog
+  readonly failed?: boolean
 }
 
 export function modelMenuLeftOffset(
@@ -1537,6 +1540,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   const [catalogState, setCatalogState] = useState<ModelCatalogState | null>(null)
   const [refreshingAdapterId, setRefreshingAdapterId] = useState<string | null>(null)
   const [catalogRetry, setCatalogRetry] = useState(0)
+  const refreshRequested = useRef(false)
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<ModelPane | 'speed'>('root')
   const [modelMenuLeft, setModelMenuLeft] = useState<number | null>(null)
@@ -1577,6 +1581,10 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   // 目录必须和当前会话、适配器绑定；跨 Host 切换时不能短暂展示上一会话的目录。
   // 有 stale 目录时直接可用，后台刷新不应阻塞模型/思考强度选择；仅回退目录在刷新时显示加载态。
   const loading = (catalog === null || catalog.fallback === true) && refreshingAdapterId === selection.adapterId
+  const canRetry = supportsModelRetry(selection.adapterId)
+  const catalogFailed = canRetry && catalog !== null && catalogState?.failed === true
+  const partial = catalogFailed && selection.adapterId === 'zcode' && catalog.fallback === true && hasConcreteModels(catalog)
+  const catalogMissing = catalogFailed && catalog.fallback === true && !partial
   // 超过 4 个可选模型才出现搜索框，目录较少时保持原来的直接选择体验。
   const menuGroups = selection.adapterId === 'antigravity' && catalog !== null
     ? antigravityModelMenuGroups(catalog, selection.modelId) : catalog?.groups ?? []
@@ -1601,15 +1609,30 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
     const adapterId = selection.adapterId
     const cached = getModelCatalogCache(props.rpc, sessionId).get(adapterId)
     if (cached !== undefined) setCatalogState({ sessionId, adapterId, value: cached })
-    setRefreshingAdapterId(adapterId)
     // 档位判定过期时先作废 Client 缓存，让本次请求真正走到 Host 的指纹比对。
     // 用节流避免真实第三方接入下每次挂载都重复探测。
-    if (shouldRevalidateModelCatalog(props.rpc, adapterId, needsServiceTierRevalidation(cached ?? null), sessionId)) {
+    if (!refreshRequested.current && shouldRevalidateModelCatalog(props.rpc, adapterId, needsServiceTierRevalidation(cached ?? null), sessionId)) {
       invalidateModelCatalogCache(props.rpc, adapterId, sessionId)
     }
-    void loadModelCatalog(props.rpc, adapterId, sessionId)
-      .then((value) => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const delays = [2_000, 6_000]
+    const retryModels = (fallback?: CodingNsCliModelCatalog): void => {
+      if (!active) return
+      const saved = getModelCatalogCache(props.rpc, sessionId).get(adapterId) ?? cached
+      const available = adapterId === 'zcode' && fallback && hasConcreteModels(fallback) ? fallback : undefined
+      setCatalogState(previous => ({
+        sessionId, adapterId, failed: true,
+        value: saved ?? available ?? (previous?.adapterId === adapterId && previous.sessionId === sessionId ? previous.value : undefined)
+          ?? { groups: [], currentModel: null, currentEffort: null, fallback: true },
+      }))
+      const delay = delays.shift()
+      if (delay !== undefined) retryTimer = setTimeout(() => load(true), delay)
+    }
+    const load = (refresh: boolean): void => {
+      setRefreshingAdapterId(adapterId)
+      void loadModelCatalog(props.rpc, adapterId, sessionId, refresh).then((value) => {
         if (!active) return
+        if (supportsModelRetry(adapterId) && value.fallback === true) return retryModels(value)
         setCatalogState({ sessionId, adapterId, value })
         const normalize = (): void => {
           if (!active) return
@@ -1650,6 +1673,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
       })
       .catch(() => {
         if (!active) return
+        if (supportsModelRetry(adapterId)) return retryModels()
         // 已有目录时保留 stale 值；暂时探测失败不能把思考强度列表清空，
         // 否则用户会看到模型选择器反复回到“正在加载”。
         if (getModelCatalogCache(props.rpc, sessionId).get(adapterId) === undefined) {
@@ -1657,8 +1681,12 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
         }
       })
       .finally(() => { if (active) setRefreshingAdapterId(null) })
+    }
+    load(supportsModelRetry(adapterId) && refreshRequested.current)
+    refreshRequested.current = false
     return () => {
       active = false
+      clearTimeout(retryTimer)
     }
   }, [props.rpc, selection.adapterId, sessionId, catalogRetry])
 
@@ -1757,14 +1785,21 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
     )
   }
 
-  const model = (catalog === null ? undefined : findModel(catalog, selection.modelId))
-    ?? (selection.modelId ? { id: selection.modelId, name: selection.modelId, efforts: [] } : catalog === null ? undefined : firstModel(catalog))
+  const selectedModel = catalog === null ? undefined : findModel(catalog, selection.modelId)
+  // 目录未就绪时只缩短显示名称。保留完整的套餐路由与用户保存的档位。
+  const pendingZcode = selection.adapterId === 'zcode' && !!selection.modelId && selectedModel === undefined
+  const model = selectedModel
+    ?? (selection.modelId ? {
+      id: selection.modelId,
+      name: pendingZcode ? selection.modelId.replace(/^[^/]+\//u, '') : selection.modelId,
+      efforts: [],
+    } : catalog === null ? undefined : firstModel(catalog))
   const efforts = model?.efforts ?? []
   // 目录已经加载、但当前模型不声明该档位时不能再沿用旧值：切到 Claude 这类没有
   // 思考档位的模型后，残留的 Gemini 档位既会显示错，也会被下发成 `--effort`，
   // 让 CLI 以 `invalid model selection` 直接拒绝整轮。
   const storedEffort = selection.effortId
-  const effortValue = storedEffort !== undefined && (model === undefined || efforts.includes(storedEffort))
+  const effortValue = storedEffort !== undefined && (catalogMissing || pendingZcode || model === undefined || efforts.includes(storedEffort))
     ? storedEffort
     : defaultEffort(efforts) ?? 'default'
   const hasAntigravityMagpieModels = selection.adapterId === 'antigravity'
@@ -1790,12 +1825,15 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
   }
   const effortLabel = effortDisplayName(model, effortValue, t('cli.defaultEffort'))
   const modelUnavailable = model === undefined
-  const retryFallbackCatalog = (): void => {
-    if (catalog?.fallback === true && refreshingAdapterId !== selection.adapterId) {
-      setCatalogRetry((value) => value + 1)
-    }
+  const refreshCatalog = (): void => {
+    refreshRequested.current = canRetry
+    setCatalogRetry(value => value + 1)
   }
-  const triggerDisabled = !loading && modelUnavailable
+  const retryFallbackCatalog = (): void => {
+    if (refreshingAdapterId === selection.adapterId) return
+    if (catalog?.fallback === true) refreshCatalog()
+  }
+  const triggerDisabled = !loading && modelUnavailable && !canRetry
   const chooseModel = (next: CodingNsCliModel): void => {
     const nextEffort = next.efforts.includes(effortValue) ? effortValue : defaultEffort(next.efforts)
     // 档位必须随模型切换一起携带：新模型不声明该档位时显式回落 `default`，
@@ -1905,6 +1943,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
           createElement('span', undefined, t('cli.loadingModel')),
         ),
       ]
+    : catalogMissing ? []
     : pane === 'speed'
       ? [
           createElement('div', { key: 'title', style: nativeGroupTitleStyle }, t('cli.serviceTier')),
@@ -1945,6 +1984,22 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
                   t('cli.teamModeFailed', { message: teamMode.failure })),
               )]
             : []),
+          ...(selection.adapterId === 'zcode' ? [
+            createElement('label', { key: 'zcode-reply-language', style: serviceTierRowStyle },
+              createElement('span', { style: serviceTierLabelStyle }, t('cli.zcodeReplyLanguage')),
+              createElement('select', {
+                value: selection.zcodeReplyLanguage ?? 'auto',
+                style: { color: dshThemeColor.labelPrimary, backgroundColor: 'Canvas' },
+                onChange: (event: ReactChangeEvent<HTMLSelectElement>) => {
+                  const language = event.currentTarget.value
+                  if (isZcodeReplyLanguage(language)) void update({ ...selection, zcodeReplyLanguage: language })
+                },
+              },
+              createElement('option', { value: 'auto' }, t('cli.zcodeReplyAuto')),
+              createElement('option', { value: 'zh-CN' }, t('cli.zcodeReplyChinese')),
+              createElement('option', { value: 'en-US' }, t('cli.zcodeReplyEnglish'))),
+            ),
+          ] : []),
           ...(serviceTierAvailable
             ? [createElement('button', { key: 'service-tier', type: 'button', role: 'menuitem', className: 'codingns4dsh-service-tier', onClick: () => setPane('speed'), style: nativeMenuCellStyle },
                 createElement('span', { style: nativeMenuLabelStyle }, t('cli.serviceTier')),
@@ -2058,7 +2113,16 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
       style: pane === 'model'
         ? { ...nativeModelMenuStyle, ...(modelMenuLeft === null ? {} : { left: modelMenuLeft, right: 'auto' }) }
         : nativeMenuStyle,
-    }, ...menu),
+    }, ...menu,
+    canRetry && !loading && pane === 'root' && createElement(Fragment, null,
+      catalogFailed && createElement('div', { role: 'status', style: nativeGroupTitleStyle },
+        t(partial ? 'cli.zcodePartialModels' : !catalogMissing ? 'cli.previousModels'
+          : 'cli.zcodeModelsUnavailable')),
+      createElement('button', {
+        key: 'refresh-models', type: 'button', role: 'menuitem', disabled: refreshingAdapterId === selection.adapterId,
+        onClick: refreshCatalog, style: nativeMenuCellStyle,
+      }, t(refreshingAdapterId === selection.adapterId ? 'cli.loadingModel' : 'cli.refreshModels')),
+    )),
     translationSettings,
     teamMode.confirmingDisable && createElement(DshModal, {
       open: true,
