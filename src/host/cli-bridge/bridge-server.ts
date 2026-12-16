@@ -32,6 +32,7 @@ export interface SubagentBridgeDispatchRequest {
   readonly runInBackground?: boolean | undefined
   readonly childSessionId?: string | undefined
   readonly dependsOn?: readonly string[] | undefined
+  readonly assignmentId?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly agent?: string | undefined
   readonly role?: string | undefined
@@ -452,6 +453,7 @@ function readDispatchRequest(value: unknown): SubagentBridgeDispatchRequest | un
     ...(Array.isArray(record.dependsOn) ? { dependsOn: record.dependsOn.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) } : {}),
     ...(typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs) ? { timeoutMs: record.timeoutMs } : {}),
     ...(optional('agent') === undefined ? {} : { agent: optional('agent') }),
+    ...(optional('assignmentId') === undefined ? {} : { assignmentId: optional('assignmentId') }),
     ...(optional('role') === undefined ? {} : { role: optional('role') }),
     ...(optional('model') === undefined ? {} : { model: optional('model') }),
     ...(optional('description') === undefined ? {} : { description: optional('description') }),

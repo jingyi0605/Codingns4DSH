@@ -177,6 +177,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
           message: { type: 'string' },
           timeout_ms: { type: 'number' },
           depends_on: { type: 'array', items: { type: 'string' } },
+          assignment_id: { type: 'string', description: 'For start and send, copy the assignment ID from the current delegation instructions when provided.' },
+          role: { type: 'string', description: 'Assigned CodingNS custom role slug.' },
         },
         required: [],
         additionalProperties: false,
@@ -344,6 +346,8 @@ async function runDshAgentTool(
     ...(Array.isArray(input?.depends_on) ? { dependsOn: input.depends_on.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) } : {}),
     ...(typeof input?.timeout_ms === 'number' && Number.isFinite(input.timeout_ms) ? { timeoutMs: input.timeout_ms } : {}),
     ...(typeof input?.agent === 'string' && input.agent.trim() !== '' ? { agent: input.agent.trim() } : {}),
+    ...(typeof input?.assignment_id === 'string' ? { assignmentId: input.assignment_id.trim() } : {}),
+    ...(typeof input?.role === 'string' ? { role: input.role.trim() } : {}),
     ...(typeof input?.model === 'string' && input.model.trim() !== '' ? { model: input.model.trim() } : {}),
     ...(typeof input?.description === 'string' && input.description.trim() !== '' ? { description: input.description.trim() } : {}),
     ...(typeof input?.subagent_type === 'string' && input.subagent_type.trim() !== '' ? { subagentType: input.subagent_type.trim() } : {}),
@@ -365,6 +369,8 @@ interface BridgeRequest {
   readonly runInBackground?: boolean
   readonly childSessionId?: string
   readonly dependsOn?: readonly string[]
+  readonly assignmentId?: string
+  readonly role?: string
   readonly timeoutMs?: number
   readonly toolCallId?: string
   readonly agent?: string
@@ -390,6 +396,8 @@ async function dispatchToBridge(
     ...(typeof input.description === 'string' && input.description.trim() !== '' ? { description: input.description.trim() } : {}),
     ...(typeof input.subagent_type === 'string' && input.subagent_type.trim() !== '' ? { subagentType: input.subagent_type.trim() } : {}),
     ...(typeof input.agent === 'string' && input.agent.trim() !== '' ? { agent: input.agent.trim() } : {}),
+    ...(typeof input.assignment_id === 'string' ? { assignmentId: input.assignment_id.trim() } : {}),
+    ...(typeof input.role === 'string' ? { role: input.role.trim() } : {}),
     ...(typeof input.model === 'string' && input.model.trim() !== '' ? { model: input.model.trim() } : {}),
   })
 }

@@ -231,6 +231,8 @@ function subagentParameters(type: PiTypeBoxApi['Type']): unknown {
     message: type.Optional(type.String()),
     timeout_ms: type.Optional(type.Number()),
     depends_on: type.Optional(type.Array(type.String())),
+    assignment_id: type.Optional(type.String({ description: 'For start and send, copy the assignment ID from the current delegation instructions when provided.' })),
+    role: type.Optional(type.String({ description: 'Assigned CodingNS custom role slug.' })),
   }, { additionalProperties: false })
 }
 
@@ -325,6 +327,8 @@ async function runAgentSubagent(
       : {}),
     ...(typeof rawInput.timeout_ms === 'number' && Number.isFinite(rawInput.timeout_ms) ? { timeoutMs: rawInput.timeout_ms } : {}),
     ...(typeof rawInput.agent === 'string' && rawInput.agent.trim() !== '' ? { agent: rawInput.agent.trim() } : {}),
+    ...(typeof rawInput.assignment_id === 'string' ? { assignmentId: rawInput.assignment_id.trim() } : {}),
+    ...(typeof rawInput.role === 'string' ? { role: rawInput.role.trim() } : {}),
     ...(typeof rawInput.model === 'string' && rawInput.model.trim() !== '' ? { model: rawInput.model.trim() } : {}),
     ...(typeof rawInput.description === 'string' && rawInput.description.trim() !== '' ? { description: rawInput.description.trim() } : {}),
     ...(typeof rawInput.subagent_type === 'string' && rawInput.subagent_type.trim() !== '' ? { subagentType: rawInput.subagent_type.trim() } : {}),
