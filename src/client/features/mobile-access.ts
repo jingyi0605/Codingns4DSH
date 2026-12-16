@@ -1,6 +1,9 @@
 import { normalizeMobileAccessSettings } from '../../shared/contracts/config.js'
 import { debugWarn } from '../../shared/debug.js'
-import { startMobileSidebarGestures, type MobileSidebarGestureController } from '../mobile-sidebar-gestures.js'
+import { isMobileTouchViewport, startMobileSidebarGestures, type MobileSidebarGestureController } from '../mobile-sidebar-gestures.js'
+import { startMobileSidebarBack } from '../mobile-sidebar-back.js'
+import { startMobilePhotos } from '../mobile-photos.js'
+import { startMobileSidebarSort } from '../mobile-sidebar-sort.js'
 import { notifyMobileRightbarManualOpen, notifyMobileRightbarManualClose } from '../mobile-rightbar-visibility.js'
 import { MobileAccessPanel } from './mobile-access-panel.js'
 import type { CodingNsClientFeatureModule } from './types.js'
@@ -12,14 +15,13 @@ const fallbackT = resolveCodingNsTranslator()
 /**
  * 移动端访问增强。
  *
- * 保留移动端横滑手势，并把侧栏开合交给 DSH 原生布局服务。移动端布局、设置弹窗、右栏
- * 标签和团队面板都由当前 DSH 自己负责，插件不再改写宿主 DOM，避免与 0.2.2 的原生
- * 移动端布局冲突。
+ * 侧栏开合交给 DSH 原生布局服务。触屏排序与图片入口分别复用原生拖放和文件命令，
+ * 独立于横滑开关，随本模块停用或热重载清理。
  */
 export const mobileAccessFeature: CodingNsClientFeatureModule = {
   descriptor: {
     name: 'mobileAccess',
-    version: '0.1.0',
+    version: '0.2.0',
     enabledByDefault: true,
     dependencies: [],
     runtime: 'client',
@@ -34,11 +36,36 @@ export const mobileAccessFeature: CodingNsClientFeatureModule = {
     },
   },
   start(context) {
+    const { layout, sidebarRight } = context.services
+    context.resources.add(startMobilePhotos(() => {
+      const { locale } = context.services
+      const t = resolveCodingNsTranslator(locale)
+      return /^zh-(Hant|TW|HK|MO)\b/iu.test(locale?.getSnapshot().active ?? '')
+        ? t('mobile.imageTraditional') : t('mobile.image')
+    }))
+    context.resources.add(startMobileSidebarSort())
+    const remoteBack = layout !== undefined && typeof document !== 'undefined'
+      && document.documentElement.dataset.dshRemoteMobile === '1'
+    const closeRight = () => {
+      if (sidebarRight?.isExpanded() !== true) return false
+      notifyMobileRightbarManualClose(document)
+      sidebarRight.toggleExpanded()
+      return true
+    }
+    if (remoteBack) {
+      context.resources.add(startMobileSidebarBack({
+        isMobile: () => isMobileTouchViewport(window),
+        readLeftCollapsed: readNativeLeftCollapsed,
+        openLeft: () => layout.toggleSidebar(),
+        closeRight,
+      }))
+    }
     // 横滑属于移动端访问基础能力，不能依赖“工作区会话增强”模块是否开启。
     // 手势控制器自身会按窄屏与触摸能力门禁，桌面端不会注册监听；布局状态始终由 DSH
     // 原生服务与原生 DOM 提供，插件只读取它来判断当前左栏状态。
     const gestures: MobileSidebarGestureController = startMobileSidebarGestures({
-      ports: { layout: context.services.layout, sidebarRight: context.services.sidebarRight },
+      ports: { layout, sidebarRight },
+      rightbarHistory: !remoteBack,
       onRightbarOpen: () => notifyMobileRightbarManualOpen(typeof document === 'undefined' ? undefined : document),
       onRightbarClose: () => notifyMobileRightbarManualClose(typeof document === 'undefined' ? undefined : document),
       readLeftCollapsed: readNativeLeftCollapsed,

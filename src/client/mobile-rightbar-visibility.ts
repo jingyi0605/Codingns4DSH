@@ -1,6 +1,7 @@
 /** 移动端右栏显示权只属于用户，标签恢复与会话持久化不能自行展开面板。 */
 export const MOBILE_RIGHTBAR_MANUAL_OPEN_EVENT = 'codingns4dsh-mobile-rightbar-manual-open'
 export const MOBILE_RIGHTBAR_MANUAL_CLOSE_EVENT = 'codingns4dsh-mobile-rightbar-manual-close'
+const MOBILE_RIGHTBAR_FILE_OPEN_EVENT = 'codingns4dsh-mobile-rightbar-file-open'
 export const MOBILE_RIGHTBAR_VISIBILITY_ATTRIBUTE = 'data-codingns-mobile-rightbar'
 const STYLE_ID = 'codingns4dsh-mobile-rightbar-visibility'
 /** 手动呼出后等待宿主提交展开状态的兜底窗口；正常展开由观察器立刻确认，超时仅用于回收被拦截的未兑现许可。 */
@@ -31,6 +32,12 @@ export function notifyMobileRightbarManualClose(documentLike: { dispatchEvent?(e
   documentLike?.dispatchEvent?.(new Event(MOBILE_RIGHTBAR_MANUAL_CLOSE_EVENT))
 }
 
+/** 用户在当前会话点击资源时，在原生停靠操作之前通知显示控制器。 */
+export function notifyMobileRightbarResourceOpen(documentLike: Document | undefined, sessionId: string): void {
+  documentLike?.dispatchEvent(new CustomEvent(MOBILE_RIGHTBAR_FILE_OPEN_EVENT, { detail: sessionId }))
+}
+export const notifyMobileRightbarFileOpen = notifyMobileRightbarResourceOpen
+
 /** 由会话交互控制器按移动触摸视口启停，不轮询、不接管宿主标签和持久化数据。 */
 export function startMobileRightbarVisibility(options: {
   readonly sidebarRight: MobileRightbarServiceLike
@@ -45,6 +52,7 @@ export function startMobileRightbarVisibility(options: {
   let opened = false
   let collapsing = false
   let pendingOpenTimer: ReturnType<typeof setTimeout> | undefined
+  let activation: Event | undefined
   const readSession = (): unknown => sidebarRight.mounted?.getSnapshot !== undefined
     ? sidebarRight.mounted.getSnapshot()
     : dom?.querySelector('[data-sidebar-right-session]:not([data-sidebar-right-panel]):not([hidden])')?.getAttribute('data-sidebar-right-session')
@@ -149,6 +157,7 @@ export function startMobileRightbarVisibility(options: {
 
   const onClick = (event: Event): void => {
     if (event.isTrusted === false) return
+    if (event.isTrusted) activation = event
     const target = event.target as Element | null
     if (target?.closest?.('[data-sidebar-right-expand]')) allowOpen()
     // 原生关闭按钮直接写 Store，不经过服务；先撤销许可，再由原生 click 收起。
@@ -157,16 +166,24 @@ export function startMobileRightbarVisibility(options: {
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.isTrusted === false || event.repeat) return
+    if (event.isTrusted && (event.key === 'Enter' || event.key === ' ')) activation = event
     const shortcut = dom?.querySelector('[data-sidebar-right-expand], [data-sidebar-right-toggle]')?.getAttribute('aria-keyshortcuts')
     if (!shortcut?.split(/\s+/u).some((keys) => matchesShortcut(event, keys))) return
     if (sidebarRight.isExpanded()) block()
     else allowOpen()
   }
 
+  const onFileOpen = (event: Event): void => {
+    // 只接受同一次可信 DOM 激活内的资源打开，后台恢复即使紧随点击也没有许可。
+    if (activation === undefined || activation.eventPhase === Event.NONE) return
+    if ((event as CustomEvent<string>).detail === readSession()) allowOpen()
+  }
+
   dom?.addEventListener('click', onClick, true)
   dom?.addEventListener('keydown', onKeyDown, true)
   dom?.addEventListener(MOBILE_RIGHTBAR_MANUAL_OPEN_EVENT, allowOpen)
   dom?.addEventListener(MOBILE_RIGHTBAR_MANUAL_CLOSE_EVENT, block)
+  dom?.addEventListener(MOBILE_RIGHTBAR_FILE_OPEN_EVENT, onFileOpen)
   const observer = dom?.documentElement === undefined || Observer === undefined ? undefined : new Observer(reconcile)
   observer?.observe(dom!.documentElement, {
     childList: true,
@@ -192,6 +209,7 @@ export function startMobileRightbarVisibility(options: {
       dom?.removeEventListener('keydown', onKeyDown, true)
       dom?.removeEventListener(MOBILE_RIGHTBAR_MANUAL_OPEN_EVENT, allowOpen)
       dom?.removeEventListener(MOBILE_RIGHTBAR_MANUAL_CLOSE_EVENT, block)
+      dom?.removeEventListener(MOBILE_RIGHTBAR_FILE_OPEN_EVENT, onFileOpen)
       dom?.documentElement?.removeAttribute(MOBILE_RIGHTBAR_VISIBILITY_ATTRIBUTE)
       style?.remove()
     },

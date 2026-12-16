@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { parseFileAddress, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { normalizePeerHostFileLocation } from '../shared/peer-host-file-location.js'
+import { notifyMobileRightbarFileOpen } from './mobile-rightbar-visibility.js'
 import { readNativeService, readNativeWorkspaceSnapshot } from './native-workspace-store.js'
 
 interface FileResourceOpenOptions {
@@ -29,6 +30,9 @@ export function installSessionFileLinkRouting(
     const file = parseFileAddress(address)
     if (file?.scope !== 'session') return [address, options]
     const location = normalizePeerHostFileLocation(file.path, workspacePathForSession(file.sessionId))
+    if (options?.destination !== 'float' && typeof document !== 'undefined') {
+      notifyMobileRightbarFileOpen(document, file.sessionId)
+    }
     if (location.path === file.path) return [address, options]
     // 文件地址的查询/片段按原样保留，已有显式行号优先于路径里的位置后缀。
     const suffix = address.search(/[?#]/u)
