@@ -131,6 +131,7 @@ export async function startSubagentBridgeServer(options: {
     runtime,
     close: () => new Promise<void>((resolve) => {
       lifetime.abort()
+      runtime.connectors?.clear()
       runtime.revokeTeamSessions?.()
       server.close(() => resolve())
       server.closeIdleConnections()
@@ -181,12 +182,19 @@ async function handleRequest(
   const cloudComputerRoute = url === '/v1/cloud-computer'
   const peerWorkspaceRoute = url === '/v1/peer-workspace'
   const agentRolesRoute = url === '/v1/roles'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute)) {
+  const connectorRoute = url === '/v1/connectors'
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute && !connectorRoute)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
   const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
-  if (webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute) {
+  const connector = connectorRoute ? runtime.connectors?.authorize(bearerToken(request)) : undefined
+  if (connectorRoute) {
+    if (!connector) {
+      respondJson(response, 401, { ok: false, error: 'unauthorized' })
+      return
+    }
+  } else if (webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute) {
     if (!authorize(request, runtime.token) && teamSession === undefined) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
@@ -205,6 +213,12 @@ async function handleRequest(
     parsed = JSON.parse(body)
   } catch {
     respondJson(response, 400, { ok: false, error: 'invalid JSON body' })
+    return
+  }
+  if (connector) {
+    const cancellation = new AbortController()
+    response.once('close', () => cancellation.abort())
+    respondJson(response, 200, await connector(parsed, AbortSignal.any([lifetime, cancellation.signal])))
     return
   }
   if (agentRolesRoute) {
