@@ -593,7 +593,7 @@ export function createPeerHostPageTransport(
   }
   const scopeForNativeRequest = (method: string, value: unknown): HostScope | undefined => {
     // 问题答案是任意用户内容，只能由正式 agentId 决定目标，不能扫描答案里的字符串。
-    if (method === 'userQuestions/answer' || method === 'userQuestions/attachWait') return findScope(questionAgentId(value))
+    if (isUserQuestionsMethod(method)) return findScope(questionAgentId(value))
     // 反馈只能由 request.sessionId 决定归属，消息 ID、反馈文字和版本号都不是路由身份。
     if (method.startsWith('messageFeedback/') || method === 'sessionFeedback/record') {
       const input = asRecord(value)
@@ -705,7 +705,7 @@ export function createPeerHostPageTransport(
   }
   const hasUnresolvedVirtualNativeScope = (method: string, value: unknown): boolean => {
     // 问题答案正文允许引用任意会话 ID；唯一的路由身份是 agentId，不能扫描正文。
-    if (method === 'userQuestions/answer' || method === 'userQuestions/attachWait') return false
+    if (isUserQuestionsMethod(method)) return false
     // 反馈只能由 request.sessionId 决定归属，消息 ID、反馈文字和版本号都不是路由身份。
     if (method.startsWith('messageFeedback/') || method === 'sessionFeedback/record') {
       const input = asRecord(value)
@@ -1316,13 +1316,20 @@ function peerHostPluginEndpoint(channel: string, method: string): string | undef
   return endpoint.startsWith('cli/') || endpoint.startsWith('git/') || endpoint.startsWith('debug/') || endpoint.startsWith('fileManagement/') || endpoint === 'terminal/status' ? endpoint : undefined
 }
 
+function isUserQuestionsMethod(method: string): boolean {
+  return method === 'userQuestions/answer'
+    || method === 'userQuestions/attachWait'
+    || method === 'userQuestions/watchTimeout'
+    || method === 'userQuestions/holdTimeout'
+}
+
 function questionAgentId(value: unknown): unknown {
   const input = asRecord(value)
   return asRecord(input?.args)?.agentId ?? input?.agentId
 }
 
 function hasVirtualQuestionAgent(method: string, value: unknown): boolean {
-  if (method !== 'userQuestions/answer' && method !== 'userQuestions/attachWait') return false
+  if (!isUserQuestionsMethod(method)) return false
   const id = questionAgentId(value)
   return typeof id === 'string' && parseVirtualSessionId(id) !== null
 }

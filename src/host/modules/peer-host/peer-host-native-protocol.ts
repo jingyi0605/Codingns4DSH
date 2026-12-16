@@ -11,6 +11,8 @@ export const DSH_NATIVE_REMOTE_METHODS = Object.freeze([
   '$events/result',
   'userQuestions/answer',
   'userQuestions/attachWait',
+  'userQuestions/watchTimeout',
+  'userQuestions/holdTimeout',
   'workspace/archiveAllSessions',
   'workspace/archiveSession',
   'workspace/create',

@@ -338,6 +338,8 @@ export const AGENT_PLANE_NATIVE_METHODS = Object.freeze([
   '$events/result',
   'userQuestions/answer',
   'userQuestions/attachWait',
+  'userQuestions/watchTimeout',
+  'userQuestions/holdTimeout',
   'models/catalog',
   'models/initializeDefaultModel',
   'permissionPresets/catalog',
