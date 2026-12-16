@@ -792,6 +792,30 @@ test('the Chinese attachment-only fallback yields a task and omits the adapter d
   assert.deepEqual(parseDelegationTimelineCard(raw), { raw, task: '查看所附内容。', targets: [{ adapterId: 'codex', label: 'Codex' }] })
 })
 
+test('timeline fallback places roles sharing an adapter beside their assigned tasks', async () => {
+  const dom = new FakeDocument()
+  const user = dom.body.appendChild(element(dom, 'div', { 'data-chat-flow-kind': 'user' }))
+  const bubble = user.appendChild(element(dom, 'div', { 'data-message-bubble': '' }))
+  bubble.append(dom.createTextNode([
+    '[CodingNS delegation instructions]', 'Task: First `@role:review` check the spec.\nThen `@role:dev` implement.',
+    'Allowed external Agents:',
+    '- codex (Developer, role: dev, model: adapter default, capabilities: stream)',
+    '- codex (Reviewer, role: review, model: adapter default, capabilities: stream)',
+  ].join('\n')))
+  const controller = startDelegateUiDom({
+    document: dom as never, MutationObserver: FakeObserver as never,
+    menuLabel: () => 'Delegate', popupPlaceholder: () => 'Search agents', iconUrlForAdapter: () => undefined,
+  })
+  try {
+    await nextTurn()
+    const card = bubble.querySelector(`[${DELEGATE_TIMELINE_CARD_ATTRIBUTE}]`)
+    assert.equal(card?.textContent, 'First Reviewer check the spec.\nThen Developer implement.')
+    assert.equal(card?.querySelectorAll('[data-codingns-delegation-card-target]').length, 2)
+  } finally {
+    controller.dispose()
+  }
+})
+
 test('native and translated user rows render the persisted mixed-language instruction and restore the original text node', async () => {
   const dom = new FakeDocument()
   const raw = [

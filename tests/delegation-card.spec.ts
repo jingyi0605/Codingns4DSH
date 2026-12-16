@@ -12,12 +12,15 @@ import {
 } from '../data/build/dist/client/delegation-card.js'
 import { createDshCapabilityRegistry } from '../data/build/dist/dsh-capabilities/routes.js'
 import { rewriteDelegationMessages } from '../data/build/dist/host/cli-adapters/delegation-mention-rewrite.js'
-import { parseDelegationInstruction } from '../data/build/dist/shared/delegation-instruction.js'
+import { extractDelegationTitle, parseDelegationInstruction } from '../data/build/dist/shared/delegation-instruction.js'
+import { encodeDelegationCarrier } from '../data/build/dist/shared/delegation-carrier.js'
 
 function hostInstruction(draft: string): string {
   const outcome = rewriteDelegationMessages([{ role: 'user', content: draft }], [
     { id: 'pi', name: 'Pi Agent', installed: true, enabled: true, version: '1', command: 'pi', capabilities: ['models', 'stream'] },
     { id: 'codex', name: 'Codex', installed: true, enabled: true, version: '1', command: 'codex' },
+    { id: 'claude-code', name: 'Claude Code', installed: true, enabled: true, version: '1', command: 'claude' },
+    { id: 'antigravity', name: 'Antigravity', installed: true, enabled: true, version: '1', command: 'agy' },
   ])
   assert.equal(outcome.kind, 'rewritten')
   return outcome.kind === 'rewritten' ? outcome.value.instruction : ''
@@ -99,11 +102,34 @@ test('子会话按消息时间归属，状态只来自真实数据', () => {
   assert.equal(delegationState([], false, false), undefined)
 })
 
-test('卡片只显示任务和目标 Agent，不带内部提示词', () => {
-  const text = hostInstruction('检查登录流程 @Codex<!--codingns:delegate:v1:codex:Codex-->')
+function renderCard(text: string): string {
   const locale = { bind: () => (key: string) => key, subscribe: () => () => {}, getSnapshot: () => ({ revision: 0 }) }
   const Card = createDelegationCard({ locale: locale as never, openChild: () => {}, refresh: () => {} })
-  const html = renderToStaticMarkup(createElement(Card, { node: delegationTextRule.match(text, 0, facts()), sessionId: 'parent' }))
+  return renderToStaticMarkup(createElement(Card, { node: delegationTextRule.match(text, 0, facts()), sessionId: 'parent' }))
+}
+
+test('separate assignments keep their positions in the parent prompt and rendered card', () => {
+  const review = encodeDelegationCarrier('claude-code', 'Claude Code', 'opus', 'high')
+  const implement = encodeDelegationCarrier('antigravity', 'Antigravity', 'gemini-4-neon', 'high')
+  const text = hostInstruction(`/delegate 先 ${review} 复核一下 spec 是否完善；\n然后让 ${implement} 完成所有开发工作`)
+  assert.equal(parseDelegationInstruction(text)?.task, '先 `@agent:claude-code` 复核一下 spec 是否完善；\n然后让 `@agent:antigravity` 完成所有开发工作')
+  assert.equal(extractDelegationTitle(text), '先 @Claude Code 复核一下 spec 是否完善；\n然后让 @Antigravity 完成所有开发工作')
+  const html = renderCard(text)
+  assert.match(html, /先 .*Claude Code.*opus.*high.*复核一下 spec 是否完善；\n然后让 .*Antigravity.*gemini-4-neon.*high.*完成所有开发工作/u)
+  assert.doesNotMatch(html, /data-part="targets"|@agent:|codingns:delegate|agent_subagent/u)
+})
+
+test('mixed carrier versions and repeated mentions follow the draft, independent of catalog order', () => {
+  const first = encodeDelegationCarrier('codex', 'Codex')
+  const second = encodeDelegationCarrier('pi', 'Pi Agent', 'model')
+  const html = renderCard(hostInstruction(`${first} review, ${second} implement, ${first} verify`))
+  assert.match(html, /Codex.*review, .*Pi Agent.*implement, .*Codex.*verify/u)
+  assert.equal(html.match(/data-part="target"/gu)?.length, 3)
+})
+
+test('卡片只显示任务和目标 Agent，不带内部提示词', () => {
+  const html = renderCard(hostInstruction('检查登录流程 @Codex<!--codingns:delegate:v1:codex:Codex-->'))
+  assert.match(html, /data-part="targets"/u)
   assert.match(html, /delegate\.cardTitle/u)
   assert.match(html, /检查登录流程/u)
   assert.match(html, /Codex/u)
