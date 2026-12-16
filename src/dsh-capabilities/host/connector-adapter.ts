@@ -4,9 +4,9 @@ import type { createHash as CreateHash } from 'node:crypto'
 function sha256HexPrefix(input: string): string {
   const cryptoModule = (process as typeof process & {
     getBuiltinModule?: (id: string) => { createHash?: typeof CreateHash } | undefined
-  }).getBuiltinModule?.('node:crypto')
+  }).getBuiltinModule?.('crypto')
   if (typeof cryptoModule?.createHash !== 'function') {
-    throw new Error('node:crypto is unavailable in this runtime')
+    throw new Error('Node crypto module is unavailable in this runtime')
   }
   return cryptoModule.createHash('sha256').update(input).digest('hex').slice(0, 12)
 }

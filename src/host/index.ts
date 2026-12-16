@@ -53,7 +53,9 @@ export async function apply(ctx?: Context): Promise<void> {
   // 放在最前面：后面任何一步失败，或同一轮热加载里别的组件失败，都要留下错误原文。
   const activationLog = installActivationFailureLog(ctx, { source: 'host' })
   activationLog('apply')
-  ctx.effect(() => () => activationLog('dispose'), 'codingns4dsh: 组件启动诊断')
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => activationLog('dispose'), 'codingns4dsh: 组件启动诊断')
+  }
   let sessionHandleEviction: SessionHandleEvictionController | undefined
   const dshVersion = await detectRuntimeDshVersion()
   const stage0 = isStage0Runtime()
