@@ -1,9 +1,8 @@
 import type { NativeAttachment } from '../../shared/attachments.js'
+import { delegationAssignmentLines, type DelegationAssignmentTarget } from '../../shared/delegation-instruction.js'
 
-export interface DelegationAuthorizationTarget {
-  readonly adapterId: string
+export interface DelegationAuthorizationTarget extends DelegationAssignmentTarget {
   readonly modelId?: string
-  readonly roleSlug?: string
   readonly effortId?: string
   readonly serviceTierId?: string
 }
@@ -16,6 +15,7 @@ export interface DelegationAttachmentContext {
 interface DelegationAuthorization extends DelegationAttachmentContext {
   readonly targets: ReadonlySet<string>
   readonly orderedTargets: readonly DelegationAuthorizationTarget[]
+  readonly childAssignments: Map<string, string>
   release(): void
 }
 
@@ -78,6 +78,7 @@ export function setDelegationAuthorization(
     normalized.add(adapterId)
     const entry: DelegationAuthorizationTarget = {
       adapterId,
+      ...(typeof target !== 'string' && target.assignmentIds?.length ? { assignmentIds: [...target.assignmentIds] } : {}),
       ...(modelId === undefined ? {} : { modelId }),
       ...(roleSlug === undefined ? {} : { roleSlug }),
       ...(effortId === undefined ? {} : { effortId }),
@@ -98,7 +99,7 @@ export function setDelegationAuthorization(
     abortTurnWatchers(id, reason)
     lifetime.abort(reason)
   }
-  const authorization = { targets: normalized, orderedTargets, attachments, signal: lifetime.signal, release }
+  const authorization = { targets: normalized, orderedTargets, childAssignments: new Map<string, string>(), attachments, signal: lifetime.signal, release }
   authorizations.set(id, authorization)
   signal?.addEventListener('abort', release, { once: true })
   return release
@@ -132,6 +133,46 @@ export function getDelegationTarget(sessionId: string, adapterId: string, roleSl
     target.adapterId === adapterId.trim() && target.roleSlug === roleSlug)
 }
 
+/** Keep the handoff tied to real child completion, independent of start order. */
+export function delegationHandoff(
+  sessionId: string,
+  selection: { assignmentId: string } | { childId: string },
+  isCompleted: (childId: string) => boolean,
+): string | undefined {
+  const turn = authorizations.get(sessionId.trim())
+  if (!turn?.childAssignments.size) return undefined
+  const id = 'childId' in selection ? turn.childAssignments.get(selection.childId) : selection.assignmentId.trim()
+  if (!id) return undefined
+  const children = [...turn.childAssignments].filter(([, assignment]) => assignment === id)
+  if (!children.length || !children.every(([child]) => isCompleted(child))) return undefined
+  const remaining = delegationAssignmentLines(turn.orderedTargets, new Set(turn.childAssignments.values()))
+  if (!remaining.length) return undefined
+  const childId = children[children.length - 1]![0]
+  return `Children for ${id} completed. Still unstarted: ${remaining.join(', ')}. Use those assignments for their work. For follow-up within ${id}, use action=send assignment_id="${id}" child_session_id="${childId}".`
+}
+
+/** Capture this turn before awaiting creation so a late child cannot bind to the next turn. */
+export function authorizeDelegationStart(sessionId: string, adapterId: string, roleSlug?: string, assignmentId?: string): ((childId: string) => void) | undefined {
+  const turn = authorizations.get(sessionId.trim())
+  const id = assignmentId?.trim()
+  if (!id && !turn?.orderedTargets.some(target => target.assignmentIds?.length)) return undefined
+  if (turn && id && getDelegationTarget(sessionId, adapterId, roleSlug)?.assignmentIds?.includes(id)) {
+    return childId => { turn.childAssignments.set(childId, id) }
+  }
+  const choices = delegationAssignmentLines(turn?.orderedTargets ?? [])
+  throw new Error(choices.length
+    ? `DELEGATE_ASSIGNMENT_MISMATCH: No child started. Retry with the assignment_id and exact target for this work: ${choices.join(', ')}.`
+    : 'DELEGATE_ASSIGNMENT_EXPIRED: No child started. This assignment_id is not active in the current turn.')
+}
+
+export function delegationFollowupError(sessionId: string, childId: string, assignmentId?: string): string | undefined {
+  const turn = authorizations.get(sessionId.trim())
+  const id = assignmentId?.trim()
+  if (!id && !turn?.orderedTargets.some(target => target.assignmentIds?.length)) return undefined
+  if (id && turn?.childAssignments.get(childId) === id) return undefined
+  return 'DELEGATE_ASSIGNMENT_MISMATCH: Send requires the assignment_id and child session from the same assignment in this turn.'
+}
+
 export function getDelegationAttachmentContext(sessionId: string, adapterId: string): DelegationAttachmentContext | undefined {
   const authorization = authorizations.get(sessionId.trim())
   return authorization?.targets.has(adapterId.trim()) && authorization.attachments.length > 0 ? authorization : undefined
@@ -144,8 +185,9 @@ export function getDelegationAttachmentContext(sessionId: string, adapterId: str
  * 直接回退到父会话适配器，就会把“选择 Claude Code”的任务错误地再次创建成
  * Command Code。多个目标时不猜测，仍要求模型显式传入目标。
  */
-export function getSingleDelegationTarget(sessionId: string): DelegationAuthorizationTarget | undefined {
+export function getSingleDelegationTarget(sessionId: string, assignmentId?: string): DelegationAuthorizationTarget | undefined {
   const ordered = authorizations.get(sessionId.trim())?.orderedTargets
+  if (assignmentId) return ordered?.find(target => target.assignmentIds?.includes(assignmentId.trim()))
   if (ordered === undefined || ordered.length !== 1) return undefined
   return ordered[0]
 }

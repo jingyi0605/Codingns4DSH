@@ -30,6 +30,7 @@ export function isDelegationBridgeUnavailable(sessionId: string, adapterId: stri
 /** 一次委派请求：任务提示词 + 目标 Agent 适配器。空 prompt 始终拒绝，不读取历史消息。 */
 export interface DelegateDispatchRequest {
   readonly sessionId: string
+  readonly assignmentId?: string | undefined
   readonly adapterId: string
   readonly prompt: string
   readonly modelId?: string | undefined
@@ -163,6 +164,8 @@ export async function dispatchDelegateSubagent(
       : prompt
     const result = await dispatchNativeSubagent(native, sessions, {
       adapterId,
+      assignmentId: request.assignmentId,
+      roleSlug: requestedRoleSlug,
       prompt: effectivePrompt,
       parentAgent,
       parentId,

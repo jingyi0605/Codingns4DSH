@@ -2,7 +2,7 @@ import { DEFAULT_SUBAGENT_BRIDGE_SETTINGS } from '../../shared/contracts/config.
 import { toCliProviderId } from '../../shared/cli-provider-route.js'
 import { supportsFlatSubagentActivation } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
-import { isDelegationTargetAllowed, watchDelegationTurn, type DelegationAttachmentContext, type DelegationTurnWatcher } from './delegation-authorization.js'
+import { authorizeDelegationStart, delegationHandoff, isDelegationTargetAllowed, watchDelegationTurn, type DelegationAttachmentContext, type DelegationTurnWatcher } from './delegation-authorization.js'
 import { resolveNativeSubagentModel } from './native-subagent-model.js'
 import { getAdapterRegistry } from './registry-holder.js'
 import { externalTeamProvider, startNativeSubagent, withTeamSubagentSelection, type NativeSubagentService } from './native-team-subagent.js'
@@ -56,6 +56,8 @@ export interface NativeParentAgent {
 
 export interface NativeSubagentDispatchRequest {
   readonly adapterId: string
+  readonly assignmentId?: string | undefined
+  readonly roleSlug?: string | undefined
   readonly prompt: string
   readonly parentAgent: NativeParentAgent
   readonly parentId: string
@@ -309,6 +311,16 @@ const lifecycleWaiters = new Map<string, Promise<ChildResult>>()
 const MAX_LIFECYCLE_STATES = 2048
 /** 已经拦截过父会话当前轮次的结束事件，避免重复注入相同提醒。 */
 const guardedParentTurns = new Set<string>()
+
+function childCompleted(childId: string): boolean {
+  return lifecycleStates.get(childId)?.status === 'completed'
+}
+
+/** Append routing guidance only to the parent tool result. Preserve the stored child report. */
+export function parentSubagentReport(lifecycle: NativeSubagentLifecycle): NativeSubagentLifecycle {
+  const handoff = delegationHandoff(lifecycle.parentSessionId, { childId: lifecycle.childSessionId }, childCompleted)
+  return handoff ? { ...lifecycle, text: [lifecycle.text, handoff].filter(Boolean).join('\n\n') } : lifecycle
+}
 
 function saveLifecycle(value: NativeSubagentLifecycle): void {
   lifecycleStates.set(value.childSessionId, value)
@@ -572,6 +584,11 @@ export async function dispatchNativeSubagent(
   sessions: CodingNsNativeSessionBridge,
   request: NativeSubagentDispatchRequest,
 ): Promise<NativeSubagentDispatchResult> {
+  const bindChild = authorizeDelegationStart(request.parentId, request.adapterId, request.roleSlug, request.assignmentId)
+  if (request.assignmentId) {
+    const handoff = delegationHandoff(request.parentId, { assignmentId: request.assignmentId }, childCompleted)
+    if (handoff) throw new Error(`DELEGATE_ASSIGNMENT_HANDOFF: No child started. ${handoff}`)
+  }
   const taskKey = nativeSubagentTaskKey(request.prompt)
   reserveParentTask(request.parentId, taskKey)
   let startedChildId: string | undefined
@@ -638,6 +655,7 @@ export async function dispatchNativeSubagent(
       turnWatcher.dispose()
     }
     startedChildId = started.childId
+    bindChild?.(started.childId)
     if (request.adapterId === 'dsh' && agentOptions !== undefined) {
       getAdapterRegistry()?.setSession(started.childId, {
         adapterId: 'dsh', providerId: agentOptions.provider, modelId: agentOptions.model,
@@ -690,7 +708,7 @@ export async function dispatchNativeSubagent(
       completed: result.completed,
       status: result.status,
       background: false,
-      text: result.text,
+      text: parentSubagentReport(lifecycleFromResult(lifecycle, result)).text ?? result.text,
       toolCalls: result.toolCalls,
       ...(result.error === undefined ? {} : { error: result.error }),
     }

@@ -1,8 +1,8 @@
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import { createRoleSnapshot, formatRoleInstructions } from '../../shared/contracts/agent-role.js'
 import type { AgentRoleService } from '../roles/service.js'
-import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from '../cli-adapters/native-subagent-dispatch.js'
-import { getDelegationAttachmentContext, getDelegationTarget, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
+import { dispatchNativeSubagent, isNativeSubagentSession, nativeSubagentEventCursor, nativeSubagentFailureNeedsReview, nativeSubagentFailureReviewFields, nativeSubagentParentSessionId, parentSubagentReport, readNativeSubagentLifecycle, reviewNativeSubagentFailure, sendNativeSubagentMessage, sendNativeSubagentParentMessage, trackNativeSubagentFollowup, waitNativeSubagentLifecycle, type NativeParentAgent } from '../cli-adapters/native-subagent-dispatch.js'
+import { delegationFollowupError, getDelegationAttachmentContext, getDelegationTarget, getSingleDelegationTarget, hasDelegationAuthorization, isDelegationTargetAllowed, watchDelegationTurn } from '../cli-adapters/delegation-authorization.js'
 import { getNativeSubagents } from '../cli-adapters/native-subagent-holder.js'
 import { enqueueTeamSubagentSelection, EXTERNAL_SUBAGENT_IDS, hasNativeSubagentStart, isExternalSubagentId, looksLikeModelId } from '../cli-adapters/native-team-subagent.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
@@ -59,7 +59,7 @@ export async function dispatchBridgeSubagent(
       ? readNativeSubagentLifecycle(childSessionId, deps.nativeSessions)
       : await waitNativeSubagentLifecycle(childSessionId, request.timeoutMs, deps.nativeSessions)
     if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) return bridgeFailure(`DELEGATE_CHILD_NOT_FOUND: no child session was found under the parent session: ${childSessionId}`)
-    const reviewed = reviewNativeSubagentFailure(childSessionId) ?? lifecycle
+    const reviewed = parentSubagentReport(reviewNativeSubagentFailure(childSessionId) ?? lifecycle)
     return { ok: reviewed.status === 'completed', completed: reviewed.completed, status: reviewed.status, text: reviewed.text ?? 'The subagent has not produced a text result yet.', childSessionId: reviewed.childSessionId, ...(reviewed.error === undefined ? {} : { error: reviewed.error }), ...nativeSubagentFailureReviewFields(reviewed) }
   }
   if (action === 'send') {
@@ -77,6 +77,8 @@ export async function dispatchBridgeSubagent(
     const childSessionId = requestedTargetId
     const lifecycle = readNativeSubagentLifecycle(childSessionId, deps.nativeSessions)
     if (lifecycle === undefined || lifecycle.parentSessionId !== parentId) return bridgeFailure(`DELEGATE_CHILD_NOT_FOUND: no child session was found under the parent session: ${childSessionId}`)
+    const assignmentError = delegationFollowupError(parentId, childSessionId, request.assignmentId)
+    if (assignmentError) return bridgeFailure(assignmentError)
     const reviewed = reviewNativeSubagentFailure(childSessionId) ?? lifecycle
     const cursor = nativeSubagentEventCursor(deps.nativeSessions, childSessionId)
     const sent = await sendNativeSubagentMessage(native, { parentAgent, parentId, childSessionId, message })
@@ -91,7 +93,7 @@ export async function dispatchBridgeSubagent(
     : []
   const enforceSessionTargets = !hasTurnAuthorization && sessionAdapterId === 'antigravity' && sessionDelegatedTargets.length > 0
   const authorizedTarget = hasTurnAuthorization
-    ? getSingleDelegationTarget(parentId)
+    ? getSingleDelegationTarget(parentId, request.assignmentId)
     : sessionDelegatedTargets.length === 1
       ? sessionDelegatedTargets[0]
       : undefined
@@ -160,6 +162,8 @@ export async function dispatchBridgeSubagent(
       : request.prompt
     const result = await dispatchNativeSubagent(native, deps.nativeSessions, {
       adapterId,
+      assignmentId: request.assignmentId,
+      roleSlug: requestedRoleSlug,
       prompt: effectivePrompt,
       parentAgent,
       parentId,
