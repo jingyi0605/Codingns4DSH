@@ -19,6 +19,7 @@ import { createWorkspacePendingQuestionsAdapter, supportsWorkspacePendingQuestio
 import { createWorkspaceApprovalAdapter, supportsWorkspaceApproval } from './host/workspace-approval-adapter.js'
 import { createSessionPromptAdapter, supportsSessionPromptAssembly } from './host/session-prompt-adapter.js'
 import { createSessionPerformanceAdapter, supportsSessionPerformance } from './host/session-performance-adapter.js'
+import { createConnectorAdapter } from './host/connector-adapter.js'
 import { createSessionPerformancePresentation, supportsSessionPerformancePresentation } from './client/session-performance-adapter.js'
 import type { PresentationSlots } from './client/slot-presentation-mirror.js'
 import { createAgentTeamAdapter, supportsExternalAgentTeam, supportsNativeAgentTeam } from './host/agent-team-adapter.js'
@@ -82,6 +83,9 @@ export function createDshCapabilityRegistry(
     }
     add({ id: 'plugin-host-version-020', capability: 'plugin.host.activation-status', supportedDsh: range020, runtime, priority: 10,
       status: 'supported', introducedIn: '0.2.0-rc.2', detect: () => true, create: () => ({ version: CODINGNS_VERSION }) })
+    const connectors = (ctx: unknown) => createConnectorAdapter(read(ctx, 'agents'), read(ctx, 'tools'), read(ctx, 'mcpManager'))
+    add({ id: 'session-external-connectors-030', capability: 'session.external-connectors', supportedDsh: '>=0.3.0-rc.1', runtime, priority: 10, status: 'supported', introducedIn: '0.3.0-rc.1',
+      detect: ctx => connectors(ctx) !== undefined, create: connectors })
     for (const role of ['member', 'lead'] as const) {
       add({ id: `agent-team-external-${role}-021`, capability: `agent-team.external-${role}`, supportedDsh: '>=0.2.1-alpha.2', runtime, priority: 10, status: 'supported', introducedIn: '0.2.1-alpha.2',
         detect: ctx => supportsExternalAgentTeam(ctx, role === 'lead'), create: createAgentTeamAdapter })

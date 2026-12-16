@@ -8,6 +8,7 @@ export type DshCapabilityId =
   | 'llm.text'
   | 'session.title'
   | 'session.external-performance'
+  | 'session.external-connectors'
   | 'session.activation'
   | 'workspace.session-control'
   | 'workspace.pending-questions'
