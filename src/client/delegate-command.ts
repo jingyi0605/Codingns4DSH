@@ -51,6 +51,15 @@ function lastSelection(sessionId: string, adapterId: string, models: readonly Mo
   }
 }
 
+type AgentRoleList = Awaited<ReturnType<typeof refreshAgentRoles>>['roles']
+
+/** 适配器列表一次加载拿到的全部数据：能力诊断、适配器目录和自定义角色。 */
+interface AdapterListData {
+  readonly capability: DelegateCapability
+  readonly catalog: readonly CodingNsCliAdapterDescriptor[]
+  readonly roles: AgentRoleList
+}
+
 type OpenDelegateModels = (sessionId: string, adapter: SelectOption, span: TokenSpan) => boolean
 
 interface TokenSpan {
@@ -404,6 +413,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   let popupQuery = ''
   let popupRequestId = 0
   let popupCatalogRequest: AbortController | undefined
+  // 适配器列表缓存：再次打开 `#` 时先显示上次结果，后台再刷新，不用每次从空白等起。
+  const adapterListCache = new Map<string, { readonly data: AdapterListData; readonly at: number }>()
+  const adapterPrefetches = new Map<string, Promise<void>>()
+  let adapterLoad: { readonly sessionId: string; readonly requestId: number } | undefined
+  let adapterShownFor: string | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
   const cancelRefresh = (): void => {
@@ -426,6 +440,8 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popupModels = []
     popupMode = 'adapter'
     popupQuery = ''
+    adapterLoad = undefined
+    adapterShownFor = undefined
   }
 
   const position = (): void => {
@@ -787,84 +803,147 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       render(t('delegate.selectModel', { name: popupAdapter.label }), popupModels.filter((model) => query === '' || model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)))
       return
     }
-    showAdapters(root, sessionId, query)
+    // 同一次打开期间继续输入，只在本地筛选已加载的列表，不重发请求。
+    showAdapters(root, sessionId, query, adapterShownFor !== sessionId)
   }
 
-  const showAdapters = (root: HTMLElement, sessionId: string, query: string): void => {
+  /**
+   * 读取适配器列表。
+   *
+   * 已知这台 Host 支持委派（缓存里有成功结果）时，三个请求同时发出；第一次加载先问能力诊断，
+   * 不支持就不再去查目录和角色，避免对不支持的 Host 做无用请求。
+   */
+  const loadAdapterList = async (sessionId: string, signal: AbortSignal): Promise<AdapterListData> => {
+    const loadCatalog = (): Promise<readonly CodingNsCliAdapterDescriptor[]> =>
+      callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal)
+    // 角色读取失败只是没有角色，不拖累适配器；放进 Promise 链里，同步抛错也按失败处理。
+    const loadRoles = (): Promise<{ readonly roles: AgentRoleList }> =>
+      Promise.resolve().then(() => refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal })).catch(() => ({ roles: [] as AgentRoleList }))
+    const capability = callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', { sessionId }, signal)
+    const known = adapterListCache.get(sessionId)?.data.capability.supported === true
+    const early = known ? { catalog: loadCatalog(), roles: loadRoles() } : undefined
+    // 能力诊断失败或不再支持时，提前发出的请求不会被用到，避免它们的拒绝变成未处理异常。
+    void early?.catalog.catch(() => undefined)
+    const resolvedCapability = await capability
+    if (!resolvedCapability.supported) return { capability: resolvedCapability, catalog: [], roles: [] }
+    const pending = early ?? { catalog: loadCatalog(), roles: loadRoles() }
+    const [resolvedCatalog, resolvedRoles] = await Promise.all([pending.catalog, pending.roles])
+    return { capability: resolvedCapability, catalog: resolvedCatalog, roles: resolvedRoles.roles }
+  }
+
+  const renderAdapterList = (data: AdapterListData): void => {
+    const { capability } = data
+    if (!capability.supported) {
+      render(capability.message, [], false)
+      return
+    }
+    const query = popupQuery
+    const fullCatalog = adapterCatalogWithDsh(data.catalog, options.dshVersion)
+    const roleOptions = delegateRoleOptions(data.roles, fullCatalog)
+    const adapterOptions = delegateAdapterOptions(fullCatalog)
+    popupOptions = [...roleOptions, ...adapterOptions]
+    setDelegatePopupOptions(popupOptions)
+    const selectRole = (item: DelegateAdapterOption): void => {
+      const input = readSessionInput(ctx, popupSessionId)
+      const token = popupToken
+      if (input === undefined || token === undefined || item.roleSlug === undefined) return
+      delegateReferenceLabels.set(item.id, item.label)
+      const inserted = input.insertReference?.({
+        source: DELEGATE_REFERENCE_SOURCE,
+        ref: item.id,
+        label: item.label,
+        appearance: 'session',
+        clipboardText: `@${item.label}`,
+      }, token) === true
+      if (!inserted) {
+        const snapshot = input.state.getSnapshot()
+        const draft = snapshot.draft ?? ''
+        const replacement = encodeRoleDelegationCarrier(item.roleSlug, item.label)
+        input.setDraft?.(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
+      }
+      close()
+    }
+    const rows = popupOptions
+      .filter((item) => query === '' || item.id.toLowerCase().includes(query) || item.label.toLowerCase().includes(query) || (item.detail?.toLowerCase().includes(query) ?? false))
+      .map((item) => {
+        const row: { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; onClick: () => void } = {
+          id: item.id,
+          label: item.label,
+          ...(item.avatarUrl !== undefined ? { iconUrl: item.avatarUrl } : { iconId: item.id }),
+          onClick: () => {
+            if (item.roleSlug !== undefined) selectRole(item)
+            else void selectAdapter({ ...item, supportsEffort: capability.supportsEffort === true })
+          },
+        }
+        if (item.detail !== undefined) {
+          if (item.roleSlug !== undefined) row.description = item.detail
+          else row.detail = item.detail
+        }
+        return row
+      })
+    render(t('delegate.selectAdapter'), rows)
+  }
+
+  /**
+   * 显示适配器列表。
+   *
+   * `revalidate` 为 true 表示刚打开或从模型页返回，需要在后台重新拉一次；输入过滤词只在本地筛选，
+   * 不再重发请求。同一轮加载还在进行时直接复用，不再中止重来。
+   */
+  const showAdapters = (root: HTMLElement, sessionId: string, query: string, revalidate = true): void => {
     popupModels = []
     popupQuery = query
     root.scrollTop = 0
     popupMode = 'adapter'
     popupAdapter = undefined
-    render(t('delegate.selectAdapter'), [], false)
+    adapterShownFor = sessionId
+    const cached = adapterListCache.get(sessionId)
+    if (cached !== undefined) renderAdapterList(cached.data)
+    else render(t('delegate.selectAdapter'), [{ id: 'loading', label: t('delegate.loadingAgents') }])
+    if (adapterLoad?.sessionId === sessionId && adapterLoad.requestId === popupRequestId) return
+    if (!revalidate && cached !== undefined) return
     const requestId = ++popupRequestId
     popupCatalogRequest?.abort()
     const controller = new AbortController()
     popupCatalogRequest = controller
+    adapterLoad = { sessionId, requestId }
     const { signal } = controller
-    void (async () => {
-      const capability = await callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', { sessionId }, signal)
-      if (signal.aborted || popup !== root || popupRequestId !== requestId) return
-      if (!capability.supported) {
-        render(capability.message, [], false)
-        return
-      }
-      const [catalog, rolesState] = await Promise.all([
-        callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal),
-        refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal }).catch(() => ({ roles: [] })),
-      ])
-      if (signal.aborted || popup !== root || popupMode !== 'adapter' || popupRequestId !== requestId) return
-      const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
-      const roleOptions = delegateRoleOptions(rolesState.roles, fullCatalog)
-      const adapterOptions = delegateAdapterOptions(fullCatalog)
-      popupOptions = [...roleOptions, ...adapterOptions]
-      setDelegatePopupOptions(popupOptions)
-      const selectRole = (item: DelegateAdapterOption): void => {
-        const input = readSessionInput(ctx, popupSessionId)
-        const token = popupToken
-        if (input === undefined || token === undefined || item.roleSlug === undefined) return
-        delegateReferenceLabels.set(item.id, item.label)
-        const inserted = input.insertReference?.({
-          source: DELEGATE_REFERENCE_SOURCE,
-          ref: item.id,
-          label: item.label,
-          appearance: 'session',
-          clipboardText: `@${item.label}`,
-        }, token) === true
-        if (!inserted) {
-          const snapshot = input.state.getSnapshot()
-          const draft = snapshot.draft ?? ''
-          const replacement = encodeRoleDelegationCarrier(item.roleSlug, item.label)
-          input.setDraft?.(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
-        }
-        close()
-      }
-      const rows = popupOptions
-        .filter((item) => query === '' || item.id.toLowerCase().includes(query) || item.label.toLowerCase().includes(query) || (item.detail?.toLowerCase().includes(query) ?? false))
-        .map((item) => {
-          const row: { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; onClick: () => void } = {
-            id: item.id,
-            label: item.label,
-            ...(item.avatarUrl !== undefined ? { iconUrl: item.avatarUrl } : { iconId: item.id }),
-            onClick: () => {
-              if (item.roleSlug !== undefined) selectRole(item)
-              else void selectAdapter({ ...item, supportsEffort: capability.supportsEffort === true })
-            },
-          }
-          if (item.detail !== undefined) {
-            if (item.roleSlug !== undefined) row.description = item.detail
-            else row.detail = item.detail
-          }
-          return row
-        })
-      render(t('delegate.selectAdapter'), rows)
-    })().catch((error: unknown) => {
-      if (!signal.aborted && popup === root && popupRequestId === requestId) {
+    const current = (): boolean => !signal.aborted && popup === root && popupMode === 'adapter' && popupRequestId === requestId
+    void loadAdapterList(sessionId, signal).then((data) => {
+      if (!current()) return
+      const previous = adapterListCache.get(sessionId)
+      if (data.capability.supported) adapterListCache.set(sessionId, { data, at: Date.now() })
+      else adapterListCache.delete(sessionId)
+      // 内容没变就不重绘，避免已经在看的列表闪一下。
+      if (previous !== undefined && JSON.stringify(previous.data) === JSON.stringify(data)) return
+      renderAdapterList(data)
+    }).catch((error: unknown) => {
+      // 已有缓存时保留旧列表，只有从空白加载失败才显示错误。
+      if (current() && adapterListCache.get(sessionId) === undefined) {
         render(error instanceof Error ? error.message : t('delegate.catalogFailed'), [], false)
       }
     }).finally(() => {
       if (popupCatalogRequest === controller) popupCatalogRequest = undefined
+      if (adapterLoad?.requestId === requestId) adapterLoad = undefined
     })
+  }
+
+  /** 输入框获得焦点时悄悄把列表读进缓存，用户按下 `#` 时通常已经可以直接显示。 */
+  const prefetchAdapterList = (target: EventTarget | null): void => {
+    const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
+    if (!element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')) return
+    if (element.closest('[data-codingns-delegate-hash-popup]')) return
+    const sessionId = sessionIdFor(element)
+    if (sessionId === undefined || sessionId === '' || adapterPrefetches.has(sessionId)) return
+    const cached = adapterListCache.get(sessionId)
+    if (cached !== undefined && Date.now() - cached.at < 30_000) return
+    const task = loadAdapterList(sessionId, AbortSignal.timeout(10_000))
+      .then((data) => {
+        if (data.capability.supported) adapterListCache.set(sessionId, { data, at: Date.now() })
+      })
+      .catch(() => undefined)
+      .finally(() => { adapterPrefetches.delete(sessionId) })
+    adapterPrefetches.set(sessionId, task)
   }
 
   const scheduleRefresh = (target: EventTarget | null): void => {
@@ -877,7 +956,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   }
   const onInput = (event: Event): void => { scheduleRefresh(event.target) }
   const onCompositionEnd = (event: Event): void => { scheduleRefresh(event.target) }
-  const onFocus = (event: FocusEvent): void => { scheduleRefresh(event.target) }
+  const onFocus = (event: FocusEvent): void => { scheduleRefresh(event.target); prefetchAdapterList(event.target) }
   const onKeyup = (event: KeyboardEvent): void => {
     if (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete') scheduleRefresh(event.target)
   }
