@@ -131,7 +131,7 @@ export function rewriteDelegationMessages(
       },
     }
   }
-  const task = parsed.text.replace(/^\/(?:delegate|委派)?(?=\s|$)\s*/u, '').trim()
+  const task = (parsed.inlineTask ?? parsed.text).replace(/^\/(?:delegate|委派)?(?=\s|$)\s*/u, '').trim()
   const attachments = delegationAttachments(message.content)
   if (targets.length === 0 || (task === '' && attachments.length === 0)) {
     return {

@@ -28,6 +28,27 @@ export interface DelegationInstruction {
   readonly targets: readonly DelegationInstructionTarget[]
 }
 
+/** Inline code keeps the selected identifier intact during input translation. */
+export function delegationMention(adapterId: string, roleSlug?: string): string {
+  return '`@' + (roleSlug === undefined ? 'agent:' + adapterId : 'role:' + roleSlug) + '`'
+}
+
+export function delegationTaskParts({ task, targets }: DelegationInstruction) {
+  const references = new Map(targets.map(target => [delegationMention(target.adapterId, target.roleSlug), target]))
+  const remaining = new Set(targets)
+  const parts: (string | DelegationInstructionTarget)[] = []
+  let cursor = 0
+  for (const match of task.matchAll(/`@[^\s`]+`/gu)) {
+    const target = references.get(match[0])
+    if (!target) continue
+    parts.push(task.slice(cursor, match.index), target)
+    remaining.delete(target)
+    cursor = match.index + match[0].length
+  }
+  parts.push(task.slice(cursor))
+  return { parts, remaining: [...remaining] }
+}
+
 export interface DelegationInstructionDetails extends DelegationInstruction {
   readonly targetLines: readonly string[]
   readonly withTask: (task: string) => string
@@ -74,7 +95,7 @@ export function buildDelegationInstruction(
     ...(attachmentNotice === undefined ? [] : [attachmentNotice]),
     CURRENT_FORMAT.agentsHeader,
     allowed,
-    'First create a short role and step plan from the task semantics. Specify the target Agent, responsibility, and dependsOn for every step. The current Agent assigns implementation, testing, and review roles after understanding the task; the Host does not guess them.',
+    'First create a short role and step plan from the task semantics. Specify the target Agent, responsibility, and dependsOn for every step. Honor the requested order and explicit assignments. For @agent:<id> use agent="<id>" and for @role:<slug> use role="<slug>". Assign only unspecified responsibilities yourself.',
     hasRoles
       ? 'Then use the existing agent_subagent tool to delegate. When delegating to a listed custom role, pass role="<slug>" (along with its adapterId if needed) so the Host injects that role\'s full Markdown instructions into the child session automatically. Every subtask must use one of the stable adapterIds/roles listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.'
       : 'Then use the existing agent_subagent tool to delegate. Every subtask must use one of the stable adapterIds listed above and run in an independent child session. A dependent step must wait/read its prerequisite child session until it is completed. A failed subagent must be inspected with read/wait before it is recreated or taken over with send. The current Agent must report creation, running, completion, and failure states to the user; creating a child session does not mean the task is complete.',
@@ -147,15 +168,22 @@ export function parseDelegationInstructionDetails(value: string): DelegationInst
   }
 }
 
+export function delegationTaskTitle(value: string): string | undefined {
+  const instruction = parseDelegationInstruction(value)
+  if (!instruction) return undefined
+  return delegationTaskParts(instruction).parts.map(part => typeof part === 'string' ? part : '@' + part.label).join('')
+}
+
 /** Return the user task when the value is a complete instruction or title-like protocol text. */
 export function extractDelegationTitle(value: string): string | undefined {
-  const instruction = parseDelegationInstruction(value)
-  if (instruction !== undefined) return instruction.task
+  const task = delegationTaskTitle(value)
+  if (task !== undefined) return task
   const marker = /^\s*\[CodingNS (?:delegation instructions|委派指令)\](?=\s|\.{3}|…|$)/u.exec(value)
   if (marker === null) return undefined
   const taskLabel = /^\s*(?:Task:|任务：)\s*/u.exec(value.slice(marker[0].length))
   if (taskLabel === null) return ''
   const title = value.slice(marker[0].length + taskLabel[0].length).trim().replace(/\s+/gu, ' ')
+    .replace(/`@(?:agent|role):([^\s`]+)`/gu, '@$1')
   const protocolLines = ['Allowed external Agents:', '允许使用的外部 Agent：', ...ATTACHMENT_NOTICES]
   for (const boundary of title.matchAll(/(?:^| )(?=Allowed |允许使用|Attachments |这条消息)/gu)) {
     const rest = title.slice(boundary.index + boundary[0].length)

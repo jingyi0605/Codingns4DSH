@@ -40,7 +40,7 @@ import { CodingNsCliSessionStore, normalizeDelegatedTargets } from './session-st
 import { readLegacyImportedAdapterPreferences } from './legacy-session-settings.js'
 import { knownAntigravityContextWindow, knownClaudeContextWindow, knownCodexContextWindow, knownCommandCodeContextWindow, knownOpenCodeContextWindow } from './model-catalog.js'
 import { toCliProviderId } from '../../shared/cli-provider-route.js'
-import { parseDelegationInstruction } from '../../shared/delegation-instruction.js'
+import { delegationTaskTitle } from '../../shared/delegation-instruction.js'
 import type { CodingNsNativeSessionBridge } from '../native-session-bridge.js'
 import type { CodingNsSettings, CodingNsCliAdapterPreference } from '../../shared/contracts/config.js'
 import type { DshHostSettingsScope } from '../../dsh-capabilities/host/config-forms-adapter.js'
@@ -1053,7 +1053,7 @@ export class CodingNsCliAdapterRegistry {
         ...(input.cwd ? { cwd: input.cwd } : {}),
         status: 'active',
         ...(resumingSegmentedTurn || restartForSteer || input.externalTurnId !== undefined ? {} : {
-          title: sessionTitle ?? parseDelegationInstruction(input.prompt)?.task ?? input.prompt,
+          title: sessionTitle ?? delegationTaskTitle(input.prompt) ?? input.prompt,
         }),
       })
       // Agent Loop 通常已经创建了同名 DSH 原生会话；直接调用 Registry 时才按需补建。

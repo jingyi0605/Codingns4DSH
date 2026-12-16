@@ -4,6 +4,8 @@
  * 载体同时保留用户可见的 `@Agent` 文本和稳定 adapterId。HTML 注释部分在
  * DSH 的富文本渲染中不可见，但仍会随普通草稿序列化，Host 提交时会完整消费。
  */
+import { delegationMention } from './delegation-instruction.js'
+
 export interface DelegationCarrier {
   readonly version: 1 | 2 | 3 | 4
   readonly adapterId: string
@@ -26,6 +28,7 @@ const MALFORMED_CARRIER_PATTERN = /<!--codingns:delegate:[^>]*-->/gu
 export interface ParsedDelegationCarriers {
   readonly carriers: readonly DelegationCarrier[]
   readonly text: string
+  readonly inlineTask?: string
   readonly errors: readonly string[]
   readonly found: boolean
 }
@@ -70,7 +73,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
   const text = typeof input === 'string' ? input : ''
   const carriers: DelegationCarrier[] = []
   const errors: string[] = []
-  const ranges: Array<readonly [number, number]> = []
+  const ranges: Array<readonly [number, number, string?]> = []
   let found = false
 
   for (const match of text.matchAll(MODEL_CARRIER_PATTERN)) {
@@ -97,7 +100,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     const start = mention !== '' && text.slice(Math.max(0, index - mention.length), index) === mention
       ? index - mention.length
       : index
-    ranges.push([start, index + match[0].length])
+    ranges.push([start, index + match[0].length, delegationMention(adapterId)])
     if (adapterId !== '' && modelId !== '' && label !== '' && !carriers.some((item) => item.adapterId === adapterId)) {
       carriers.push(effortId ? { version: 4, adapterId, label, modelId, effortId } : { version: 2, adapterId, label, modelId })
     }
@@ -122,7 +125,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     const start = mention !== '' && text.slice(Math.max(0, index - mention.length), index) === mention
       ? index - mention.length
       : index
-    ranges.push([start, index + match[0].length])
+    ranges.push([start, index + match[0].length, delegationMention(adapterId)])
     if (adapterId !== '' && label !== '' && !carriers.some((item) => item.adapterId === adapterId)) {
       carriers.push({ version: 1, adapterId, label })
     }
@@ -147,7 +150,7 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
     const start = mention !== '' && text.slice(Math.max(0, index - mention.length), index) === mention
       ? index - mention.length
       : index
-    ranges.push([start, index + match[0].length])
+    ranges.push([start, index + match[0].length, delegationMention('', roleSlug)])
     if (roleSlug !== '' && label !== '' && !carriers.some((item) => item.roleSlug === roleSlug)) {
       carriers.push({ version: 3, adapterId: '', roleSlug, label })
     }
@@ -167,14 +170,23 @@ export function parseDelegationCarriers(input: string): ParsedDelegationCarriers
   if (ranges.length === 0) return { carriers: [], text, errors, found }
   ranges.sort((a, b) => a[0] - b[0])
   let clean = ''
+  let inline = ''
+  let separated = false
   let cursor = 0
-  for (const [start, end] of ranges) {
+  for (const [start, end, mention] of ranges) {
     if (start < cursor) continue
-    clean += text.slice(cursor, start)
+    const gap = text.slice(cursor, start)
+    // A contiguous group selects shared targets. Keep intervening instructions in place.
+    if (cursor > 0 && gap.trim() !== '') separated = true
+    clean += gap
+    inline += gap + (mention ?? '')
     cursor = end
   }
   clean += text.slice(cursor)
-  return { carriers, text: clean.replace(/[ \t]{2,}/gu, ' ').trim(), errors, found }
+  return {
+    carriers, text: clean.replace(/[ \t]{2,}/gu, ' ').trim(), errors, found,
+    ...(separated ? { inlineTask: (inline + text.slice(cursor)).trim() } : {}),
+  }
 }
 
 export interface FoundDelegationCarrier {
