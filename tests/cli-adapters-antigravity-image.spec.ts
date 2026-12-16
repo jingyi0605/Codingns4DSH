@@ -227,6 +227,38 @@ test('Antigravity 图片回合恢复会话用 session/load，并在回合结束�
   })
 })
 
+test('Antigravity exposes DSH connectors through ACP for text prompts and resumed sessions', async () => {
+  const { driver, requests } = acpDriver()
+  const runtime = createSubagentBridgeRuntime({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', subagentEnabled: false })
+  const agent = {}
+  const tool = {
+    identity: {}, name: 'mcp__notion__notion-search', server: 'notion', description: 'Search', parameters: {},
+    run: async () => ({ ok: true, text: 'fixture' }),
+  }
+  const sessionId = 'connector-text'
+  setSubagentBridge(runtime)
+  try {
+    runtime.connectors!.bind({ agent: () => agent, list: () => [tool] }, sessionId, 'antigravity', [tool], new AbortController().signal)
+    await collect(driver, { sessionId, prompt: 'Find notes' })
+    await collect(driver, { sessionId, prompt: 'More notes', providerSessionId: 'agy-acp-session' })
+    const opened = requests.filter(request => ['session/new', 'session/load'].includes(request.method))
+    assert.deepEqual(opened.map(request => request.method), ['session/new', 'session/load'])
+    for (const request of opened) {
+      const [server] = request.params.mcpServers
+      assert.equal(server.name, 'codingns')
+      assert.equal(server.env.find(entry => entry.name === 'CODINGNS_CONNECTOR_TOKEN').value, runtime.connectors!.token(sessionId))
+    }
+    const prompts = requests.filter(request => request.method === 'session/prompt')
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[0]!.params.prompt[0].text, /connector_tools.*Find notes/su)
+    assert.match(prompts[1]!.params.prompt[0].text, /connector_call.*More notes/su)
+  } finally {
+    runtime.connectors?.clear()
+    setSubagentBridge(undefined)
+    driver.dispose()
+  }
+})
+
 test('Antigravity keeps ACP delegation enabled within a session after an accepted /delegate while keeping fresh chats disabled', async () => {
   const { driver, requests } = acpDriver()
   const registry = new CodingNsCliAdapterRegistry([driver])
