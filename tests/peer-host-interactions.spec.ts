@@ -17,7 +17,7 @@ test('远端审批、提问、计划确认经两层 Host 转发到原生事件�
   const hosts = new Map<string, CodingNsRpcTable>()
   const disposers: Array<() => void | Promise<void>> = []
   const replies: Array<{ host: string; args: any }> = []
-  const questions: Array<{ host: string; args: any }> = []
+  const questions: Array<{ host: string; method: string; args: any }> = []
   const eventSignals: AbortSignal[] = []
   const previousFetch = globalThis.fetch
   const previousSocket = globalThis.WebSocket
@@ -54,15 +54,17 @@ test('远端审批、提问、计划确认经两层 Host 转发到原生事件�
     const gateway = {
       async invoke({ namespace, method, args }: any) {
         assert.equal(namespace, 'userQuestions')
-        assert.equal(method, 'answer')
-        questions.push({ host: name, args })
+        assert.ok(method === 'answer' || method === 'holdTimeout', method)
+        questions.push({ host: name, method, args })
         return true
       },
       async stream({ namespace, method, args }: any) {
         assert.equal(namespace, 'userQuestions')
-        assert.equal(method, 'attachWait')
+        assert.ok(method === 'attachWait' || method === 'watchTimeout', method)
         assert.equal(args.agentId, 'session-1')
-        return (async function* () { yield { remainingMs: 1250 } })()
+        return method === 'watchTimeout'
+          ? (async function* () { yield { remainingMs: 30000 }; yield { held: true } })()
+          : (async function* () { yield { remainingMs: 1250 } })()
       },
       wireStream: { async open(endpoint: string, payload: unknown, _uplink: unknown, _peer: unknown, signal: AbortSignal) {
         assert.equal(endpoint, '$events')
@@ -138,6 +140,14 @@ test('远端审批、提问、计划确认经两层 Host 转发到原生事件�
     assert.equal(questions.at(-1)!.args.callId, 'tool-question')
     const waiting = transport.hooks.openStream!({ method: 'userQuestions/attachWait', payload: { channel: '/api', payload: { args } } })
     assert.deepEqual(await Array.fromAsync(waiting), [{ remainingMs: 1250 }])
+    const timeoutArgs = { agentId: createVirtualSessionId(peerId, 'session-1'), id: 'timeout-1' }
+    const held = await transport.hooks.rpc!({ method: 'userQuestions/holdTimeout', payload: { channel: '/api', payload: { args: timeoutArgs } } }) as any
+    assert.equal(held.ok, true)
+    assert.equal(questions.at(-1)!.method, 'holdTimeout')
+    assert.equal(questions.at(-1)!.args.agentId, 'session-1')
+    assert.equal(questions.at(-1)!.args.id, 'timeout-1')
+    const watching = transport.hooks.openStream!({ method: 'userQuestions/watchTimeout', payload: { channel: '/api', payload: { args: timeoutArgs } } })
+    assert.deepEqual(await Array.fromAsync(watching), [{ remainingMs: 30000 }, { held: true }])
   } finally {
     controller.abort()
     await iterator?.return?.()

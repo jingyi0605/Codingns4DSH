@@ -755,6 +755,11 @@ test('问题回答只按 agentId 选 Host，正文中的虚拟 ID 不改变本�
     const result = await transport.hooks.rpc!({ method: 'userQuestions/answer', payload: { channel: '/api', payload } }) as any
     assert.equal(result.error.code, 'PEER_HOST_SCOPE_MISMATCH')
     assert.throws(() => transport.hooks.openStream!({ method: 'userQuestions/attachWait', payload: { channel: '/api', payload: { args: { agentId: missing, callId: 'c' } } } }), /会话不可用/)
+    const holdPayload = { args: { agentId: missing, id: 'timeout-1' } }
+    assert.equal(transport.matchesScope(holdPayload, 'userQuestions/holdTimeout'), true)
+    const holdResult = await transport.hooks.rpc!({ method: 'userQuestions/holdTimeout', payload: { channel: '/api', payload: holdPayload } }) as any
+    assert.equal(holdResult.error.code, 'PEER_HOST_SCOPE_MISMATCH')
+    assert.throws(() => transport.hooks.openStream!({ method: 'userQuestions/watchTimeout', payload: { channel: '/api', payload: { args: { agentId: missing, id: 'timeout-1' } } } }), /会话不可用/)
     assert.equal(paths.length, 1, '过期的远端问题不能回落本机接口')
   } finally { globalThis.fetch = previous }
 })
