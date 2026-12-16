@@ -1370,3 +1370,94 @@ test('委派和凭据共享方向键监听，按可见顺序切换并在最后�
   releaseCredential()
   assert.equal(listeners.size, 0)
 })
+
+test('the # adapter list loads once per opening, filters locally while typing, and reopens from cache', async (testContext) => {
+  const dom = new FakeDocument()
+  const events = new FakeElement('document', dom)
+  const view = new FakeElement('window', dom)
+  Object.assign(dom, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: () => undefined,
+  })
+  Object.assign(view, { innerWidth: 800, innerHeight: 600, getSelection: () => null, removeEventListener: () => undefined })
+  for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'session-cache' }))
+  const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  let draft = '#'
+  let draftRev = 1
+  const input = {
+    state: { getSnapshot: () => ({ draft, draftRev, phase: 'plain' }) },
+    caretSpan: () => ({ start: draft.length, end: draft.length, draftRev }),
+    notify: () => undefined,
+  }
+  const ctx = new Context()
+  ctx.provide('commandUi', { register: () => () => undefined })
+  ctx.provide('inputTriggers', { registerSource: () => () => undefined })
+  ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
+  const calls: string[] = []
+  let holdCatalog: Promise<void> | undefined
+  const dispose = registerDelegateCommand(ctx, {
+    rpc: {
+      call: async (_channel, action) => {
+        calls.push(action)
+        if (action === 'cli/delegate/capability') return { ok: true, value: { supported: true, supportsEffort: true, code: 'OK', message: '' } }
+        if (action === 'cli/catalog') {
+          await holdCatalog
+          return { ok: true, value: [
+            { id: 'codex', name: 'Codex', installed: true, enabled: true, version: '0.159.2', command: 'codex' },
+            { id: 'claude-code', name: 'Claude Code', installed: true, enabled: true, version: '2.1.4', command: 'claude' },
+          ] }
+        }
+        if (action === 'roles/list') return { ok: true, value: { roles: [], diagnostics: [], directory: '/tmp/roles', revision: 1 } }
+        throw new Error(`Unexpected RPC action: ${action}`)
+      },
+    },
+    locale: { bind: () => (key: string) => key, getSnapshot: () => ({ active: 'zh-CN' }) } as never,
+    dshVersion: '0.2.3-alpha.4',
+  })
+  const optionIds = (): string[] => dom.querySelector('[data-codingns-delegate-hash-popup]')?.querySelectorAll('[role="option"]').map(row => row.dataset.value ?? '') ?? []
+  const count = (action: string): number => calls.filter(item => item === action).length
+  try {
+    await nextTurn()
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    await nextTurn()
+    assert.deepEqual(optionIds().sort(), ['claude-code', 'codex', 'dsh'])
+    assert.equal(count('cli/catalog'), 1)
+
+    // 继续输入过滤词：只在本地筛选，不重发请求，也不会中止上一轮。
+    draft = '#claude'
+    draftRev++
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.deepEqual(optionIds(), ['claude-code'])
+    assert.equal(count('cli/catalog'), 1)
+    assert.equal(count('cli/delegate/capability'), 1)
+
+    // 关闭后再次打开：先用缓存显示，再后台刷新；已知支持委派时三个请求同时发出。
+    events.dispatchEvent({ type: 'keydown', key: 'Escape' } as never)
+    const release = Promise.withResolvers<void>()
+    holdCatalog = release.promise
+    draft = '#'
+    draftRev++
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    assert.deepEqual(optionIds().sort(), ['claude-code', 'codex', 'dsh'])
+    assert.equal(count('cli/delegate/capability'), 2)
+    assert.equal(count('cli/catalog'), 2)
+    assert.equal(count('roles/list'), 2)
+    release.resolve()
+    await nextTurn()
+    assert.deepEqual(optionIds().sort(), ['claude-code', 'codex', 'dsh'])
+  } finally {
+    dispose()
+    await nextTurn()
+  }
+})
