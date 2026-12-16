@@ -33,7 +33,7 @@ export function supportsExternalCompactionPressure(context: unknown): boolean {
   return typeof ctx?.get === 'function' && typeof ctx.on === 'function'
 }
 
-/** DSH 0.3.0-rc.2 still has no per-provider opt-out for automatic compaction. */
+/** DSH 0.3.0-rc.3 still has no per-provider opt-out for automatic compaction. */
 export function createExternalCompactionPressureAdapter(context: unknown): ExternalCompactionPressureAdapter {
   const ctx = context as HostContext
   return {
