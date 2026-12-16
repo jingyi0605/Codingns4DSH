@@ -11,7 +11,7 @@ import { CODEX_CATALOG, isProviderDefaultModel } from './model-catalog.js'
 import { probeStoredSession, readFirstJsonRecord } from './session-probe.js'
 import { firstToolText, normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { isQuestionEvent, questionAnswersRecord, readAgentQuestions } from './interaction-events.js'
-import { codexBridgeArgs, codexBridgeDeveloperInstructions, codexComputerUseLaunchSettings, teamBridgeToken, type CodexComputerUseMode, type CodexComputerUseServerConfig } from '../cli-bridge/injections.js'
+import { codexBridgeArgs, codexBridgeDeveloperInstructions, codexComputerUseLaunchSettings, connectorToken, teamBridgeToken, type CodexComputerUseMode, type CodexComputerUseServerConfig } from '../cli-bridge/injections.js'
 import { CodexFileCitationNormalizer } from './codex-file-citations.js'
 import { CodexPerformanceTracker } from './codex-performance.js'
 import { codexCliCandidates } from './desktop-app-runtime.js'
@@ -1205,7 +1205,7 @@ export class CodexAppServerDriver implements CodingNsCliDriver {
     const permission = skillDiscovery && previous !== undefined
       ? previous.permission
       : codexLaunchPermission(input)
-    const launchFingerprint = JSON.stringify([command, this.binaryFingerprint, permission ?? null])
+    const launchFingerprint = JSON.stringify([command, this.binaryFingerprint, permission ?? null, connectorToken(input.sessionId)])
     const canDrainClosedSegment = input.splitToolSteps === true && input.resumeSegmentedTurn === true
       && previous?.segmentedTurn !== undefined && previous.segmentedTurn.terminalReason !== null
     if (sameWorkspace

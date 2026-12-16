@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { CONNECTOR_TOOLS, requestConnector } from './connector-tools.js'
 import { AGENT_ROLE_TOOL_SCHEMAS } from '../../shared/contracts/agent-role.js'
 import { PEER_WORKSPACE_TOOL_SCHEMAS } from '../../shared/contracts/cross-host-agent.js'
 
@@ -63,6 +64,7 @@ const BRIDGE_ENV_KEYS = [
   'CODINGNS_CLOUD_COMPUTER_ENABLED',
   'CODINGNS_PEER_WORKSPACE_ENABLED',
   'CODINGNS_AGENT_ROLES_ENABLED',
+  'CODINGNS_CONNECTOR_TOKEN',
   'CODINGNS_BRIDGE_URL',
   'CODINGNS_BRIDGE_TOKEN',
   'CODINGNS_DSH_SESSION_ID',
@@ -100,7 +102,8 @@ export function createPiBridgeExtension(
   const hasCloudComputer = environment.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
   const hasPeerWorkspace = environment.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const hasAgentRoles = environment.CODINGNS_AGENT_ROLES_ENABLED === '1'
-  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles)
+  const connector = environment.CODINGNS_CONNECTOR_TOKEN
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !connector)
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
@@ -158,6 +161,13 @@ export function createPiBridgeExtension(
   }
   if (hasAgentRoles) {
     registerPiAgentRoleTools(pi, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
+  }
+  if (connector) {
+    for (const { name, description, inputSchema } of CONNECTOR_TOOLS) {
+      pi.registerTool({ name, description, label: name, exposure: 'direct', parameters: inputSchema,
+        execute: async (_, input, signal) => ({ ...await requestConnector(fetcher, baseUrl, connector, name, input, signal), details: undefined }),
+      })
+    }
   }
 }
 

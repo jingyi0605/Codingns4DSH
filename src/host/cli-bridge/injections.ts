@@ -11,6 +11,7 @@ import { getSubagentBridge } from './bridge-holder.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
 import { getAgentRoleBridge } from './agent-role-bridge-holder.js'
+import { CONNECTOR_GUIDANCE, CONNECTOR_TOOLS } from './connector-tools.js'
 import { ALL_AGENT_ROLE_TOOL_NAMES, AGENT_ROLE_TOOL_NAMES } from '../../shared/contracts/agent-role.js'
 import { CLOUD_COMPUTER_TOOL_NAMES } from '../../shared/contracts/cloud-computer.js'
 import {
@@ -101,6 +102,10 @@ export function agentRoleBridgeActive(sessionId: string): boolean {
   return getSubagentBridge() !== undefined && getAgentRoleBridge() !== undefined && sessionId.trim() !== ''
 }
 
+export function connectorToken(sessionId: string): string | undefined {
+  return getSubagentBridge()?.connectors?.token(sessionId)
+}
+
 /** Runtime-only fingerprint for invalidating provider processes with stale Team tools. */
 export function teamBridgeToken(sessionId: string): string | undefined {
   return subagentBridgeActive(sessionId) ? getSubagentBridge()?.teamSession?.(sessionId)?.token : undefined
@@ -108,7 +113,7 @@ export function teamBridgeToken(sessionId: string): string | undefined {
 
 /** command-code：`--mod` 每次运行加载托管 mod。 */
 export function commandCodeBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId)) return []
+  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId) && !connectorToken(sessionId)) return []
   return ['--mod', COMMAND_CODE_MOD_PATH]
 }
 
@@ -134,8 +139,9 @@ export function piBridgeArgs(sessionId: string): readonly string[] {
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive) return []
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId)) return []
   const guidanceParts: string[] = []
+  if (connectorToken(sessionId)) guidanceParts.push(CONNECTOR_GUIDANCE)
   if (subagentActive) {
     const toolName = teamBridgeToken(sessionId)
       ? 'agent_team'
@@ -191,6 +197,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   const agentRolesActive = agentRoleBridgeActive(sessionId)
   const config = JSON.stringify({ mcpServers: { codingns: mcpServerConfig(env) } })
   const guidanceParts: string[] = []
+  if (env.CODINGNS_CONNECTOR_TOKEN) guidanceParts.push(CONNECTOR_GUIDANCE)
   if (subagentActive) {
     guidanceParts.push(bridgeSessionGuidance(sessionId, 'mcp__codingns__agent_subagent'))
   }
@@ -220,6 +227,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
       includeCloudComputer: cloudActive,
       includePeerWorkspace: peerWorkspaceActive,
       includeAgentRoles: agentRolesActive,
+      includeConnectors: !!env.CODINGNS_CONNECTOR_TOKEN,
     }),
     ...(disallowedTools.length > 0 ? ['--disallowedTools', ...disallowedTools] : []),
   ]
@@ -233,6 +241,7 @@ export function claudeAllowedBridgeTools(
     readonly includeCloudComputer?: boolean
     readonly includePeerWorkspace?: boolean
     readonly includeAgentRoles?: boolean
+    readonly includeConnectors?: boolean
   },
 ): string {
   const includeSubagent = options?.includeSubagent ?? true
@@ -240,6 +249,7 @@ export function claudeAllowedBridgeTools(
   const includePeerWorkspace = options?.includePeerWorkspace ?? false
   const includeAgentRoles = options?.includeAgentRoles ?? (getAgentRoleBridge() !== undefined)
   const tools: string[] = []
+  if (options?.includeConnectors) tools.push(...CONNECTOR_TOOLS.map(tool => 'mcp__codingns__' + tool.name))
   if (includeSubagent) {
     tools.push(
       team ? 'mcp__codingns__agent_team' : 'mcp__codingns__agent_subagent',
@@ -277,8 +287,9 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive) return undefined
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId)) return undefined
   const parts: string[] = []
+  if (connectorToken(sessionId)) parts.push(CONNECTOR_GUIDANCE)
   if (subagentActive) parts.push(sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE))
   if (cloudActive) parts.push(cloudComputerGuidance('codingns.'))
   if (peerWorkspaceActive) {
@@ -548,7 +559,9 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (runtime === undefined || (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive) || sessionId.trim() === '') return undefined
+  const connector = connectorToken(sessionId)
+  const sharedBridge = subagentActive || cloudActive || peerWorkspaceActive || agentRolesActive
+  if (runtime === undefined || (!sharedBridge && !connector) || sessionId.trim() === '') return undefined
   const child = subagentActive && isSubagentChildSession(sessionId)
   const team = subagentActive ? runtime.teamSession?.(sessionId) : undefined
   return {
@@ -556,8 +569,10 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
     ...(cloudActive ? { [CLOUD_COMPUTER_MARKER]: '1' } : {}),
     ...(peerWorkspaceActive ? { [PEER_WORKSPACE_MARKER]: '1' } : {}),
     ...(agentRolesActive ? { [AGENT_ROLES_MARKER]: '1' } : {}),
+    ...(connector ? { CODINGNS_CONNECTOR_TOKEN: connector } : {}),
+    ...(connector && adapterId === 'command-code' ? { CODINGNS_CONNECTOR_SCHEMAS: JSON.stringify(CONNECTOR_TOOLS) } : {}),
     CODINGNS_BRIDGE_URL: runtime.baseUrl,
-    CODINGNS_BRIDGE_TOKEN: team?.token ?? runtime.token,
+    CODINGNS_BRIDGE_TOKEN: sharedBridge ? team?.token ?? runtime.token : connector!,
     CODINGNS_DSH_SESSION_ID: sessionId,
     CODINGNS_ADAPTER_ID: adapterId,
     ...(team ? {

@@ -19,7 +19,8 @@ import { normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
-import { antigravityTurnDelegationMode, subagentBridgeActive } from '../cli-bridge/injections.js'
+import { antigravityTurnDelegationMode, connectorToken, subagentBridgeActive } from '../cli-bridge/injections.js'
+import { CONNECTOR_GUIDANCE } from '../cli-bridge/connector-tools.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
 
@@ -314,6 +315,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const canUseMagpieStream = magpie !== null && modelId?.startsWith('magpie/') === true
       && nativeMode === 'full-access' && antigravityPermissionMode(input.permission) === null
     const useAcp = hasImage || (nativeMode !== undefined && !canUseMagpieStream)
+      || (magpie === null && !!connectorToken(input.sessionId))
     const bridgeActive = subagentBridgeActive(input.sessionId)
     if ((!bridgeActive || !useAcp) && antigravityTurnDelegationMode(input.sessionId, input.messages) !== undefined) {
       if (!bridgeActive) {
@@ -400,7 +402,9 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const prompt = promptWithAttachmentPaths(input.prompt, attachments.filter((attachment) => attachment.kind !== 'image'), input.translationLanguage)
     const acpInput: AntigravityTurnInput = {
       ...input,
-      prompt,
+      prompt: connectorToken(input.sessionId)
+        ? CONNECTOR_GUIDANCE + ' Use call_mcp_tool with ServerName "codingns" and the corresponding ToolName.\n\n' + prompt
+        : prompt,
       attachments: attachments.filter((attachment) => attachment.kind === 'image'),
       acpAddDirectories: [...new Set(attachments.filter((attachment) => attachment.kind !== 'image').map((attachment) => dirname(attachment.path)))],
     }

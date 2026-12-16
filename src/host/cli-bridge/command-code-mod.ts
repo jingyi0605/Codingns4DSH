@@ -58,7 +58,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const cloudComputerEnabled = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
   const peerWorkspaceEnabled = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const agentRolesEnabled = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled)
+  const connector = process.env.CODINGNS_CONNECTOR_TOKEN
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !connector)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -73,6 +74,39 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   }
   if (agentRolesEnabled && bridgeConfigured) {
     addAgentRoleTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
+  }
+  if (connector && bridgeConfigured) {
+    // This standalone mod receives the same schemas as the stdio entry.
+    const schemas = JSON.parse(process.env.CODINGNS_CONNECTOR_SCHEMAS ?? '[]') as {
+      name: string; description: string; inputSchema: Record<string, unknown>
+    }[]
+    for (const { name, description, inputSchema } of schemas) {
+      cmd.addTool?.({
+        schema: { name, description, input_schema: inputSchema },
+        run: async ({ input }) => {
+          try {
+            const response = await fetch(baseUrl + '/v1/connectors', {
+              method: 'POST', headers: { authorization: 'Bearer ' + connector, 'content-type': 'application/json' },
+              body: JSON.stringify({ toolName: name, args: input ?? {} }), signal: AbortSignal.timeout(260_000),
+            })
+            const result = await response.json() as { ok?: boolean; text?: string }
+            if (!response.ok || !result.ok) return { ok: false, error: result.text ?? 'DSH connector unavailable.' }
+            return { ok: true, content: [{ type: 'text', text: result.text ?? '' }] }
+          } catch {
+            return { ok: false, error: 'Connector result unavailable. Verify the outcome before retrying.' }
+          }
+        },
+      })
+    }
+  }
+  if (connector && !subagentBridgeEnabled && nativeAgentDisabled) {
+    cmd.hooks({
+      onSessionStart: () => {
+        if (cmd.getActiveTools && cmd.setActiveTools) cmd.setActiveTools(cmd.getActiveTools().filter(name => !['agent', 'agent_output'].includes(name)))
+      },
+      beforeToolCall: ({ toolName }) => toolName === 'agent' || toolName === 'agent_output' ? { block: true } : undefined,
+    })
+    return
   }
   if (!subagentBridgeEnabled && !nativeAgentDisabled) {
     return
