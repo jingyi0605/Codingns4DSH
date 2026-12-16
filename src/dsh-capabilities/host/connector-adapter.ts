@@ -1,4 +1,15 @@
-import { createHash, randomUUID } from 'node:crypto'
+import type { createHash as CreateHash } from 'node:crypto'
+
+// Loaded lazily through Node's builtin API so routes.ts stays browser-bundle safe.
+function sha256HexPrefix(input: string): string {
+  const cryptoModule = (process as typeof process & {
+    getBuiltinModule?: (id: string) => { createHash?: typeof CreateHash } | undefined
+  }).getBuiltinModule?.('node:crypto')
+  if (typeof cryptoModule?.createHash !== 'function') {
+    throw new Error('node:crypto is unavailable in this runtime')
+  }
+  return cryptoModule.createHash('sha256').update(input).digest('hex').slice(0, 12)
+}
 
 interface Definition {
   readonly name: string
@@ -35,7 +46,7 @@ export function connectorName(server: string, rawName: string): string {
   const joined = 'mcp__' + server + '__' + rawName
   const normalized = joined.replace(/[^A-Za-z0-9_-]/g, '_')
   if (normalized === joined && normalized.length <= 64) return joined
-  return normalized.slice(0, 51) + '_' + createHash('sha256').update(server + '\0' + rawName).digest('hex').slice(0, 12)
+  return normalized.slice(0, 51) + '_' + sha256HexPrefix(server + '\0' + rawName)
 }
 
 export function createConnectorAdapter(agents: unknown, tools: unknown, manager: unknown): ConnectorAdapter | undefined {
@@ -70,7 +81,7 @@ export function createConnectorAdapter(agents: unknown, tools: unknown, manager:
             signal.throwIfAborted()
             // Pin this exact definition. A replacement must be discovered again.
             const toolStep = { agent, declarations: [definition], declares: (entry: Definition) => entry === definition }
-            const calls = [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }]
+            const calls = [{ type: 'tool-call', id: globalThis.crypto.randomUUID(), name, arguments: JSON.stringify(args) }]
             const { results } = await runtime.execute({ agent, calls, signal, toolStep })
             const result = results[0]?.result
             if (!result) throw new Error('Missing connector result')
