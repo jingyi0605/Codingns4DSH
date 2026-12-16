@@ -1144,3 +1144,44 @@ test('空白外部 Agent 会话停用 Team 不需要确认，开启也不需要�
     assert.deepEqual(probe.calls.filter((call) => call.endpoint === 'cli/team/mode').map((call) => call.payload), [{ sessionId: probe.sessionId, enabled: false }])
   } finally { renderer.dispose(); probe.dispose() }
 })
+
+test('手机浏览器打开模型搜索与清除搜索时不自动聚焦输入框，桌面浏览器保留自动聚焦', async () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const setMockWindow = (value: unknown): void => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value })
+  }
+  try {
+    for (const [label, win, expectedFocuses] of [
+      ['手机触摸端', { innerWidth: 390, navigator: { userAgent: 'Android', maxTouchPoints: 5 } }, 0],
+      ['桌面端', { innerWidth: 1366, navigator: { userAgent: 'Windows NT', maxTouchPoints: 0 } }, 2],
+    ] as const) {
+      setMockWindow(win)
+      const probe = createProbe('codex', { modelGroups: searchModelGroups, modelId: 'alpha-one' })
+      const slot = probe.registered.get('codingns4dsh-model')!
+      const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+      try {
+        let tree = await openModelPane(renderer)
+        const search = searchBox(tree)!
+        let focusCount = 0
+        const refObject = (search as any).ref as { current: { focus(): void } | null }
+        refObject.current = { focus() { focusCount += 1 } }
+        // 模拟关闭后再重新打开模型列表（触发 open/pane/showModelSearch effect）。
+        elementWhere(tree, (element) => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+        tree = renderer.render()
+        elementWhere(tree, (element) => element.type === 'button' && element.props['aria-haspopup'] === 'menu')!.props.onClick()
+        tree = renderer.render()
+        elementWhere(tree, (element) => element.key === 'model')!.props.onClick()
+        tree = renderer.render()
+        assert.equal(focusCount, expectedFocuses === 0 ? 0 : 1, `${label}打开模型列表时的搜索框聚焦次数`)
+
+        searchBox(tree)!.props.onChange({ currentTarget: { value: 'beta' } })
+        tree = renderer.render()
+        elementWhere(tree, (element) => element.key === 'clear')!.props.onClick()
+        assert.equal(focusCount, expectedFocuses, `${label}点击清除搜索后的搜索框聚焦次数`)
+      } finally { renderer.dispose(); probe.dispose() }
+    }
+  } finally {
+    if (originalWindow === undefined) Reflect.deleteProperty(globalThis, 'window')
+    else Object.defineProperty(globalThis, 'window', originalWindow)
+  }
+})

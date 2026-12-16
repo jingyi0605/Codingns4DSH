@@ -35,6 +35,10 @@ const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hi
 const ACTIVATION_MAX_MS = 700
 const TAP_MAX_DISTANCE_PX = 12
 
+export interface TouchAutoFocusWindowLike extends Pick<TouchInputFocusWindowLike, 'innerWidth' | 'navigator'> {
+  matchMedia?(query: string): { readonly matches?: boolean }
+}
+
 /** iPadOS 桌面浏览模式使用 Macintosh 标识，需结合多点触摸识别。 */
 export function shouldGuardTouchInput(windowLike: Pick<TouchInputFocusWindowLike, 'innerWidth' | 'navigator'> | undefined, maxPx = 1024): boolean {
   const agent = windowLike?.navigator?.userAgent ?? ''
@@ -43,6 +47,19 @@ export function shouldGuardTouchInput(windowLike: Pick<TouchInputFocusWindowLike
   const width = windowLike?.innerWidth
   return typeof width === 'number' && Number.isFinite(width) && width > 0 && width <= maxPx
     && (typeof points !== 'number' || points > 0)
+}
+
+/** 触摸设备或手机浏览器不应默认聚焦搜索框，避免弹出软键盘遮挡列表。 */
+export function shouldAutoFocusSearchInput(windowLike: TouchAutoFocusWindowLike | undefined): boolean {
+  if (windowLike === undefined) return true
+  if (shouldGuardTouchInput(windowLike)) return false
+  // 手机横屏、折叠屏或开启“桌面版网站”时视口可能大于 1024px，但主指针仍无悬停。
+  try {
+    if (windowLike.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches === true) return false
+  } catch {
+    /* ignore unsupported matchMedia */
+  }
+  return true
 }
 
 /** 焦点保护独立于会话列表、侧栏及响应式布局，卸载时恢复原生 focus。 */
@@ -72,8 +89,11 @@ export function startTouchInputFocusGuard(options: {
     const target = eventTarget(event)
     const input = tappedInput(target)
     activation = input === null ? undefined : { input, at: Date.now(), point: eventPoint(event) }
-    // 保留添加文件、权限和模型按钮的原有点击链路，但按钮不能授予重新聚焦许可。
-    if (input === null && closest(target, '[data-composer-card]') === null) blurActiveInput()
+    // 问题卡和底部统计不在输入卡内部。按下按钮时强制失焦会让软键盘先收起，
+    // 松手时按钮已经移走。让浏览器完成正常的焦点转移，按钮仍不授予输入许可。
+    if (input !== null || closest(target, '[data-composer-card]') !== null) return
+    if (closest(target, 'button') !== null && closest(target, '[data-question-key], [data-composer-dock]') !== null) return
+    blurActiveInput()
   }
 
   const onMove = (event: unknown): void => {
@@ -127,7 +147,7 @@ export function startTouchInputFocusGuard(options: {
     active = false
     revoke()
     for (const [type, listener] of listeners) dom.removeEventListener(type, listener, true)
-    win?.removeEventListener('blur', onBackground, true)
+    win?.removeEventListener('blur', onBackground)
     restoreFocus?.()
     restoreFocus = undefined
   }
@@ -139,7 +159,8 @@ export function startTouchInputFocusGuard(options: {
     active = true
     installFocusGuard()
     for (const [type, listener] of listeners) dom.addEventListener(type, listener, { capture: true, passive: true })
-    win?.addEventListener('blur', onBackground, true)
+    // 只监听窗口本身。捕获子元素的 blur 会在按下新输入框与 focusin 之间撤销这次点按。
+    win?.addEventListener('blur', onBackground)
     // 页面初次挂载时可能已经存在自动焦点，不能把它当成用户输入意图。
     blurActiveInput()
     return true
