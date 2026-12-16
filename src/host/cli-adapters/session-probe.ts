@@ -1,4 +1,4 @@
-import { open, readdir, stat } from 'node:fs/promises'
+import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createZstdDecompress } from 'node:zlib'
@@ -86,21 +86,9 @@ export async function readFirstJsonRecord(path: string, signal?: AbortSignal): P
     const buffer = Buffer.allocUnsafe(64 * 1024)
     let bytesRead = 0
     if (path.endsWith('.jsonl.zst')) {
-      const decoder = createZstdDecompress()
-      const source = handle.createReadStream({ autoClose: false, end: 128 * 1024 - 1, signal })
-      source.on('error', error => decoder.destroy(error))
-      try {
-        for await (const chunk of source.pipe(decoder)) {
-          bytesRead += chunk.copy(buffer, bytesRead)
-          if (buffer.subarray(0, bytesRead).toString('utf8').trimStart().includes('\n') || bytesRead === buffer.length) break
-        }
-      } catch (error) {
-        if (errorCode(error)?.startsWith('ZSTD_error_') || errorCode(error) === 'Z_BUF_ERROR') return null
-        throw error
-      } finally {
-        source.destroy()
-        decoder.destroy()
-      }
+      const decompressed = await readZstdPrefix(handle, buffer, signal)
+      if (decompressed === null) return null
+      bytesRead = decompressed
     } else {
       bytesRead = (await handle.read(buffer, 0, buffer.length, 0)).bytesRead
     }
@@ -111,6 +99,55 @@ export async function readFirstJsonRecord(path: string, signal?: AbortSignal): P
   } finally {
     await handle.close()
   }
+}
+
+function hasFirstJsonLine(buffer: Buffer, bytesRead: number): boolean {
+  return buffer.subarray(0, bytesRead).toString('utf8').trimStart().includes('\n')
+}
+
+/**
+ * 读取最多 128 KiB 的 zstd 压缩前缀并解压至 buffer（最多 64 KiB）或首个完整换行符。
+ *
+ * Node 24.9.0 的 createZstdDecompress 在单个帧结束后即终止流，不会自动继续解后续拼接帧；
+ * 因此按 decoder.bytesWritten 推进偏移逐帧解压，同时兼容单帧和多帧拼接的 .jsonl.zst。
+ */
+async function readZstdPrefix(handle: FileHandle, buffer: Buffer, signal?: AbortSignal): Promise<number | null> {
+  const compressed = Buffer.allocUnsafe(128 * 1024)
+  let compressedLength = 0
+  while (compressedLength < compressed.length) {
+    throwIfAborted(signal)
+    const { bytesRead } = await handle.read(compressed, compressedLength, compressed.length - compressedLength, compressedLength)
+    if (bytesRead === 0) break
+    compressedLength += bytesRead
+  }
+  const input = compressed.subarray(0, compressedLength)
+  let offset = 0
+  let bytesRead = 0
+  while (offset < input.length && bytesRead < buffer.length && !hasFirstJsonLine(buffer, bytesRead)) {
+    throwIfAborted(signal)
+    const decoder = createZstdDecompress()
+    const onAbort = (): void => { decoder.destroy(signal?.reason as Error) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      decoder.end(input.subarray(offset))
+      for await (const chunk of decoder) {
+        bytesRead += (chunk as Buffer).copy(buffer, bytesRead)
+        if (hasFirstJsonLine(buffer, bytesRead) || bytesRead === buffer.length) break
+      }
+      if (hasFirstJsonLine(buffer, bytesRead) || bytesRead === buffer.length) break
+      const consumed = decoder.bytesWritten
+      if (consumed <= 0) break
+      offset += consumed
+    } catch (error) {
+      if (errorCode(error)?.startsWith('ZSTD_error_') || errorCode(error) === 'Z_BUF_ERROR') return null
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      decoder.on('error', () => undefined)
+      decoder.destroy()
+    }
+  }
+  return bytesRead
 }
 
 export async function findJsonlRecord(
