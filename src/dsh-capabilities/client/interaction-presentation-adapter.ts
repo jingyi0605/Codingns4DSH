@@ -4,6 +4,9 @@ import type { InteractionTranslationField, InteractionTranslationResult } from '
 import { displayQuestionHistory, questionHistoryFields, readQuestionHistory } from './question-history-adapter.js'
 import { followPresentationEntry, mirrorPresentationSlot, type PresentationSlots, type RenderElement } from './slot-presentation-mirror.js'
 
+const progressTodoWrappers = new Set<unknown>()
+const translationTodoWrappers = new Set<unknown>()
+
 export interface QuestionPresentation {
   readonly matched: TranslationQuestionCard
   render(card: TranslationQuestionCard): ReactElement
@@ -24,6 +27,36 @@ export interface InteractionPresentationBridge {
 export function supportsInteractionPresentation(context: unknown): boolean {
   const slots = (context as { slots?: Partial<PresentationSlots> } | undefined)?.slots
   return typeof slots?.inject === 'function' && typeof slots.register === 'function' && typeof slots.entries === 'function' && typeof slots.subscribe === 'function'
+}
+
+/**
+ * Wrap the native DSH TodoDock inside the presentation capability boundary.
+ * Always targets the underlying native entry so session translation (-100) stays outer.
+ */
+export function mountAgentProgressTodoDock(
+  context: unknown,
+  createComponent: (nativeComponent: ComponentType<any>) => ComponentType<any>,
+): () => void {
+  if (!supportsInteractionPresentation(context)) return () => undefined
+  const slots = (context as { slots: PresentationSlots }).slots
+  const name = 'conversation.input.dock'
+  return followPresentationEntry(slots, name,
+    entry => entry.options.id === 'todo' && !progressTodoWrappers.has(entry.component) && !translationTodoWrappers.has(entry.component),
+    native => {
+      const wrapper = createComponent(native.component)
+      progressTodoWrappers.add(wrapper)
+      const remove = slots.register({
+        name,
+        ...native.options,
+        priority: (native.options.priority ?? 0) - 10,
+        ...(native.locale === undefined ? {} : { locale: native.locale }),
+        ...(native.inject === undefined ? {} : { inject: native.inject }),
+      }, wrapper)
+      return () => {
+        remove()
+        progressTodoWrappers.delete(wrapper)
+      }
+    })
 }
 
 /** Only the pinned Slot and PendingQuestion ABI is interpreted here. */
@@ -64,13 +97,51 @@ export function createInteractionPresentationBridge(context: unknown): Interacti
       })
     },
     todos(render, element) {
-      return followPresentationEntry(slots, 'conversation.input.dock', entry => entry.options.id === 'todo', native => {
-        return slots.register({ name: 'conversation.input.dock', id: 'todo', priority: -100, order: 0, locale: native.locale },
-          (props: { sessionId: string; useProjection(key: string): unknown }) => {
+      const name = 'conversation.input.dock'
+      return slots.inject(name, () => {
+        let target: ReturnType<PresentationSlots['entries']>[number] | undefined
+        let remove: (() => void) | undefined
+        let disposed = false
+        const pickTarget = () => {
+          const candidates = slots.entries(name).filter(
+            entry => entry.options.id === 'todo' && !translationTodoWrappers.has(entry.component),
+          )
+          return candidates.find(entry => progressTodoWrappers.has(entry.component)) ?? candidates[0]
+        }
+        const reconcile = (): void => {
+          if (disposed) return
+          const next = pickTarget()
+          if (next === target && (next === undefined || slots.entries(name).includes(next))) return
+          remove?.()
+          remove = undefined
+          target = next
+          if (target === undefined) return
+          const current = target
+          const wrapper = (props: { sessionId: string; useProjection(key: string): unknown }) => {
             const value = props.useProjection('todos')
             const todos = Array.isArray(value) ? value.filter(isTranslationTodo) : []
-            return render({ sessionId: props.sessionId, todos, original: element(native.component, props) })
-          })
+            return render({ sessionId: props.sessionId, todos, original: element(current.component, props) })
+          }
+          translationTodoWrappers.add(wrapper)
+          const unregister = slots.register(
+            { name, id: 'todo', priority: -100, order: 0, locale: current.locale },
+            wrapper,
+          )
+          remove = () => {
+            unregister()
+            translationTodoWrappers.delete(wrapper)
+          }
+        }
+        const unsubscribe = slots.subscribe(name, reconcile)
+        const dispose = (): void => {
+          disposed = true
+          unsubscribe()
+          remove?.()
+          remove = undefined
+          target = undefined
+        }
+        try { reconcile() } catch (error) { dispose(); throw error }
+        return dispose
       })
     },
     questionHistory(render, element) {

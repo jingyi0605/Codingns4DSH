@@ -84,6 +84,55 @@ test('Antigravity passes Orchestrator role choices via native stream settings wi
   }
 })
 
+test('Antigravity stream-json writes live plan snapshots to the native DSH session', async () => {
+  const steps = [{ title: 'Calculate', status: 'in_progress' }, { title: 'Report', status: 'pending' }]
+  const update = (step_index: number, state: string, parameters: unknown, error?: string) => stepUpdate({
+    step_index, state, step_type: 'tool', tool_name: 'update_steps', tool_info: { parameters, error },
+  })
+  const { driver } = scriptedDriver([[
+    update(2, 'ACTIVE', { steps }),
+    update(2, 'DONE', { steps }),
+    update(3, 'DONE', { steps }),
+    update(4, 'DONE', { steps: [] }, 'rejected'),
+    update(5, 'DONE', { steps: [{ title: 'Invalid', status: 'mystery' }] }),
+    update(6, 'DONE', { steps: JSON.stringify(steps.map(step => ({ ...step, status: 'done' }))) }),
+    update(7, 'DONE', { steps: [] }),
+    resultEvent(undefined),
+  ]])
+  const events: { type: string; data: unknown; seq: number }[] = [
+    { type: 'turn/start', data: { turn: 1 }, seq: 0 },
+    { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1 },
+  ]
+  const session = {
+    header: { version: 4 },
+    snapshotEvents: () => [...events],
+    append(type: string, data: unknown) {
+      const event = { type, data, seq: events.length }
+      events.push(event)
+      return event
+    },
+  }
+  const nativeSessions = createCodingNsNativeSessionBridge({
+    get: (name: string) => name === 'sessions' ? { get: () => session, list: () => [session] } : undefined,
+  } as never)
+  const projector = new CodingNsDshMessageProjector({ adapterId: 'antigravity', sessionId: 'agy-session', nativeSessions })
+  try {
+    for await (const chunk of driver.executeTurn({ sessionId: 'agy-session', messages: [], prompt: 'Use update_steps' })) {
+      await projector.push(chunk)
+    }
+    assert.deepEqual(events.filter(event => event.type === 'todo/write').map(event => event.data), [
+      { todos: [{ content: 'Calculate', status: 'in_progress' }, { content: 'Report', status: 'pending' }] },
+      { todos: [{ content: 'Calculate', status: 'completed' }, { content: 'Report', status: 'completed' }] },
+      { todos: [] },
+    ])
+    assert.ok(events.findIndex(event => event.type === 'todo/write') < events.findIndex(event => event.type === 'tool/result'))
+    session.append('turn/end', { turn: 1 })
+    assert.equal(nativeSessions.appendPlan?.('agy-session', []), false)
+  } finally {
+    driver.dispose()
+  }
+})
+
 function magpieDriver(readEnv: () => { status: number; stdout: string }, options: { command?: () => string | null } = {}) {
   const calls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = []
   const envCalls: string[][] = []

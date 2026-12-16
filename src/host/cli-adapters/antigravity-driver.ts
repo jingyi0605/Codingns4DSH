@@ -21,6 +21,7 @@ import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type Anti
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
 import { antigravityTurnDelegationMode, connectorToken, subagentBridgeActive } from '../cli-bridge/injections.js'
 import { CONNECTOR_GUIDANCE } from '../cli-bridge/connector-tools.js'
+import { AntigravityPlanTracker } from './antigravity-plan.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
 
@@ -351,14 +352,21 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
         ...(magpie.settings === undefined ? {} : { magpieSettings: magpie.settings }),
         ...(geminiModel === undefined ? {} : { magpieAcpModel: geminiModel }),
       }
+      const plan = new AntigravityPlanTracker()
       if (useAcp) {
-        yield* this.executeAcpTurn(prepared)
+        for await (const event of this.executeAcpTurn(prepared)) {
+          const items = event.type === 'tool-event' ? plan.observe(event) : undefined
+          if (items !== undefined) yield { type: 'plan-update', items }
+          yield event
+        }
         return
       }
       const scope = { id: randomUUID(), settledSteps: new Set<number>(), pendingInputs: new Map<number, CodingNsAgentToolEvent>() }
       this.toolCallScopes.set(prepared, scope)
       try {
         for await (const event of super.executeTurn(prepared)) {
+          const items = event.type === 'tool-event' ? plan.observe(event) : undefined
+          if (items !== undefined) yield { type: 'plan-update', items }
           if (event.type === 'finish') {
             for (const pending of scope.pendingInputs.values()) yield pending
             scope.pendingInputs.clear()
@@ -453,8 +461,11 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
         if (event.type === 'tool-event' && providerSessionId && event.callId && (event.status === 'completed' || event.status === 'failed')) {
           const detail = this.readToolDetail({ providerSessionId, callId: event.callId, toolName: event.toolName })
           if (detail !== null) {
+            const input = event.toolName === 'update_steps' && event.input === undefined
+              ? serializeToolValue(detail.parameters) : undefined
             yield {
               ...event,
+              ...(input === undefined ? {} : { input }),
               ...(detail.output ? { output: detail.output, outputMode: 'snapshot' as const } : {}),
               ...(detail.images ? { outputImages: detail.images } : {}),
               ...(detail.error ? { status: 'failed' as const, error: detail.error } : {}),

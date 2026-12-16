@@ -170,6 +170,46 @@ async function collect(driver: AntigravityDriver, input: Record<string, unknown>
   return chunks
 }
 
+test('ACP plan snapshots include native statuses and explicit clearing', async () => {
+  const { driver } = acpDriver({ promptUpdates: [
+    { sessionUpdate: 'plan', entries: [{ content: 'First', status: 'in_progress', priority: 'high' }] },
+    { sessionUpdate: 'plan', entries: [{ content: 'Malformed' }] },
+    { sessionUpdate: 'plan', entries: [] },
+  ] })
+  try {
+    const events = await collect(driver, { permission: { nativeApprovalMode: 'manual' } })
+    assert.deepEqual(events.filter(event => event.type === 'plan-update').map(event => event.items), [
+      [{ content: 'First', status: 'in_progress' }], [],
+    ])
+  } finally { driver.dispose() }
+})
+
+test('Antigravity ACP uses the completed update_steps call and ignores replayed plans', async () => {
+  const steps = [{ title: 'Plan the task', status: 'in_progress' }, { title: 'Check the result', status: 'in_progress' }]
+  const { driver } = acpDriver({
+    loadReplay: [{
+      sessionUpdate: 'tool_call_update', toolCallId: 'old-plan', name: 'update_steps', status: 'completed',
+      rawInput: { steps: [{ title: 'Last turn', status: 'done' }] },
+    }],
+    promptUpdates: [
+      { sessionUpdate: 'tool_call', toolCallId: 'plan-1', name: 'update_steps', status: 'in_progress', rawInput: { steps } },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'plan-1', status: 'completed' },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'plan-2', name: 'update_steps', status: 'completed', rawInput: {
+        steps: steps.map(step => ({ title: step.title, status: 'done' })),
+      } },
+    ],
+  })
+  try {
+    const events = await collect(driver, { providerSessionId: 'agy-acp-session', permission: { nativeApprovalMode: 'manual' } })
+    assert.deepEqual(events.filter(event => event.type === 'plan-update').map(event => event.items), [
+      steps.map(step => ({ content: step.title, status: 'in_progress' })),
+      steps.map(step => ({ content: step.title, status: 'completed' })),
+    ])
+  } finally {
+    driver.dispose()
+  }
+})
+
 function withAttachments<T>(run: (paths: { readonly image: string; readonly note: string; readonly dir: string }) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'agy-image-spec-'))
   const image = join(dir, 'shot.png')

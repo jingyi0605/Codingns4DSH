@@ -14,6 +14,8 @@ import { isQuestionEvent, questionAnswersRecord, readAgentQuestions } from './in
 import { codexBridgeArgs, codexBridgeDeveloperInstructions, codexComputerUseLaunchSettings, connectorToken, teamBridgeToken, type CodexComputerUseMode, type CodexComputerUseServerConfig } from '../cli-bridge/injections.js'
 import { CodexFileCitationNormalizer } from './codex-file-citations.js'
 import { CodexPerformanceTracker } from './codex-performance.js'
+import { readAgentPlan } from './agent-plan.js'
+import { readCodexGoal } from './codex-progress.js'
 import { codexCliCandidates } from './desktop-app-runtime.js'
 
 export interface CodexAppServerDriverOptions {
@@ -1687,6 +1689,18 @@ function codexMessageToChunk(message: Record<string, any>, cwd?: string): Coding
   const method = typeof message.method === 'string' ? message.method : ''
   const type = typeof item.type === 'string' ? item.type : ''
   const text = textValue(params.delta ?? params.text ?? params.content ?? params.message)
+  if (method === 'turn/plan/updated') {
+    const items = readAgentPlan(params.plan, 'step')
+    return items === undefined ? null : { type: 'plan-update', items }
+  }
+  if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
+    const providerSessionId = params.threadId
+    if (typeof providerSessionId !== 'string' || !providerSessionId) return null
+    if (method === 'thread/goal/cleared') return { type: 'goal-update', providerSessionId, goal: null }
+    if (!isRecord(params.goal) || params.goal.threadId !== undefined && params.goal.threadId !== providerSessionId) return null
+    const goal = readCodexGoal(params.goal)
+    return goal === null ? null : { type: 'goal-update', providerSessionId, goal }
+  }
   if (isCodexCompactionItemType(type)) {
     const details = compactionDetails(item)
     const compactionId = firstToolText(item.id, params.itemId)
@@ -2164,6 +2178,12 @@ function isCodexNotificationForTurn(
   const notificationThreadId = readScopedId(params, ['threadId', 'thread_id'], 'thread')
   const notificationTurnId = readTurnId(message)
   if (notificationThreadId !== null && notificationThreadId !== threadId) return false
+  // Goals belong to the thread. A clear (or an update with turnId=null) can precede turn/start.
+  if (message.method === 'thread/goal/updated' || message.method === 'thread/goal/cleared') {
+    if (notificationThreadId !== threadId) return false
+    if (notificationTurnId === null) return true
+  }
+  if (message.method === 'turn/plan/updated' && (notificationThreadId === null || notificationTurnId === null)) return false
   // 权限/问题审批是 Codex 发起的 JSON-RPC 请求，必须先交给交互层，不能因
   // 它的 turnId 尚未出现在 turn/start 响应中而丢弃。
   if (message.id !== undefined && message.id !== null) return true

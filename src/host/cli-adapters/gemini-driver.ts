@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { acpPlanEvent } from './agent-plan.js'
 import { statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -202,7 +203,7 @@ export class GeminiCliDriver extends StandardStreamDriver {
           promptResponse = item.value
           break
         }
-        const chunk = geminiAcpMessageToChunk(item.value)
+        const chunk = acpPlanEvent(item.value, sessionId) ?? geminiAcpMessageToChunk(item.value)
         if (chunk?.type === 'finish') finished = true
         if (chunk !== null) yield chunk
       }

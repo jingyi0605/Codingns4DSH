@@ -2,6 +2,8 @@ import { toCliProviderId } from '../../shared/cli-provider-route.js'
 import { isUnattendedFullAccessPermission } from '../../shared/native-approval-modes.js'
 import type {
   CodingNsAgentEvent,
+  CodingNsAgentGoal,
+  CodingNsAgentPlanItem,
   CodingNsAgentQuestion,
   CodingNsAgentQuestionResponse,
   CodingNsAgentPermissionResponse,
@@ -27,6 +29,7 @@ export interface CodingNsDshMessageProjectorOptions {
   /** Read the session's live effective permission so a mid-turn upgrade to full access applies to subsequent approval requests. */
   readonly resolveLivePermission?: () => CodingNsCliPermissionState | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge
+  readonly onGoal?: (goal: CodingNsAgentGoal | null, providerSessionId: string) => void
   readonly signal?: AbortSignal
   readonly respondPermission?: (response: CodingNsAgentPermissionResponse) => Promise<void> | void
   readonly respondQuestion?: (response: CodingNsAgentQuestionResponse) => Promise<void> | void
@@ -98,9 +101,29 @@ export class CodingNsDshMessageProjector {
   private finished = false
   /** 只要收到正文、工具、usage 或交互事件，就说明 Provider 确实产出了结果。 */
   private receivedProviderEvent = false
+  private ownerTurn: number | undefined
+  private lastPlanKey: string | undefined
 
   constructor(private readonly options: CodingNsDshMessageProjectorOptions) {
-    this.toolHistory = new CodingNsDshToolHistoryProjector(options.nativeSessions, options.sessionId, options.adapterId)
+    this.ownerTurn = options.nativeSessions?.activeTurn?.(options.sessionId) ?? undefined
+    this.toolHistory = new CodingNsDshToolHistoryProjector(
+      options.nativeSessions,
+      options.sessionId,
+      options.adapterId,
+      options.signal,
+      items => this.writePlan(items),
+    )
+  }
+
+  private writePlan(items: readonly CodingNsAgentPlanItem[]): void {
+    if (this.finished || this.options.signal?.aborted) return
+    const key = JSON.stringify(items.map(item => [item.content, item.status]))
+    if (key === this.lastPlanKey) return
+    if (this.ownerTurn === undefined) {
+      this.ownerTurn = this.options.nativeSessions?.activeTurn?.(this.options.sessionId) ?? undefined
+    }
+    const appended = this.options.nativeSessions?.appendPlan?.(this.options.sessionId, items, this.ownerTurn)
+    if (appended === true) this.lastPlanKey = key
   }
 
   get isFinished(): boolean {
@@ -237,6 +260,12 @@ export class CodingNsDshMessageProjector {
       case 'usage':
         return [{ type: 'usage', usage: toDshTokenUsage(event) }]
       case 'session-binding':
+        return []
+      case 'goal-update':
+        if (!this.finished && !this.options.signal?.aborted) this.options.onGoal?.(event.goal, event.providerSessionId)
+        return []
+      case 'plan-update':
+        this.writePlan(event.items)
         return []
       case 'context-compaction':
         this.options.nativeSessions?.appendCompactionEvent?.(this.options.sessionId, {

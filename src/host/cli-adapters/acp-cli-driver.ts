@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { acpPlanEvent } from './agent-plan.js'
 import type {
   CodingNsAgentEvent,
   CodingNsAgentPermissionResponse,
@@ -359,7 +360,8 @@ export class AcpCliDriver implements CodingNsCliDriver {
         const replayedToolCallId = acpUpdateToolCallId(next.value)
         if (replayedToolCallId !== undefined && session.replayedToolCallIds.has(replayedToolCallId)) continue
         followup?.observe(next.value)
-        const rawChunk = acpMessageToChunk(next.value, input.signal?.aborted ?? false, this.readQuestionRequest, session.autoResolvedPermissions, this.permissionOptions)
+        const rawChunk = acpPlanEvent(next.value, providerSessionId)
+          ?? acpMessageToChunk(next.value, input.signal?.aborted ?? false, this.readQuestionRequest, session.autoResolvedPermissions, this.permissionOptions)
         const enrichedChunk = rawChunk?.type === 'usage' ? this.enrichUsage?.(rawChunk, input) ?? rawChunk : rawChunk
         const chunk = enrichedChunk === null ? null : decorateCodingNsSegmentEvent(enrichedChunk, input, segmentState, this.descriptor.id)
         if (chunk === null) continue

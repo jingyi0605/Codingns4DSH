@@ -9,7 +9,11 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { ZcodeSubagentCursor, ZcodeSubagentDetail, ZcodeSubagentSnapshot } from '../../shared/contracts/zcode-subagent.js'
+import type { AgentSessionProgress } from '../../shared/contracts/agent-progress.js'
+import { sqliteFileFingerprint } from './codex-progress.js'
 import type { CodingNsCliSessionStore } from './session-store.js'
+
+const PROGRESS_CACHE_TTL_MS = 15_000
 
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const text = (value: unknown, limit = 400): string => typeof value === 'string' ? value.slice(0, limit) : ''
@@ -26,8 +30,10 @@ function readCursor(value: unknown): ZcodeSubagentCursor | undefined {
 
 export class ZcodeSubagentService {
   private readonly cache = new Map<string, { at: number; binding: string; value: ZcodeSubagentSnapshot }>()
+  private readonly progressCache = new Map<string, { at: number; key: string; value: AgentSessionProgress }>()
   private readonly pending = new Map<string, Promise<ZcodeSubagentSnapshot>>()
   private readonly detailPending = new Map<string, Promise<ZcodeSubagentDetail>>()
+  private readonly progressPending = new Map<string, Promise<AgentSessionProgress>>()
   private readonly workers = new Set<Worker>()
   constructor(
     private readonly store: Pick<CodingNsCliSessionStore, 'get'>,
@@ -76,7 +82,40 @@ export class ZcodeSubagentService {
     return request
   }
 
-  private runInWorker<T>(request: { ids: string[]; agentId?: string; cursor?: ZcodeSubagentCursor }): Promise<T> {
+  async readProgress(payload: unknown): Promise<AgentSessionProgress | null> {
+    const sessionId = object(payload).sessionId
+    if (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > 200) return null
+    const binding = this.store.get(sessionId)
+    if (binding?.adapterId !== 'zcode' || binding.status === 'archived') return null
+    const progressId = binding.providerSessionId
+    if (!progressId) return null
+    const fingerprint = sqliteFileFingerprint(this.databasePath)
+    if (fingerprint === null) {
+      this.progressCache.delete(progressId)
+      return { goal: null }
+    }
+    const cached = this.progressCache.get(progressId)
+    if (cached !== undefined && cached.key === fingerprint && Date.now() - cached.at < PROGRESS_CACHE_TTL_MS) {
+      return cached.value
+    }
+    const pendingKey = `${progressId}|${fingerprint}`
+    const existing = this.progressPending.get(pendingKey)
+    if (existing !== undefined) return existing
+    const request = this.runInWorker<AgentSessionProgress>({ progressId })
+      .then(value => {
+        if (sqliteFileFingerprint(this.databasePath) === fingerprint) {
+          this.progressCache.delete(progressId)
+          if (this.progressCache.size >= 64) this.progressCache.delete(this.progressCache.keys().next().value!)
+          this.progressCache.set(progressId, { at: Date.now(), key: fingerprint, value })
+        }
+        return value
+      })
+      .finally(() => this.progressPending.delete(pendingKey))
+    this.progressPending.set(pendingKey, request)
+    return request
+  }
+
+  private runInWorker<T>(request: { ids: string[]; agentId?: string; cursor?: ZcodeSubagentCursor } | { progressId: string }): Promise<T> {
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./zcode-subagent-worker.js', import.meta.url), { workerData: { databasePath: this.databasePath, ...request } })
       this.workers.add(worker)
@@ -100,7 +139,9 @@ export class ZcodeSubagentService {
     for (const worker of this.workers) void worker.terminate()
     this.workers.clear()
     this.cache.clear()
+    this.progressCache.clear()
     this.pending.clear()
     this.detailPending.clear()
+    this.progressPending.clear()
   }
 }

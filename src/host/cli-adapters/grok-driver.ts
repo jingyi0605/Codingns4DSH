@@ -1,4 +1,5 @@
 import { runAsyncCommand } from './process-utils.js'
+import { acpPlanEvent } from './agent-plan.js'
 import { spawn, spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -263,6 +264,8 @@ export class GrokBuildDriver implements CodingNsCliDriver {
         }
         if (item.value.codingnsGrokObservation !== undefined) yield item.value.codingnsGrokObservation as Extract<CodingNsAgentEvent, { type: 'usage-observation' }>
         const streamId = grokStreamId(item.value)
+        const plan = acpPlanEvent(item.value, providerSessionId)
+        if (plan !== null) { yield plan; continue }
         for (const rawChunk of grokToolInputChunks(item.value, streamedToolInputs) ?? acpMessageToChunks(item.value)) {
           if (rawChunk.type === 'permission-request' && state.requests.get(rawChunk.requestId)?.autoApproved) continue
           // Settle native turn accounting once, after the terminal drain. Per-call

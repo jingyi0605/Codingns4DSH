@@ -1,4 +1,5 @@
 import { registerZcodeWorkflowUi } from '../zcode-workflow.js'
+import { registerAgentProgressUi } from '../agent-progress.js'
 import { createElement, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import type {
@@ -179,6 +180,7 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
       }))
     }
     context.resources.add(registerZcodeWorkflowUi(context.services))
+    context.resources.add(registerAgentProgressUi(context.services))
     const slots = context.services.slots
     if (slots === undefined) return
     context.resources.add(registerExternalToolStreamUi(context.services))

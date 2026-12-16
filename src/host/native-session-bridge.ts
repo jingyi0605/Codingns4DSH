@@ -13,6 +13,7 @@ import { readNativeAttachments } from '../shared/attachments.js'
 import { ZCODE_WORKFLOW_APPROVAL_QUESTION_ID } from '../shared/contracts/zcode-workflow.js'
 import type {
   CodingNsAgentEvent,
+  CodingNsAgentPlanItem,
   CodingNsAgentQuestion,
   CodingNsAgentQuestionResponse,
   CodingNsAgentImageArtifact,
@@ -203,6 +204,10 @@ export interface CodingNsNativeSessionBridge {
   appendUsageSample?(sessionId: string, usage: CodingNsNativeUsageSample): boolean
   /** 将 Provider 压缩生命周期写入 DSH 原生 compaction 事件；不可用时安静降级。 */
   appendCompactionEvent?(sessionId: string, event: CodingNsNativeCompactionEvent): boolean
+  /** Read the current open turn number for turn-scoped event writes; null when idle. */
+  activeTurn?(sessionId: string): number | null
+  /** 保存外部 Agent 的全量步骤快照，供 DSH 的 todos 投影实时更新。 */
+  appendPlan?(sessionId: string, items: readonly CodingNsAgentPlanItem[], expectedTurn?: number): boolean
   /** Queue user turns while native maintenance holds the Agent idle. */
   runMaintenance?<T>(sessionId: string, job: (signal: AbortSignal) => Promise<T>): Promise<T>
   /** 判断指定会话是否真的具备下一步注入能力。 */
@@ -814,6 +819,25 @@ export function createCodingNsNativeSessionBridge(ctx: Context, dshVersion?: str
     appendCompactionEvent(sessionId, event) {
       return appendNativeCompactionEvent(sessionId, event)
     },
+    activeTurn(sessionId) {
+      const session = appendableSession(store?.get(sessionId))
+      return session === null || sessionFormat(session) === 'unsupported' ? null : activeTurn(session)
+    },
+    appendPlan(sessionId, items, expectedTurn) {
+      const session = appendableSession(store?.get(sessionId))
+      if (session === null || sessionFormat(session) === 'unsupported') return false
+      try {
+        const turn = activeTurn(session)
+        if (turn === null || (expectedTurn !== undefined && turn !== expectedTurn)) return false
+        const snapshotKey = planSnapshotKey(items)
+        if (latestTodoPlanKey(session) === snapshotKey) return true
+        session.append('todo/write', { todos: items })
+        return true
+      } catch (error) {
+        debugWarn('codingns4dsh: DSH 待办事件写入失败', { sessionId, error })
+        return false
+      }
+    },
     runMaintenance<T>(sessionId: string, job: (signal: AbortSignal) => Promise<T>): Promise<T> {
       const agent = nativeAgent(ctx, sessionId)
       if (!isRecord(agent) || typeof agent.runMaintenance !== 'function') throw new Error('CODINGNS_NATIVE_MAINTENANCE_UNAVAILABLE')
@@ -1148,6 +1172,30 @@ function activeTurn(session: AppendableSession): number | null {
     if (!isRecord(event)) continue
     if (event.type === 'turn/end') return null
     if (event.type === 'turn/start') return isRecord(event.data) ? finiteInteger(event.data.turn) : null
+  }
+  return null
+}
+
+function planSnapshotKey(items: readonly CodingNsAgentPlanItem[]): string {
+  return JSON.stringify(items.map(item => [item.content, item.status]))
+}
+
+function latestTodoPlanKey(session: AppendableSession): string | null {
+  let events: readonly unknown[]
+  try { events = session.snapshotEvents() } catch { return null }
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = isRecord(events[index]) ? events[index] as Record<string, unknown> : null
+    if (event?.type !== 'todo/write') continue
+    const data = isRecord(event.data) ? event.data : null
+    if (!Array.isArray(data?.todos)) return null
+    const normalized: CodingNsAgentPlanItem[] = []
+    for (const row of data.todos) {
+      if (!isRecord(row) || typeof row.content !== 'string' || (row.status !== 'pending' && row.status !== 'in_progress' && row.status !== 'completed')) {
+        return null
+      }
+      normalized.push({ content: row.content, status: row.status })
+    }
+    return planSnapshotKey(normalized)
   }
   return null
 }

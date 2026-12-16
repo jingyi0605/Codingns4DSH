@@ -1,4 +1,5 @@
-import type { CodingNsAgentToolEvent } from '../../shared/contracts/cli-adapter.js'
+import type { CodingNsAgentPlanItem, CodingNsAgentToolEvent } from '../../shared/contracts/cli-adapter.js'
+import { readToolPlan } from './agent-plan.js'
 import type {
   CodingNsNativeSessionBridge,
   CodingNsNativeImageAttachmentRef,
@@ -7,6 +8,7 @@ import type {
 
 interface ToolRecord {
   readonly callId: string
+  fromChild?: boolean
   toolName: string
   input?: string
   output?: string
@@ -61,6 +63,8 @@ export class CodingNsDshToolHistoryProjector {
     private readonly nativeSessions: CodingNsNativeSessionBridge | undefined,
     private readonly sessionId: string,
     private readonly adapterId?: string,
+    private readonly signal?: AbortSignal,
+    private readonly onPlan?: (items: readonly CodingNsAgentPlanItem[]) => void,
   ) {
     // 工具通知必须在当前 llm/stream 结束前写入原生时间线。若把它延迟到
     // assistant/message 结算之后，最后一条事件会变成带 tool-call 的合成 assistant，
@@ -116,8 +120,17 @@ export class CodingNsDshToolHistoryProjector {
     this.assign(record, 'error', event.error, 'snapshot')
     if (images?.length) record.images = images
     if (event.status === 'failed' || event.error !== undefined) record.failed = true
+    if (event.agentId) record.fromChild = true
     this.records.set(key, record)
     if (event.status === 'completed' || event.status === 'failed') {
+      // The result may have only a call id. Use the coalesced arguments, never a synthetic finish.
+      if (!record.failed && !record.settled && !record.fromChild && !this.signal?.aborted) {
+        const items = readToolPlan(record.toolName, record.input)
+        if (items !== undefined) {
+          if (this.onPlan !== undefined) this.onPlan(items)
+          else this.nativeSessions?.appendPlan?.(this.sessionId, items)
+        }
+      }
       this.settle(record, record.failed)
     }
     const normalized = normalizeToolCall(record.toolName, record.input)
