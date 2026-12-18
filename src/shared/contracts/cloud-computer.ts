@@ -578,6 +578,8 @@ export const COMPUTER_MANAGE_ACTIONS = [
   'list_files',
   'read_file',
   'write_file',
+  'upload_file',
+  'download_file',
 ] as const
 
 export type ComputerManageAction = typeof COMPUTER_MANAGE_ACTIONS[number]
@@ -591,7 +593,10 @@ export interface ComputerManageToolInput {
   readonly height?: number
   readonly cwd?: string
   readonly path?: string
+  readonly localPath?: string
   readonly content?: string
+  readonly exclude?: readonly string[]
+  readonly overwrite?: boolean
   readonly expectedRevision?: number
 }
 
@@ -614,8 +619,15 @@ export interface ComputerManageToolOutput {
   readonly lock?: SessionLockState
   readonly entries?: readonly ComputerManageFileEntry[]
   readonly path?: string
+  readonly localPath?: string
+  readonly kind?: 'file' | 'directory'
   readonly content?: string
   readonly bytesWritten?: number
+  readonly bytesTransferred?: number
+  readonly filesTransferred?: number
+  readonly archiveBytes?: number
+  readonly sha256?: string
+  readonly transferMode?: 'stream' | 'legacy-fallback'
   readonly message?: string
 }
 

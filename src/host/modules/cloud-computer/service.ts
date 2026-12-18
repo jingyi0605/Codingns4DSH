@@ -47,6 +47,12 @@ import {
 } from './client.js'
 import { CloudComputerLocalDockerManager } from './local-docker.js'
 import {
+  performHostDownload,
+  performHostUpload,
+  type DownloadFileResult,
+  type UploadFileResult,
+} from './file-transfer.js'
+import {
   buildCloudComputerBaseUrl,
   CloudComputerStore,
   CloudComputerStoreError,
@@ -1473,6 +1479,82 @@ export class CloudComputerService {
       content: input.content,
     })
     this.recordAgentLock(input, route.computerId, route.desktopSessionId)
+    return {
+      ...res,
+      computerId: route.computerId,
+      desktopSessionId: route.desktopSessionId,
+    }
+  }
+
+  async uploadFile(
+    input: CloudComputerActorContext & {
+      readonly computerId?: string
+      readonly desktopSessionId?: string
+      readonly localPath: string
+      readonly path?: string
+      readonly workspaceDir?: string
+      readonly exclude?: readonly string[]
+      readonly signal?: AbortSignal
+    },
+  ): Promise<UploadFileResult & { readonly computerId: string; readonly desktopSessionId: string }> {
+    const route = await this.resolveRouting(input)
+    const res = await performHostUpload({
+      client: this.client,
+      target: route.target,
+      desktopSessionId: route.desktopSessionId,
+      actor: {
+        actorType: input.actorType,
+        actorId: input.actorId,
+        actorLabel: input.actorLabel,
+        ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+      },
+      localPath: input.localPath,
+      ...(input.path !== undefined ? { remotePath: input.path } : {}),
+      ...(input.workspaceDir !== undefined ? { workspaceDir: input.workspaceDir } : {}),
+      ...(input.exclude !== undefined ? { exclude: input.exclude } : {}),
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    })
+    this.recordAgentLock(input, route.computerId, route.desktopSessionId)
+    return {
+      ...res,
+      computerId: route.computerId,
+      desktopSessionId: route.desktopSessionId,
+    }
+  }
+
+  async downloadFile(
+    input: CloudComputerActorContext & {
+      readonly computerId?: string
+      readonly desktopSessionId?: string
+      readonly path: string
+      readonly localPath: string
+      readonly workspaceDir?: string
+      readonly exclude?: readonly string[]
+      readonly overwrite?: boolean
+      readonly signal?: AbortSignal
+    },
+  ): Promise<DownloadFileResult & { readonly computerId: string; readonly desktopSessionId: string }> {
+    const route = await this.resolveRouting(input)
+    const res = await performHostDownload({
+      client: this.client,
+      target: route.target,
+      desktopSessionId: route.desktopSessionId,
+      actor: {
+        actorType: input.actorType,
+        actorId: input.actorId,
+        actorLabel: input.actorLabel,
+        ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+      },
+      remotePath: input.path,
+      localPath: input.localPath,
+      ...(input.workspaceDir !== undefined ? { workspaceDir: input.workspaceDir } : {}),
+      ...(input.exclude !== undefined ? { exclude: input.exclude } : {}),
+      ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {}),
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    })
+    if (res.transferMode === 'legacy-fallback') {
+      this.recordAgentLock(input, route.computerId, route.desktopSessionId)
+    }
     return {
       ...res,
       computerId: route.computerId,

@@ -145,6 +145,52 @@ export interface DaemonWriteFileResult {
   readonly lock: SessionLockState
 }
 
+export interface DaemonUploadFileRawInput extends DaemonActorPayload {
+  readonly path: string
+  readonly body: Uint8Array
+  readonly mode?: number
+}
+
+export interface DaemonUploadFileRawResult {
+  readonly ok: true
+  readonly kind: 'file'
+  readonly path: string
+  readonly bytesWritten: number
+  readonly sha256: string
+  readonly mode: number
+  readonly lock: SessionLockState
+}
+
+export interface DaemonUploadArchiveInput extends DaemonActorPayload {
+  readonly path: string
+  readonly archive: Uint8Array
+}
+
+export interface DaemonUploadArchiveResult {
+  readonly ok: true
+  readonly kind: 'directory'
+  readonly path: string
+  readonly filesExtracted: number
+  readonly bytesExtracted: number
+  readonly lock: SessionLockState
+}
+
+export type DaemonDownloadRawResult =
+  | {
+      readonly kind: 'file'
+      readonly path: string
+      readonly data: Buffer
+      readonly size: number
+      readonly mode: number
+    }
+  | {
+      readonly kind: 'directory'
+      readonly path: string
+      readonly archive: Buffer
+      readonly filesPacked: number
+      readonly totalBytes: number
+    }
+
 export interface DaemonListSnapshotsResult {
   readonly ok: true
   readonly activeSnapshotId: string | null
@@ -196,6 +242,7 @@ export interface CloudComputerHttpClientOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000
+const DEFAULT_TRANSFER_TIMEOUT_MS = 120_000
 const DEFAULT_SNAPSHOT_TIMEOUT_MS = 120_000
 
 /** Type-safe HTTP client for the Cloud Computer container daemon. */
@@ -635,6 +682,139 @@ export class CloudComputerHttpClient {
     )
   }
 
+  async uploadFileRaw(
+    target: CloudComputerTarget,
+    sessionId: string,
+    input: DaemonUploadFileRawInput,
+    options?: CloudComputerRequestOptions,
+  ): Promise<DaemonUploadFileRawResult> {
+    const query = `path=${encodeURIComponent(input.path)}`
+    const url = joinDaemonUrl(target.baseUrl, `/v1/sessions/${encodeURIComponent(sessionId)}/files/raw?${query}`)
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${target.accessToken}`,
+      accept: 'application/json',
+      'content-type': 'application/octet-stream',
+      ...buildActorHeaders(input),
+      ...(input.mode !== undefined ? { 'x-cc-file-mode': (input.mode & 0o777).toString(8) } : {}),
+    }
+    const response = await this.fetchWithTimeout(
+      url,
+      {
+        method: 'PUT',
+        headers,
+        body: Buffer.from(input.body),
+      },
+      {
+        timeoutMs: options?.timeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS,
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      },
+    )
+    if (!response.ok) {
+      throw await this.parseErrorResponse(response, false)
+    }
+    return (await response.json()) as DaemonUploadFileRawResult
+  }
+
+  async uploadArchive(
+    target: CloudComputerTarget,
+    sessionId: string,
+    input: DaemonUploadArchiveInput,
+    options?: CloudComputerRequestOptions,
+  ): Promise<DaemonUploadArchiveResult> {
+    const query = `path=${encodeURIComponent(input.path)}`
+    const url = joinDaemonUrl(target.baseUrl, `/v1/sessions/${encodeURIComponent(sessionId)}/files/archive?${query}`)
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${target.accessToken}`,
+      accept: 'application/json',
+      'content-type': 'application/gzip',
+      ...buildActorHeaders(input),
+    }
+    const response = await this.fetchWithTimeout(
+      url,
+      {
+        method: 'PUT',
+        headers,
+        body: Buffer.from(input.archive),
+      },
+      {
+        timeoutMs: options?.timeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS,
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      },
+    )
+    if (!response.ok) {
+      throw await this.parseErrorResponse(response, false)
+    }
+    return (await response.json()) as DaemonUploadArchiveResult
+  }
+
+  async downloadRaw(
+    target: CloudComputerTarget,
+    sessionId: string,
+    path: string,
+    options: CloudComputerRequestOptions & {
+      readonly autoArchive?: boolean
+      readonly exclude?: readonly string[]
+    } = {},
+  ): Promise<DaemonDownloadRawResult> {
+    const params = new URLSearchParams()
+    params.set('path', path)
+    if (options.autoArchive !== false) {
+      params.set('autoArchive', '1')
+    }
+    if (options.exclude) {
+      for (const item of options.exclude) {
+        if (item.trim() !== '') params.append('exclude', item)
+      }
+    }
+    const url = joinDaemonUrl(
+      target.baseUrl,
+      `/v1/sessions/${encodeURIComponent(sessionId)}/files/raw?${params.toString()}`,
+    )
+    const response = await this.fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${target.accessToken}`,
+          accept: 'application/octet-stream, application/gzip, */*',
+        },
+      },
+      {
+        timeoutMs: options.timeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      },
+    )
+    if (!response.ok) {
+      throw await this.parseErrorResponse(response, false)
+    }
+    const data = Buffer.from(await response.arrayBuffer())
+    const kind = response.headers.get('x-cc-entry-kind')
+    const rawResolvedPath = response.headers.get('x-cc-resolved-path')
+    const resolvedPath = rawResolvedPath ? safeDecodeHeader(rawResolvedPath) : path
+    if (kind === 'directory' || response.headers.get('content-type')?.includes('application/gzip')) {
+      const filesPacked = Number.parseInt(response.headers.get('x-cc-files-packed') ?? '0', 10)
+      const totalBytes = Number.parseInt(response.headers.get('x-cc-total-bytes') ?? String(data.byteLength), 10)
+      return {
+        kind: 'directory',
+        path: resolvedPath,
+        archive: data,
+        filesPacked: Number.isFinite(filesPacked) ? filesPacked : 0,
+        totalBytes: Number.isFinite(totalBytes) ? totalBytes : data.byteLength,
+      }
+    }
+    const modeHeader = response.headers.get('x-cc-file-mode')
+    const parsedMode = modeHeader && /^[0-7]{3,4}$/u.test(modeHeader.trim())
+      ? Number.parseInt(modeHeader.trim(), 8)
+      : 0o644
+    return {
+      kind: 'file',
+      path: resolvedPath,
+      data,
+      size: data.byteLength,
+      mode: parsedMode,
+    }
+  }
+
   async listSnapshots(
     target: CloudComputerTarget,
     options?: CloudComputerRequestOptions,
@@ -822,4 +1002,23 @@ function joinDaemonUrl(baseUrl: string, path: string): string {
   const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl
   const normalizedPath = path.startsWith('/') ? path : `/${path}`
   return `${normalizedBase}${normalizedPath}`
+}
+
+function buildActorHeaders(actor: DaemonActorPayload): Record<string, string> {
+  return {
+    'x-cc-actor-type': actor.actorType,
+    'x-cc-actor-id': encodeURIComponent(actor.actorId),
+    'x-cc-actor-label': encodeURIComponent(actor.actorLabel),
+    ...(actor.expectedRevision !== undefined
+      ? { 'x-cc-expected-revision': String(actor.expectedRevision) }
+      : {}),
+  }
+}
+
+function safeDecodeHeader(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
 }
