@@ -15,7 +15,7 @@ import { isWindowsBatchCommand } from './process-utils.js'
 import { detectBinary, emptyCatalog, isRecord, streamRpcRequest, usageChunk } from './rpc-driver-utils.js'
 import { acpToolStatusFields, firstToolText, isToolRecord, serializeToolValue } from './tool-observation.js'
 import { buildAcpPromptBlocks } from './attachment-utils.js'
-import { acpBridgeMcpServers, connectorToken, teamBridgeToken } from '../cli-bridge/injections.js'
+import { acpBridgeMcpServers, connectorToken, cuaToken, teamBridgeToken } from '../cli-bridge/injections.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
 import { reasoningText } from './reasoning-content.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest } from './acp-elicitation.js'
@@ -540,7 +540,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
   }
 
   private async getSession(input: CodingNsCliTurnInput, command: string, args: readonly string[]): Promise<AcpSession> {
-    const argsKey = JSON.stringify([args, connectorToken(input.sessionId)])
+    const argsKey = JSON.stringify([args, connectorToken(input.sessionId), cuaToken(input.sessionId)])
     const previous = this.sessions.get(input.sessionId)
     const teamToken = teamBridgeToken(input.sessionId)
     if (previous !== undefined && previous.cwd === input.cwd && previous.argsKey === argsKey && previous.teamToken === teamToken && !previous.rpc.isClosed) {

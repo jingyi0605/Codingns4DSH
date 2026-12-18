@@ -12,6 +12,7 @@ import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
 import { getAgentRoleBridge } from './agent-role-bridge-holder.js'
 import { CONNECTOR_GUIDANCE, CONNECTOR_TOOLS } from './connector-tools.js'
+import { CUA_GUIDANCE, CUA_TOOLS } from './cua-tools.js'
 import { ALL_AGENT_ROLE_TOOL_NAMES, AGENT_ROLE_TOOL_NAMES } from '../../shared/contracts/agent-role.js'
 import { CLOUD_COMPUTER_TOOL_NAMES } from '../../shared/contracts/cloud-computer.js'
 import {
@@ -106,6 +107,10 @@ export function connectorToken(sessionId: string): string | undefined {
   return getSubagentBridge()?.connectors?.token(sessionId)
 }
 
+export function cuaToken(sessionId: string): string | undefined {
+  return getSubagentBridge()?.cua?.token(sessionId)
+}
+
 /** Runtime-only fingerprint for invalidating provider processes with stale Team tools. */
 export function teamBridgeToken(sessionId: string): string | undefined {
   return subagentBridgeActive(sessionId) ? getSubagentBridge()?.teamSession?.(sessionId)?.token : undefined
@@ -113,7 +118,7 @@ export function teamBridgeToken(sessionId: string): string | undefined {
 
 /** command-code：`--mod` 每次运行加载托管 mod。 */
 export function commandCodeBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId) && !connectorToken(sessionId)) return []
+  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId) && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
   return ['--mod', COMMAND_CODE_MOD_PATH]
 }
 
@@ -139,9 +144,10 @@ export function piBridgeArgs(sessionId: string): readonly string[] {
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId)) return []
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
   const guidanceParts: string[] = []
   if (connectorToken(sessionId)) guidanceParts.push(CONNECTOR_GUIDANCE)
+  if (cuaToken(sessionId)) guidanceParts.push(CUA_GUIDANCE)
   if (subagentActive) {
     const toolName = teamBridgeToken(sessionId)
       ? 'agent_team'
@@ -198,6 +204,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   const config = JSON.stringify({ mcpServers: { codingns: mcpServerConfig(env) } })
   const guidanceParts: string[] = []
   if (env.CODINGNS_CONNECTOR_TOKEN) guidanceParts.push(CONNECTOR_GUIDANCE)
+  if (env.CODINGNS_CUA_TOKEN) guidanceParts.push(CUA_GUIDANCE)
   if (subagentActive) {
     guidanceParts.push(bridgeSessionGuidance(sessionId, 'mcp__codingns__agent_subagent'))
   }
@@ -228,6 +235,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
       includePeerWorkspace: peerWorkspaceActive,
       includeAgentRoles: agentRolesActive,
       includeConnectors: !!env.CODINGNS_CONNECTOR_TOKEN,
+      includeCua: !!env.CODINGNS_CUA_TOKEN,
     }),
     ...(disallowedTools.length > 0 ? ['--disallowedTools', ...disallowedTools] : []),
   ]
@@ -242,6 +250,7 @@ export function claudeAllowedBridgeTools(
     readonly includePeerWorkspace?: boolean
     readonly includeAgentRoles?: boolean
     readonly includeConnectors?: boolean
+    readonly includeCua?: boolean
   },
 ): string {
   const includeSubagent = options?.includeSubagent ?? true
@@ -250,6 +259,7 @@ export function claudeAllowedBridgeTools(
   const includeAgentRoles = options?.includeAgentRoles ?? (getAgentRoleBridge() !== undefined)
   const tools: string[] = []
   if (options?.includeConnectors) tools.push(...CONNECTOR_TOOLS.map(tool => 'mcp__codingns__' + tool.name))
+  if (options?.includeCua) tools.push(...CUA_TOOLS.map(tool => 'mcp__codingns__' + tool.name))
   if (includeSubagent) {
     tools.push(
       team ? 'mcp__codingns__agent_team' : 'mcp__codingns__agent_subagent',
@@ -287,9 +297,10 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId)) return undefined
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return undefined
   const parts: string[] = []
   if (connectorToken(sessionId)) parts.push(CONNECTOR_GUIDANCE)
+  if (cuaToken(sessionId)) parts.push(CUA_GUIDANCE)
   if (subagentActive) parts.push(sessionGuidance(sessionId, 'codingns.agent_subagent', CODEX_WEB_FAILURE_GUIDANCE))
   if (cloudActive) parts.push(cloudComputerGuidance('codingns.'))
   if (peerWorkspaceActive) {
@@ -396,8 +407,8 @@ export function openCodeBridgeMcpConfig(sessionId: string, adapterId: string): {
       type: 'local',
       command: [process.execPath, MCP_ENTRY_PATH],
       environment: env,
-      // read/wait 可能等待 DSH 子会话完成；不能沿用 OpenCode 的短 MCP 默认超时。
-      timeout: { execution: 260_000 },
+      // read/wait 或 CUA 程序与审批可能耗时较长；不能沿用 OpenCode 的短 MCP 默认超时。
+      timeout: { execution: env.CODINGNS_CUA_TOKEN ? 600_000 : 260_000 },
     },
   }
 }
@@ -560,8 +571,9 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
   const connector = connectorToken(sessionId)
+  const cua = cuaToken(sessionId)
   const sharedBridge = subagentActive || cloudActive || peerWorkspaceActive || agentRolesActive
-  if (runtime === undefined || (!sharedBridge && !connector) || sessionId.trim() === '') return undefined
+  if (runtime === undefined || (!sharedBridge && !connector && !cua) || sessionId.trim() === '') return undefined
   const child = subagentActive && isSubagentChildSession(sessionId)
   const team = subagentActive ? runtime.teamSession?.(sessionId) : undefined
   return {
@@ -571,8 +583,10 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
     ...(agentRolesActive ? { [AGENT_ROLES_MARKER]: '1' } : {}),
     ...(connector ? { CODINGNS_CONNECTOR_TOKEN: connector } : {}),
     ...(connector && adapterId === 'command-code' ? { CODINGNS_CONNECTOR_SCHEMAS: JSON.stringify(CONNECTOR_TOOLS) } : {}),
+    ...(cua ? { CODINGNS_CUA_TOKEN: cua } : {}),
+    ...(cua && adapterId === 'command-code' ? { CODINGNS_CUA_SCHEMAS: JSON.stringify(CUA_TOOLS) } : {}),
     CODINGNS_BRIDGE_URL: runtime.baseUrl,
-    CODINGNS_BRIDGE_TOKEN: sharedBridge ? team?.token ?? runtime.token : connector!,
+    CODINGNS_BRIDGE_TOKEN: sharedBridge ? team?.token ?? runtime.token : (connector ?? cua!),
     CODINGNS_DSH_SESSION_ID: sessionId,
     CODINGNS_ADAPTER_ID: adapterId,
     ...(team ? {

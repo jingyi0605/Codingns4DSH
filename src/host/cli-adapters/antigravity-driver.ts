@@ -19,8 +19,9 @@ import { normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
-import { antigravityTurnDelegationMode, connectorToken, subagentBridgeActive } from '../cli-bridge/injections.js'
+import { antigravityTurnDelegationMode, connectorToken, cuaToken, subagentBridgeActive } from '../cli-bridge/injections.js'
 import { CONNECTOR_GUIDANCE } from '../cli-bridge/connector-tools.js'
+import { CUA_GUIDANCE } from '../cli-bridge/cua-tools.js'
 import { AntigravityPlanTracker } from './antigravity-plan.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
@@ -316,7 +317,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const canUseMagpieStream = magpie !== null && modelId?.startsWith('magpie/') === true
       && nativeMode === 'full-access' && antigravityPermissionMode(input.permission) === null
     const useAcp = hasImage || (nativeMode !== undefined && !canUseMagpieStream)
-      || (magpie === null && !!connectorToken(input.sessionId))
+      || (magpie === null && (!!connectorToken(input.sessionId) || !!cuaToken(input.sessionId)))
     const bridgeActive = subagentBridgeActive(input.sessionId)
     if ((!bridgeActive || !useAcp) && antigravityTurnDelegationMode(input.sessionId, input.messages) !== undefined) {
       if (!bridgeActive) {
@@ -408,10 +409,14 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const attachments = input.attachments ?? []
     // 图片内联；普通文件保持与 stream-json 相同的 @路径 引用，避免改变文件读取行为。
     const prompt = promptWithAttachmentPaths(input.prompt, attachments.filter((attachment) => attachment.kind !== 'image'), input.translationLanguage)
+    const bridgeGuidances = [
+      ...(connectorToken(input.sessionId) ? [CONNECTOR_GUIDANCE] : []),
+      ...(cuaToken(input.sessionId) ? [CUA_GUIDANCE] : []),
+    ]
     const acpInput: AntigravityTurnInput = {
       ...input,
-      prompt: connectorToken(input.sessionId)
-        ? CONNECTOR_GUIDANCE + ' Use call_mcp_tool with ServerName "codingns" and the corresponding ToolName.\n\n' + prompt
+      prompt: bridgeGuidances.length > 0
+        ? bridgeGuidances.join(' ') + ' Use call_mcp_tool with ServerName "codingns" and the corresponding ToolName.\n\n' + prompt
         : prompt,
       attachments: attachments.filter((attachment) => attachment.kind === 'image'),
       acpAddDirectories: [...new Set(attachments.filter((attachment) => attachment.kind !== 'image').map((attachment) => dirname(attachment.path)))],

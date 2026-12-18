@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { CONNECTOR_TOOLS, requestConnector } from './connector-tools.js'
+import { CUA_TOOLS, requestCua } from './cua-tools.js'
 import { AGENT_ROLE_TOOL_SCHEMAS } from '../../shared/contracts/agent-role.js'
 import { PEER_WORKSPACE_TOOL_SCHEMAS } from '../../shared/contracts/cross-host-agent.js'
 
@@ -19,7 +20,10 @@ export interface PiTypeBoxApi {
 }
 
 export interface PiBridgeToolResult {
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  readonly content: readonly (
+    | { readonly type: 'text'; readonly text: string }
+    | { readonly type: 'image'; readonly data: string; readonly mimeType: string }
+  )[]
   readonly details: undefined
   readonly isError?: boolean
 }
@@ -65,6 +69,7 @@ const BRIDGE_ENV_KEYS = [
   'CODINGNS_PEER_WORKSPACE_ENABLED',
   'CODINGNS_AGENT_ROLES_ENABLED',
   'CODINGNS_CONNECTOR_TOKEN',
+  'CODINGNS_CUA_TOKEN',
   'CODINGNS_BRIDGE_URL',
   'CODINGNS_BRIDGE_TOKEN',
   'CODINGNS_DSH_SESSION_ID',
@@ -103,7 +108,8 @@ export function createPiBridgeExtension(
   const hasPeerWorkspace = environment.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const hasAgentRoles = environment.CODINGNS_AGENT_ROLES_ENABLED === '1'
   const connector = environment.CODINGNS_CONNECTOR_TOKEN
-  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !connector)
+  const cua = environment.CODINGNS_CUA_TOKEN
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !connector && !cua)
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
@@ -166,6 +172,13 @@ export function createPiBridgeExtension(
     for (const { name, description, inputSchema } of CONNECTOR_TOOLS) {
       pi.registerTool({ name, description, label: name, exposure: 'direct', parameters: inputSchema,
         execute: async (_, input, signal) => ({ ...await requestConnector(fetcher, baseUrl, connector, name, input, signal), details: undefined }),
+      })
+    }
+  }
+  if (cua) {
+    for (const { name, description, inputSchema } of CUA_TOOLS) {
+      pi.registerTool({ name, description, label: name, exposure: 'direct', parameters: inputSchema,
+        execute: async (_, input, signal) => ({ ...await requestCua(fetcher, baseUrl, cua, name, input, signal), details: undefined }),
       })
     }
   }

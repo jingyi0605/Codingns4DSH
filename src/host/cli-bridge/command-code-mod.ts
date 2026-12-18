@@ -32,7 +32,10 @@ interface ToolModuleLike {
   }
   readonly run: (context: { readonly input: unknown }) => Promise<{
     readonly ok: boolean
-    readonly content?: readonly { readonly type: 'text'; readonly text: string }[]
+    readonly content?: readonly (
+      | { readonly type: 'text'; readonly text: string }
+      | { readonly type: 'image'; readonly data: string; readonly mimeType: string }
+    )[]
     readonly error?: string
   }>
 }
@@ -59,7 +62,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const peerWorkspaceEnabled = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const agentRolesEnabled = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
   const connector = process.env.CODINGNS_CONNECTOR_TOKEN
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !connector)
+  const cua = process.env.CODINGNS_CUA_TOKEN
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !connector && !cua)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -99,7 +103,41 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
       })
     }
   }
-  if (connector && !subagentBridgeEnabled && nativeAgentDisabled) {
+  if (cua && bridgeConfigured) {
+    const schemas = JSON.parse(process.env.CODINGNS_CUA_SCHEMAS ?? '[]') as {
+      name: string; description: string; inputSchema: Record<string, unknown>
+    }[]
+    for (const { name, description, inputSchema } of schemas) {
+      cmd.addTool?.({
+        schema: { name, description, input_schema: inputSchema },
+        run: async ({ input }) => {
+          try {
+            const response = await fetch(baseUrl + '/v1/cua', {
+              method: 'POST', headers: { authorization: 'Bearer ' + cua, 'content-type': 'application/json' },
+              body: JSON.stringify({ toolName: name, args: input ?? {} }), signal: AbortSignal.timeout(600_000),
+            })
+            const result = await response.json() as { ok?: boolean; content?: { type: string; text?: string; data?: string; mimeType?: string }[] }
+            const blocks = Array.isArray(result.content) ? result.content : []
+            if (!response.ok || !result.ok) {
+              const message = blocks.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
+              return { ok: false, error: message || 'DSH Computer Use unavailable.' }
+            }
+            const content: ({ readonly type: 'text'; readonly text: string } | { readonly type: 'image'; readonly data: string; readonly mimeType: string })[] = []
+            for (const b of blocks) {
+              if (b.type === 'text' && typeof b.text === 'string') content.push({ type: 'text', text: b.text })
+              else if (b.type === 'image' && typeof b.data === 'string' && typeof b.mimeType === 'string') {
+                content.push({ type: 'image', data: b.data, mimeType: b.mimeType })
+              }
+            }
+            return { ok: true, content: content.length > 0 ? content : [{ type: 'text', text: 'Completed without output.' }] }
+          } catch {
+            return { ok: false, error: 'DSH Computer Use result unavailable. Verify the desktop state before retrying.' }
+          }
+        },
+      })
+    }
+  }
+  if ((connector || cua) && !subagentBridgeEnabled && nativeAgentDisabled) {
     cmd.hooks({
       onSessionStart: () => {
         if (cmd.getActiveTools && cmd.setActiveTools) cmd.setActiveTools(cmd.getActiveTools().filter(name => !['agent', 'agent_output'].includes(name)))
