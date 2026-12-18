@@ -2418,7 +2418,8 @@ function resolveParentAdapter(
   lastUsedProvider?: string,
   preferSelectedExternal = false,
 ): string {
-  if (session.teamId) return session.adapterId
+  // 外部子代理的目标由委派指定，宿主继承的父模型不能覆盖该绑定。
+  if (session.teamId || (session.origin === 'subagent' && session.adapterId !== 'dsh')) return session.adapterId
   const selected = fromCliProviderId(providerId)
   if (providerId !== undefined && selected === undefined) return 'dsh'
   if (preferSelectedExternal && selected !== undefined && registry.isEnabled(selected)) return selected

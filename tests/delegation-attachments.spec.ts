@@ -756,6 +756,51 @@ for (const { adapterId, model, reasoningEffort, saved } of [
   })
 }
 
+test('DSH freezes the child model before pre-step, including concurrent Codex children and cold resumes', async () => {
+  const { features, getAgent, hooks, inputs, modelSelections, registry } = await startHarness()
+  const inherited = { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }
+  const parentSessionId = 'native-lead'
+  modelSelections.set(parentSessionId, inherited)
+  const dispose = registerNativeTeamSubagentProviders({ registerProvider() {} }, { dshContext: {
+    get: (name: string) => name === 'agents' ? { get: getAgent } : undefined,
+    on: (name: string, handler: (...args: any[]) => void) => { hooks.set(name, handler) },
+  } as never })
+  try {
+    const start = hooks.get('subagent/start')!
+    const launch = (id: string, model?: string) => enqueueTeamSubagentSelection(parentSessionId, 'codex', model, async () => {
+      modelSelections.set(id, inherited)
+      start({ id, parentSessionId, provider: 'codingns-external-codex', local: true })
+    })
+    await Promise.all([launch('child-default'), launch('child-selected', 'gpt-6.3-astra')])
+    modelSelections.set('child-selected', inherited)
+    start({ id: 'child-selected', parentSessionId, provider: 'codingns-external-codex', local: true })
+    for (const sessionId of ['child-default', 'child-selected']) {
+      const agent = getAgent(sessionId)
+      const modelSelection = agent.model.current()!
+      const messages = [{ role: 'user', content: 'Check route' }]
+      await hooks.get('agent/pre-step')!({ agent, messages, step: 1, modelSelection }, async () => ({ kind: 'enter', messages }))
+      await collect(hooks.get('llm/stream')!({ sessionId, messages, ...modelSelection }, async function* () {
+        assert.fail('Codex child reached the inherited native provider')
+      }))
+      assert.deepEqual(modelSelection, { provider: 'codingns-cli-codex', model: sessionId === 'child-default' ? 'provider-default' : 'gpt-6.3-astra' })
+      assert.equal(registry.getSession(sessionId).adapterId, 'codex')
+    }
+    // Older hosts may pass a stale native snapshot even after the child is bound.
+    await collect(hooks.get('llm/stream')!({
+      sessionId: 'child-selected', messages: [{ role: 'user', content: 'Follow up' }], ...inherited,
+    }, async function* () { assert.fail('stale parent snapshot replaced the child binding') }))
+    assert.deepEqual(inputs.map(input => input.adapterId), ['codex', 'codex', 'codex'])
+    assert.equal(inputs.at(-1)?.modelId, 'gpt-6.3-astra')
+    modelSelections.set('native-child', inherited)
+    start({ id: 'native-child', parentSessionId, provider: 'spawn', local: true })
+    assert.deepEqual(modelSelections.get('native-child'), inherited)
+    assert.deepEqual(modelSelections.get(parentSessionId), inherited)
+  } finally {
+    dispose()
+    await features.disable('cliAdapters')
+  }
+})
+
 test('pre-step preserves the live native selection for rewritten delegation over a saved Codex binding', async () => {
   const { features, getAgent, hooks, inputs, modelSelections, registry } = await startHarness()
   const sessionId = 'rewritten-delegation-live-native'

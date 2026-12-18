@@ -3,6 +3,7 @@ import { supportsFlatSubagentActivation } from '../../dsh-capabilities/host/suba
 import type { DshSubagentStartService } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 export { hasNativeSubagentStart, startNativeSubagent, type NativeSubagentStart, type NativeSubagentStartSpec } from '../../dsh-capabilities/host/subagent-activation-adapter.js'
 import { DELEGATION_TARGET_IDS } from '../../shared/delegation-targets.js'
+import { toCliProviderId } from '../../shared/cli-provider-route.js'
 import { deriveChildNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import type { SessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import type { CodingNsHostServices } from '../features/types.js'
@@ -183,16 +184,33 @@ export function registerNativeTeamSubagentProviders(
       const adapterId = parseExternalTeamProvider(info.provider)
       if (adapterId === undefined) return
       const registry = getAdapterRegistry()
-      if (registry === undefined || registry.getSession(info.id)?.adapterId === adapterId) return
+      if (registry === undefined) return
       const parentId = typeof info.parentSessionId === 'string' && info.parentSessionId.trim() !== '' ? info.parentSessionId.trim() : ''
       if (parentId === '') return
-      const bound = bindExternalSubagentSession({
+      const bound = registry.getSession(info.id).adapterId !== adapterId && bindExternalSubagentSession({
         adapterId,
         childSessionId: info.id,
         parentId,
         parentSession: readParentSession(options.dshContext, parentId),
         dshContext: options.dshContext,
       })
+      // RC.2 在 agent/pre-step 前就读取 model.current()。agent/created 又早于
+      // subagent/start，必须在首条消息入队前同步更新子 Agent，冷恢复也一样。
+      const agents = dshContext.get?.('agents') as {
+        get?(id: string): { model?: {
+          current?(): { provider?: string; model?: string; reasoningEffort?: string } | undefined
+          select?(selection: { provider: string; model: string }): void
+        } } | undefined
+      } | undefined
+      const owner = agents?.get?.(info.id)?.model
+      if (typeof owner?.select === 'function') {
+        const provider = toCliProviderId(adapterId)
+        const model = registry.getSession(info.id).modelId?.trim() || 'provider-default'
+        const current = owner.current?.()
+        if (current?.provider !== provider || current.model !== model || current.reasoningEffort !== undefined) {
+          owner.select({ provider, model })
+        }
+      }
       if (bound) void registry.flushSessionBindings().catch(() => undefined)
     }, { global: true })
     if (typeof stopStart === 'function') disposers.push(stopStart)
