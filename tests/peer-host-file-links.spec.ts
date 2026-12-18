@@ -33,9 +33,28 @@ test('截图路径在 Windows 下确实解析成错误文件，规范后与文�
   assert.deepEqual(normalizePeerHostFileLocation('docs/说明.md:9', '\\\\server\\share'), { path: 'docs/说明.md', line: 9 })
 })
 
-test('POSIX 与未知平台保留冒号文件名，Windows 普通路径及非法位置不被截断', () => {
+test('工作区元数据缺失时，带前导斜杠的 Codex 盘符链接仍能打开', () => {
+  const opened: Array<{ address: string; options?: unknown }> = []
+  const sidebar = {
+    openResource(address: string, options?: unknown) { opened.push({ address, options }) },
+  }
+  const restore = installSessionFileLinkRouting({ get: () => sidebar }, () => undefined)!
+  try {
+    sidebar.openResource(sessionFileAddress('local-session', `/${filePath}`))
+    sidebar.openResource(sessionFileAddress('local-session', linkPath))
+    assert.deepEqual(opened, [{ address: sessionFileAddress('local-session', filePath), options: undefined }, {
+      address: sessionFileAddress('local-session', filePath),
+      options: { params: { line: 170 } },
+    }])
+  } finally { restore() }
+})
+
+test('POSIX 与未知平台的普通路径保留冒号文件名，Windows 非法位置不被截断', () => {
   for (const path of [linkPath, '/repo/report:170', 'report.md:8', 'C:/repo/file.md']) {
-    for (const workspace of ['/repo', undefined]) assert.deepEqual(normalizePeerHostFileLocation(path, workspace), { path })
+    assert.deepEqual(normalizePeerHostFileLocation(path, '/repo'), { path })
+  }
+  for (const path of ['/repo/report:170', 'report.md:8', 'C:/repo/file.md', '//server/share/file:8']) {
+    assert.deepEqual(normalizePeerHostFileLocation(path, undefined), { path })
   }
   for (const path of ['C:/repo/file.md', 'docs/file:0', 'docs/file:0:8', 'docs/file:2:0', 'docs/file:9007199254740992', 'docs/file:2:9007199254740992']) {
     assert.deepEqual(normalizePeerHostFileLocation(path, root), { path })
@@ -61,8 +80,8 @@ test('原生资源入口保留虚拟会话、行号、放置参数与查询片�
     assert.equal(calls[1]?.owner, 'other-owner')
     assert.deepEqual(calls[1]?.options, { kind: 'file', params: { line: 12 } })
     for (const untouched of [
-      sessionFileAddress('local-session' as never, linkPath),
-      sessionFileAddress(sessionId('peer-b') as never, linkPath),
+      sessionFileAddress('local-session' as never, 'docs/normal.md:170'),
+      sessionFileAddress(sessionId('peer-b') as never, 'docs/normal.md:170'),
       sessionFileAddress(sessionId('peer-a') as never, 'docs/normal.md'),
       'dsh-resource://file/absolute/C:/file.md:170',
       'dsh-resource://file/session/%invalid/file.md',
