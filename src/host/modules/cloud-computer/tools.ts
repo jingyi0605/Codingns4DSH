@@ -27,6 +27,7 @@ export interface CloudComputerToolSchemaDescriptor {
 export interface CloudComputerToolCallerContext {
   readonly dshSessionId: string
   readonly actorLabel?: string
+  readonly workspaceDir?: string
   readonly includeBase64?: boolean
   readonly artifactRoot?: string
   readonly signal?: AbortSignal
@@ -49,7 +50,7 @@ export const CLOUD_COMPUTER_TOOL_SCHEMAS: readonly CloudComputerToolSchemaDescri
   {
     name: CLOUD_COMPUTER_TOOL_NAMES.MANAGE,
     description:
-      'Manage Cloud Computers, desktop sessions, exclusive session locks, and workspace files (/workspace). Actions: list_computers, list_sessions, create_session, lock_status, acquire_lock, release_lock, list_files, read_file, write_file. Omit computerId/desktopSessionId to use the DSH session binding or default computer/session.',
+      'Manage Cloud Computers, desktop sessions, exclusive session locks, and workspace files (/workspace). Actions: list_computers, list_sessions, create_session, lock_status, acquire_lock, release_lock, list_files, read_file, write_file, upload_file, download_file. Use upload_file/download_file to transfer local files, binaries, or entire directories directly between the Host disk and Cloud Computer /workspace (streaming tar.gz automatically for directories; never base64-chunk files through write_file or terminal). Omit computerId/desktopSessionId to use the DSH session binding or default computer/session.',
     parameters: {
       type: 'object',
       properties: {
@@ -60,8 +61,15 @@ export const CLOUD_COMPUTER_TOOL_SCHEMAS: readonly CloudComputerToolSchemaDescri
         width: { type: 'number', description: 'Desktop width for create_session.' },
         height: { type: 'number', description: 'Desktop height for create_session.' },
         cwd: { type: 'string', description: 'Initial working directory for create_session.' },
-        path: { type: 'string', description: 'Workspace-relative file or directory path for list_files/read_file/write_file.' },
-        content: { type: 'string', description: 'UTF-8 file content for write_file.' },
+        path: { type: 'string', description: 'Workspace-relative path inside Cloud Computer /workspace for list_files/read_file/write_file/upload_file/download_file (optional for upload_file; defaults to basename of localPath).' },
+        localPath: { type: 'string', description: 'Host local file or directory path for upload_file/download_file (absolute, ~/..., or relative to the current workspace).' },
+        content: { type: 'string', description: 'UTF-8 text content for write_file.' },
+        exclude: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional glob or segment patterns to skip when transferring a directory (e.g. [".git", "node_modules", "*.log"]).',
+        },
+        overwrite: { type: 'boolean', description: 'Whether download_file may overwrite an existing local file (defaults to true).' },
         expectedRevision: { type: 'number', description: 'Optional expected lock revision for optimistic concurrency.' },
       },
       required: ['action'],
@@ -219,6 +227,8 @@ export async function executeCloudComputerTool(
           ...actor,
           ...(computerId !== undefined ? { computerId } : {}),
           ...(desktopSessionId !== undefined ? { desktopSessionId } : {}),
+          ...(caller.workspaceDir !== undefined ? { workspaceDir: caller.workspaceDir } : {}),
+          ...(caller.signal !== undefined ? { signal: caller.signal } : {}),
         })
         break
 
@@ -282,7 +292,7 @@ export async function executeCloudComputerTool(
           ...(error.lock !== undefined ? { lock: error.lock } : {}),
           message:
             `Desktop session is locked (${mode}) by ${holder} until ${expiresAt}. ` +
-            'Read-only operations (screenshot, snapshot, find, console_messages, list_files, read_file, pty_read, clipboard_read) remain available, ' +
+            'Read-only operations (screenshot, snapshot, find, console_messages, list_files, read_file, download_file, pty_read, clipboard_read) remain available, ' +
             'or you can create/switch to another desktop session with computer_manage(create_session) or retry after the holder releases control.',
         }
       }
@@ -314,6 +324,8 @@ async function executeManageTool(
     readonly expectedRevision?: number
     readonly computerId?: string
     readonly desktopSessionId?: string
+    readonly workspaceDir?: string
+    readonly signal?: AbortSignal
   },
 ): Promise<CloudComputerToolExecutionResult> {
   const action = String(args.action ?? '') as ComputerManageAction
@@ -452,6 +464,95 @@ async function executeManageTool(
         bytesWritten: res.bytesWritten,
         lock: res.lock,
         message: `Wrote ${res.bytesWritten} bytes to "${res.path}".`,
+      }
+    }
+    case 'upload_file': {
+      const localPath = optionalString(args.localPath)
+      if (!localPath) {
+        return {
+          ok: false,
+          action,
+          error_code: CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+          message: 'localPath is required for upload_file',
+        }
+      }
+      const remotePath = optionalString(args.path)
+      const exclude = Array.isArray(args.exclude)
+        ? args.exclude.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        : undefined
+      const res = await service.uploadFile({
+        ...ctx,
+        localPath,
+        ...(remotePath !== undefined ? { path: remotePath } : {}),
+        ...(exclude !== undefined && exclude.length > 0 ? { exclude } : {}),
+      })
+      return {
+        ok: true,
+        action,
+        computerId: res.computerId,
+        desktopSessionId: res.desktopSessionId,
+        kind: res.kind,
+        localPath: res.localPath,
+        path: res.path,
+        bytesTransferred: res.bytesTransferred,
+        filesTransferred: res.filesTransferred,
+        ...(res.archiveBytes !== undefined ? { archiveBytes: res.archiveBytes } : {}),
+        ...(res.sha256 !== undefined ? { sha256: res.sha256 } : {}),
+        transferMode: res.transferMode,
+        lock: res.lock,
+        message:
+          res.kind === 'directory'
+            ? `Uploaded directory "${res.localPath}" (${res.filesTransferred} files, ${res.bytesTransferred} bytes) to "/workspace/${res.path === '.' ? '' : res.path}".`
+            : `Uploaded file "${res.localPath}" (${res.bytesTransferred} bytes) to "/workspace/${res.path}".`,
+      }
+    }
+    case 'download_file': {
+      const remotePath = optionalString(args.path)
+      if (!remotePath) {
+        return {
+          ok: false,
+          action,
+          error_code: CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+          message: 'path is required for download_file',
+        }
+      }
+      const localPath = optionalString(args.localPath)
+      if (!localPath) {
+        return {
+          ok: false,
+          action,
+          error_code: CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+          message: 'localPath is required for download_file',
+        }
+      }
+      const exclude = Array.isArray(args.exclude)
+        ? args.exclude.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        : undefined
+      const overwrite = typeof args.overwrite === 'boolean' ? args.overwrite : undefined
+      const res = await service.downloadFile({
+        ...ctx,
+        path: remotePath,
+        localPath,
+        ...(exclude !== undefined && exclude.length > 0 ? { exclude } : {}),
+        ...(overwrite !== undefined ? { overwrite } : {}),
+      })
+      return {
+        ok: true,
+        action,
+        computerId: res.computerId,
+        desktopSessionId: res.desktopSessionId,
+        kind: res.kind,
+        localPath: res.localPath,
+        path: res.path,
+        bytesTransferred: res.bytesTransferred,
+        filesTransferred: res.filesTransferred,
+        ...(res.archiveBytes !== undefined ? { archiveBytes: res.archiveBytes } : {}),
+        ...(res.sha256 !== undefined ? { sha256: res.sha256 } : {}),
+        transferMode: res.transferMode,
+        message:
+          res.kind === 'directory'
+            ? `Downloaded directory "/workspace/${res.path === '.' ? '' : res.path}" (${res.filesTransferred} files, ${res.bytesTransferred} bytes) to "${res.localPath}".`
+            : `Downloaded file "/workspace/${res.path}" (${res.bytesTransferred} bytes) to "${res.localPath}".`,
       }
     }
     default:
@@ -849,6 +950,7 @@ export function createNativeCloudComputerTools(
   options: {
     readonly artifactRoot?: string
     readonly resolveActorLabel?: (dshSessionId: string, agent: unknown) => string
+    readonly resolveWorkspaceDir?: (dshSessionId: string, agent: unknown) => string | undefined
   } = {},
 ): readonly Record<string, unknown>[] {
   return CLOUD_COMPUTER_TOOL_SCHEMAS.map((schema) => ({
@@ -869,9 +971,11 @@ export function createNativeCloudComputerTools(
       }
       const actorLabel = options.resolveActorLabel?.(dshSessionId, exec.agent)
         ?? `DSH Agent`
+      const workspaceDir = options.resolveWorkspaceDir?.(dshSessionId, exec.agent)
       return executeCloudComputerTool(service, schema.name, args, {
         dshSessionId,
         actorLabel,
+        ...(workspaceDir !== undefined ? { workspaceDir } : {}),
         includeBase64: false,
         ...(options.artifactRoot !== undefined ? { artifactRoot: options.artifactRoot } : {}),
         ...(exec.signal !== undefined ? { signal: exec.signal } : {}),

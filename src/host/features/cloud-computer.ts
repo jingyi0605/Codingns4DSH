@@ -117,6 +117,29 @@ export function createCloudComputerFeature(
         }
         return undefined
       }
+      const resolveWorkspaceDir = (dshSessionId: string, agentHint?: unknown): string | undefined => {
+        const fromHint = extractWorkspacePath(agentHint)
+        if (fromHint !== undefined) return fromHint
+        try {
+          const nativeFromBridge = context.services.nativeSessions?.get(dshSessionId)
+          const fromNativeBridge = extractWorkspacePath(nativeFromBridge)
+          if (fromNativeBridge !== undefined) return fromNativeBridge
+        } catch {
+          // ignore
+        }
+        try {
+          const registry = getAdapterRegistry()
+          const nativeFromReg = registry?.nativeSession(dshSessionId)
+          const fromRegNative = extractWorkspacePath(nativeFromReg)
+          if (fromRegNative !== undefined) return fromRegNative
+          const record = registry?.sessionRecords?.get(dshSessionId)
+          const fromRecord = extractWorkspacePath(record)
+          if (fromRecord !== undefined) return fromRecord
+        } catch {
+          // ignore
+        }
+        return undefined
+      }
       setCloudComputerBridge(async (request) => {
         const registryRecord = (() => {
           try {
@@ -128,10 +151,12 @@ export function createCloudComputerFeature(
         const resolvedAdapterId = request.adapterId ?? registryRecord?.adapterId
         const agentName = formatAgentDisplayName(resolvedAdapterId)
         const workspaceName = resolveWorkspaceName(request.sessionId, registryRecord)
+        const workspaceDir = resolveWorkspaceDir(request.sessionId, registryRecord) ?? request.localCwd
         const actorLabel = formatAgentWorkspaceLabel(agentName, workspaceName)
         return executeCloudComputerTool(service, request.toolName, request.args, {
           dshSessionId: request.sessionId,
           actorLabel,
+          ...(workspaceDir !== undefined ? { workspaceDir } : {}),
           includeBase64: request.includeBase64 === true,
           ...(request.signal !== undefined ? { signal: request.signal } : {}),
         })
@@ -174,6 +199,8 @@ export function createCloudComputerFeature(
           for (const tool of createNativeCloudComputerTools(service, {
             resolveActorLabel: (dshSessionId, agent) =>
               formatAgentWorkspaceLabel('DSH Agent', resolveWorkspaceName(dshSessionId, agent)),
+            resolveWorkspaceDir: (dshSessionId, agent) =>
+              resolveWorkspaceDir(dshSessionId, agent),
           })) {
             const dispose = tools.register(tool)
             if (typeof dispose === 'function') {
@@ -725,6 +752,25 @@ function formatAgentDisplayName(adapterId: string | undefined): string {
 
 function formatAgentWorkspaceLabel(agentName: string, workspaceName: string | undefined): string {
   return workspaceName ? `${agentName}（${workspaceName}）` : agentName
+}
+
+function extractWorkspacePath(source: unknown): string | undefined {
+  if (!isRecord(source)) return undefined
+  const pathCandidates = [
+    source.cwd,
+    source.workspacePath,
+    isRecord(source.workspace) ? source.workspace.path : undefined,
+    isRecord(source.header) ? source.header.cwd : undefined,
+    isRecord(source.header) ? source.header.workspacePath : undefined,
+    isRecord(source.header) && typeof source.header.workspace === 'string' ? source.header.workspace : undefined,
+    isRecord(source.session) ? extractWorkspacePath(source.session) : undefined,
+  ]
+  for (const rawPath of pathCandidates) {
+    if (typeof rawPath === 'string' && rawPath.trim() !== '') {
+      return rawPath.trim()
+    }
+  }
+  return undefined
 }
 
 function extractWorkspaceName(source: unknown): string | undefined {

@@ -491,9 +491,9 @@ async function dispatchRequest(baseUrl: string, token: string, request: BridgeRe
 const CLOUD_COMPUTER_TOOL_SPECS = [
   {
     name: 'computer_manage',
-    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files (use upload_file/download_file to transfer local files, binaries, or directories directly without Base64).',
     properties: {
-      action: { type: 'string', enum: ['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file'] },
+      action: { type: 'string', enum: ['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file', 'upload_file', 'download_file'] },
       computerId: { type: 'string' },
       desktopSessionId: { type: 'string' },
       name: { type: 'string' },
@@ -501,7 +501,10 @@ const CLOUD_COMPUTER_TOOL_SPECS = [
       height: { type: 'number' },
       cwd: { type: 'string' },
       path: { type: 'string' },
+      localPath: { type: 'string' },
       content: { type: 'string' },
+      exclude: { type: 'array', items: { type: 'string' } },
+      overwrite: { type: 'boolean' },
       expectedRevision: { type: 'number' },
     },
   },
@@ -628,7 +631,7 @@ async function runCloudComputerTool(
     const response = await fetch(`${baseUrl}/v1/cloud-computer`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId, adapterId, toolName, args, includeBase64: false }),
+      body: JSON.stringify({ sessionId, adapterId, toolName, args, localCwd: process.cwd(), includeBase64: false }),
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
     })
     const result = await response.json() as { readonly ok?: unknown; readonly message?: unknown; readonly error?: unknown }

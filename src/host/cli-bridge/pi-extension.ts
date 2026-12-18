@@ -451,9 +451,9 @@ function registerPiCloudComputerTools(
     {
       name: 'computer_manage',
       label: 'Computer Manage',
-      description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+      description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files (use upload_file/download_file to transfer local files, binaries, or directories directly without Base64).',
       parameters: type.Object({
-        action: type.Union(['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file'].map((a) => type.Literal(a))),
+        action: type.Union(['list_computers', 'list_sessions', 'create_session', 'lock_status', 'acquire_lock', 'release_lock', 'list_files', 'read_file', 'write_file', 'upload_file', 'download_file'].map((a) => type.Literal(a))),
         computerId: type.Optional(type.String()),
         desktopSessionId: type.Optional(type.String()),
         name: type.Optional(type.String()),
@@ -461,7 +461,10 @@ function registerPiCloudComputerTools(
         height: type.Optional(type.Number()),
         cwd: type.Optional(type.String()),
         path: type.Optional(type.String()),
+        localPath: type.Optional(type.String()),
         content: type.Optional(type.String()),
+        exclude: type.Optional(type.Array(type.String())),
+        overwrite: type.Optional(type.Boolean()),
         expectedRevision: type.Optional(type.Number()),
       }, { additionalProperties: false }),
     },
@@ -578,7 +581,7 @@ async function runCloudComputerTool(
     const response = await fetcher(`${baseUrl}/v1/cloud-computer`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId, adapterId, toolName, args: input, includeBase64: false }),
+      body: JSON.stringify({ sessionId, adapterId, toolName, args: input, localCwd: process.cwd(), includeBase64: false }),
       signal: boundedSignal(signal, DISPATCH_TIMEOUT_MS),
     })
     const payload = await readJsonRecord(response)

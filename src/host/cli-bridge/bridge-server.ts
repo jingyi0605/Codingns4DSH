@@ -351,6 +351,7 @@ async function handleRequest(
     const sessionId = teamSession ?? (typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '')
     const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : ''
     const adapterId = typeof payload.adapterId === 'string' && payload.adapterId.trim() !== '' ? payload.adapterId.trim() : undefined
+    const localCwd = typeof payload.localCwd === 'string' && payload.localCwd.trim() !== '' ? payload.localCwd.trim() : undefined
     const args = typeof payload.args === 'object' && payload.args !== null && !Array.isArray(payload.args)
       ? (payload.args as Record<string, unknown>)
       : {}
@@ -365,6 +366,7 @@ async function handleRequest(
       const result = await handler({
         sessionId,
         ...(adapterId !== undefined ? { adapterId } : {}),
+        ...(localCwd !== undefined ? { localCwd } : {}),
         toolName,
         args,
         includeBase64: payload.includeBase64 === true,

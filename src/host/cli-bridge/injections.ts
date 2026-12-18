@@ -603,7 +603,7 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
 }
 
 export function cloudComputerGuidance(prefix = ''): string {
-  return `When the task asks to use a Cloud Computer (remote desktop, browser, terminal, or workspace files in a Cloud Computer container), use \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.DESKTOP}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.BROWSER}\`, and \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}\`. Write actions acquire an exclusive session lock automatically; if SESSION_LOCKED is returned, inform the user or use read-only actions / another desktop session.`
+  return `When the task asks to use a Cloud Computer (remote desktop, browser, terminal, or workspace files in a Cloud Computer container), use \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.DESKTOP}\`, \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.BROWSER}\`, and \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.TERMINAL}\`. To transfer local files, binaries, or entire directories between the Host and Cloud Computer /workspace, always use \`${prefix}${CLOUD_COMPUTER_TOOL_NAMES.MANAGE}\` with \`action: "upload_file"\` or \`action: "download_file"\` (never base64-encode or chunk files through write_file or terminal). Write actions acquire an exclusive session lock automatically; if SESSION_LOCKED is returned, inform the user or use read-only actions / another desktop session.`
 }
 
 export function peerWorkspaceGuidance(sessionId: string, prefix = ''): string | undefined {

@@ -3,6 +3,7 @@ export interface CloudComputerBridgeRequest {
   readonly adapterId?: string
   readonly toolName: string
   readonly args: Record<string, unknown>
+  readonly localCwd?: string
   readonly includeBase64?: boolean
   readonly signal?: AbortSignal
 }

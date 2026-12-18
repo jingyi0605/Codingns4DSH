@@ -119,7 +119,7 @@ const FETCH_TOOL_DEFINITION = {
 const CLOUD_COMPUTER_TOOLS = [
   {
     name: CLOUD_COMPUTER_TOOL_NAMES.MANAGE,
-    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files.',
+    description: 'Manage Cloud Computers, desktop sessions, exclusive session locks, and /workspace files (including upload_file/download_file for transferring local files, binaries, or entire directories directly without Base64).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -130,8 +130,11 @@ const CLOUD_COMPUTER_TOOLS = [
         width: { type: 'number' },
         height: { type: 'number' },
         cwd: { type: 'string' },
-        path: { type: 'string' },
-        content: { type: 'string' },
+        path: { type: 'string', description: 'Cloud Computer /workspace-relative path (optional for upload_file; defaults to basename of localPath).' },
+        localPath: { type: 'string', description: 'Host local file or directory path for upload_file/download_file (absolute, ~/..., or workspace-relative).' },
+        content: { type: 'string', description: 'UTF-8 text content for write_file.' },
+        exclude: { type: 'array', items: { type: 'string' }, description: 'Optional patterns to skip when transferring a directory (e.g. [".git", "node_modules"]).' },
+        overwrite: { type: 'boolean', description: 'Whether download_file may overwrite an existing local file (default true).' },
         expectedRevision: { type: 'number' },
       },
       required: ['action'],
@@ -440,6 +443,7 @@ async function callCloudComputer(toolName: string, args: Record<string, unknown>
         adapterId: ADAPTER_ID,
         toolName,
         args,
+        localCwd: process.cwd(),
         includeBase64: true,
       }),
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
