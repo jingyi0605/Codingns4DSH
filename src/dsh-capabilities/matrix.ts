@@ -16,6 +16,7 @@ export interface DshCapabilityMatrixRoute {
 /** 能力版本矩阵是运行时路由和版本检查的共同事实源。 */
 export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('session.external-connectors', 'session-external-connectors-030', 'host', '>=0.3.0-rc.1', 'supported', ['dsh-capabilities/host/connector-adapter.ts', 'host/cli-adapters/feature.ts', 'host/cli-bridge/connector-dispatch.ts']),
+  route('session.external-computer-use', 'session-external-computer-use-030', 'host', '>=0.3.0-rc.3', 'supported', ['dsh-capabilities/host/computer-use-adapter.ts', 'host/cli-adapters/feature.ts', 'host/cli-bridge/cua-dispatch.ts']),
   route('plugin.update.inspect', 'plugin-manager-inspect-021', 'host', '>=0.2.1-rc.2', 'supported', ['dsh-capabilities/host/plugin-update-adapter.ts', 'host/features/plugin-update.ts']),
   route('plugin.update.apply', 'plugin-manager-install-021', 'host', '>=0.2.1-rc.2', 'supported', ['dsh-capabilities/host/plugin-update-adapter.ts', 'host/update/service.ts']),
   route('plugin.host.activation-status', 'plugin-host-version-020', 'host', DSH_COMPATIBILITY, 'supported', ['host/update/service.ts']),

@@ -9,6 +9,7 @@ export type DshCapabilityId =
   | 'session.title'
   | 'session.external-performance'
   | 'session.external-connectors'
+  | 'session.external-computer-use'
   | 'session.activation'
   | 'workspace.session-control'
   | 'workspace.pending-questions'
