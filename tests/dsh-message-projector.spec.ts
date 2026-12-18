@@ -157,6 +157,18 @@ test('问题请求把问题和实际 Provider 答案写入同一个原生工具�
   }])
 })
 
+test('问题投递异常时先释放 Provider 等待，再报告真实的投递错误', async () => {
+  const responses: unknown[] = []
+  const projector = new CodingNsDshMessageProjector({
+    adapterId: 'codex', sessionId: 'question-delivery-failed',
+    nativeSessions: { async askQuestions() { throw new Error('DSH 提问服务失败（NO_PROVIDER）') } } as never,
+    respondQuestion: response => { responses.push(response) },
+  })
+  await assert.rejects(projector.push({ type: 'question-request', requestId: '42', callId: 'question-42',
+    questions: [{ id: 'q', question: 'Continue?' }] }), /NO_PROVIDER/)
+  assert.deepEqual(responses, [{ requestId: '42', answers: [] }])
+})
+
 test('用量带上下文窗口时写入 DSH request/context 元数据', async () => {
   const contexts = []
   const projector = new CodingNsDshMessageProjector({
