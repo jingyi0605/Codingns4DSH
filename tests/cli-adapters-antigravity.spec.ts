@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { PassThrough } from 'node:stream'
+import { knownAntigravityContextWindow, antigravityModelIdFromLabel } from '../data/build/dist/host/cli-adapters/model-catalog.js'
 import { AntigravityDriver, readAntigravityAcpPlanType } from '../data/build/dist/host/cli-adapters/antigravity-driver.js'
 import { CodingNsDshMessageProjector } from '../data/build/dist/host/cli-adapters/dsh-message-projector.js'
 import { antigravityContextProjection } from '../data/build/dist/host/cli-adapters/provider-context-projection.js'
@@ -477,11 +478,11 @@ test('Antigravity Hydrogen 模型使用默认解析器提供的上下文窗口',
 
   try {
     const usage = (await collect(driver, { modelId: 'gemini-4-hydrogen' })).find(chunk => chunk.type === 'usage')
-    assert.equal(usage.contextWindow, 1_048_576)
+    assert.equal(usage.contextWindow, 512_000)
     assert.equal(usage.inputTokens, 110)
     assert.equal(usage.cacheReadTokens, 220)
     assert.equal(usage.contextTokens, 30)
-    assert.equal(usage.contextUsageRatio, Number((30 / 1_048_576).toFixed(6)))
+    assert.equal(usage.contextUsageRatio, Number((30 / 512_000).toFixed(6)))
   } finally {
     driver.dispose()
   }
@@ -514,7 +515,7 @@ test('Antigravity 用可信模型容量与最后一次调用的占用计算百�
   ]], { resolveDefaultContextWindow: true })
   try {
     for (const [modelId, modelContextWindow, expectedWindow, expectedRatio] of [
-      ['gemini-4-neon', undefined, 1_048_576, 0.179017],
+      ['gemini-4-neon', undefined, 512_000, 0.366627],
       ['unknown-model', undefined, undefined, undefined],
       ['magpie/tlp/gemini-4-neon', 1_000_000, 1_000_000, 0.187713],
     ] as const) {
@@ -745,7 +746,19 @@ test('Antigravity 最后一个 agent_response 缺少 usage 时不沿用旧调用
   } finally { driver.dispose() }
 })
 
-test('Antigravity 不给 Claude 模型下发 --effort，避免整轮被 CLI 拒绝', async () => {
+test('agy 1.6 Claude 5.5 forwards supported effort but drops stale XHigh', async () => {
+  for (const modelId of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+    const { driver, calls } = scriptedDriver([[resultEvent(undefined, { response: 'ok' })], [resultEvent(undefined, { response: 'ok' })]], { modelId })
+    try {
+      await collect(driver, { modelId, effortId: 'medium' })
+      await collect(driver, { modelId, effortId: 'xhigh' })
+      assert.deepEqual(calls[0]!.slice(-2), ['--effort', 'medium'])
+      assert.equal(calls[1]!.includes('--effort'), false)
+    } finally { driver.dispose() }
+  }
+})
+
+test('Antigravity 不给旧版 Claude 模型下发 --effort，避免整轮被 CLI 拒绝', async () => {
   // 实测 AGY：`--effort is not supported for model "claude-sonnet-4-6"`，任何档位都会
   // 被判成 invalid model selection；旧会话残留的 Gemini 档位不能让整轮失败。
   const claude = scriptedDriver([[resultEvent(undefined, { response: '好' })]], { modelId: 'claude-sonnet-4-6' })
@@ -1249,4 +1262,14 @@ test('Antigravity 恢复回合和并发回合复用 step_index 时仍使用独�
     assert.deepEqual(sink.results.map(({ callId }) => callId), sink.calls.map((call) => call.callId))
     assert.ok(sink.calls.every((call) => JSON.parse(call.arguments).file_path === '/workspace/a.txt'))
   } finally { driver.dispose() }
+})
+
+test('agy 1.6 context defaults for Helium, Carbon and Claude 5.5', () => {
+  assert.equal(knownAntigravityContextWindow('gemini-helium-xhigh'), 512_000)
+  assert.equal(knownAntigravityContextWindow('gemini-4-carbon'), 512_000)
+  for (const family of ['Opus', 'Sonnet']) {
+    const id = antigravityModelIdFromLabel(`Claude ${family} 5.5 (Medium)`)
+    assert.equal(id, `claude-${family.toLowerCase()}-5-5`)
+    assert.equal(knownAntigravityContextWindow(id!), 256_000)
+  }
 })

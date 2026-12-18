@@ -389,9 +389,13 @@ const ANTIGRAVITY_CONTEXT_WINDOWS = new Map<string, number>([
   ['gemini-2.5-pro', 1_048_576],
   ['gemini-2.5-flash', 1_048_576],
   ['gemini-4-argon', 1_048_576],
-  ['gemini-4-neon', 1_048_576],
-  // `agy 1.5.9` exposes Gemini 4 Hydrogen as an explicit model id.
-  ['gemini-4-hydrogen', 1_048_576],
+  // agy 1.6.0 /context 在测试账号显示的默认值，仅供用量估算。服务端配置可能变动。
+  ['gemini-4-neon', 512_000],
+  ['gemini-helium', 512_000],
+  ['gemini-4-carbon', 512_000],
+  ['claude-opus-5-5', 256_000],
+  ['claude-sonnet-5-5', 256_000],
+  ['gemini-4-hydrogen', 512_000],
   ['claude-sonnet-4-6', 250_000],
   ['claude-opus-4-6-thinking', 250_000],
   ['gpt-oss-120b', 131_072],
@@ -461,21 +465,12 @@ export function antigravityUsageExcludesCacheFromInput(modelId: string | null): 
   return modelId !== null && modelId.startsWith('claude')
 }
 
-/**
- * AGY 是否接受该模型的 `--effort`。
- *
- * 实测（agy 1.2.17，逐个模型下发并读取 CLI 的校验报错）：
- *
- * - Gemini：`low` / `medium` / `high`（`--effort xhigh` 报 “available: low, medium, high”）
- * - GPT-OSS 120B：只有 `medium`（`--effort low` 报 “available: medium”）
- * - Claude 系列：完全不支持（`--effort is not supported for model "claude-sonnet-4-6"`），
- *   换 `-thinking` 等 id 写法同样是这个错误
- *
- * Claude 的档位列表必须在目录里保持为空，并且旧会话残留的档位不能被下发：
- * AGY 会把它当成 `invalid model selection` 直接拒绝整轮。
- */
-export function antigravitySupportsEffort(modelId: string | null): boolean {
-  return modelId === null || !modelId.trim().toLowerCase().startsWith('claude')
+// agy 1.6.0 的 Claude 5.5 支持三档。旧版 Claude 遇到残留档位会拒绝整轮。
+export function antigravitySupportsEffort(modelId: string | null, effort?: string): boolean {
+  const id = modelId?.trim().toLowerCase()
+  if (!id?.startsWith('claude')) return true
+  return /^claude-(?:opus|sonnet)-5[.-]5$/u.test(id)
+    && (effort === undefined || ['low', 'medium', 'high'].includes(effort))
 }
 
 /** 把 AGY 设置里的模型展示名还原成查表用的模型键。 */
@@ -486,6 +481,7 @@ export function antigravityModelIdFromLabel(label: string): string | null {
     .replace(/\s+/gu, '-')
   if (normalized === '') return null
   return normalized.replace(ANTIGRAVITY_EFFORT_SUFFIX, '$<base>')
+    .replace(/^(claude-(?:opus|sonnet)-5)\.5$/u, '$1-5')
 }
 
 /** 把 AGY 设置里模型展示名尾部的档位（如 "(High)"）还原成档位 id；没有标注时返回 null。 */

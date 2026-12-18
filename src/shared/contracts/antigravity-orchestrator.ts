@@ -11,7 +11,7 @@ export function isAntigravityOrchestratorModel(modelId: string | undefined): boo
 
 export const ANTIGRAVITY_ORCHESTRATOR_ROLES = {
   planner: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-  executor: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+  executor: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 } as const
 
 const effortNames: Readonly<Record<string, string>> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }

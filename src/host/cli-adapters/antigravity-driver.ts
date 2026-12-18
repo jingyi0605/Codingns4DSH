@@ -544,8 +544,8 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     }
     const requested = explicit ? input.effortId?.trim() : this.resolveEffort() ?? undefined
     const effort = requested !== undefined && requested !== '' && requested !== 'default' ? requested : undefined
-    // 与 buildArgs 一致：Claude 系列不支持思考档位，旧会话残留的档位不能下发。
-    if (effort !== undefined && antigravitySupportsEffort(model) && !isAntigravityOrchestratorModel(model ?? undefined)) {
+    // 与 buildArgs 一致：旧版 Claude 不支持思考档位，旧会话残留的档位不能下发。
+    if (effort !== undefined && antigravitySupportsEffort(model, effort) && !isAntigravityOrchestratorModel(model ?? undefined)) {
       await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: effort }, { signal: input.signal, killOnAbort: false })
     }
     const mode = antigravityPermissionMode(input.permission)
@@ -986,11 +986,10 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     for (const attachment of input.attachments ?? []) directories.add(dirname(attachment.path))
     for (const directory of directories) args.push('--add-dir', directory)
     if (!isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId!)
-    // AGY 按模型校验 --effort 并把它当成 invalid model selection 处理；Claude 系列
-    // 完全不支持，旧会话残留的档位不能让整轮失败，这里直接不下发。
+    // AGY 按模型校验 --effort 并把它当成 invalid model selection 处理；旧会话残留的档位不能让整轮失败，这里直接不下发。
     if (input.effortId !== undefined && input.effortId.trim() !== '' && input.effortId !== 'default'
       && !isAntigravityOrchestratorModel(input.modelId)
-      && antigravitySupportsEffort(this.resolveModelId(input.modelId))) {
+      && antigravitySupportsEffort(this.resolveModelId(input.modelId), input.effortId)) {
       args.push('--effort', input.effortId)
     }
     return args

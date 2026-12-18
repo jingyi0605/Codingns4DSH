@@ -213,7 +213,7 @@ test('Antigravity Orchestrator exposes separate native Planner and Executor choi
     await flush()
     open()
     find('executor')!.props.onClick()
-    assert.ok(!find('Gemini 4 Neon (High)'))
+    assert.ok(find('Gemini 4 Neon (High)'))
     find('Claude Sonnet 5.5 (Medium)')!.props.onClick()
     await flush()
     assert.deepEqual(saved().antigravityOrchestrator, {
