@@ -21,7 +21,7 @@ import {
 import { LockManager } from './lock-manager.js'
 import { SessionManager } from './session-manager.js'
 import { SnapshotEngine } from './snapshot-engine.js'
-import { TerminalFileController } from './terminal-file-controller.js'
+import { MAX_RAW_TRANSFER_BYTES, TerminalFileController } from './terminal-file-controller.js'
 
 export interface CloudComputerDaemonOptions {
   readonly port?: number
@@ -69,6 +69,62 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 8 * 1024 * 1024): P
       'Invalid JSON body',
     )
   }
+}
+
+async function readRawBody(req: IncomingMessage, maxBytes = MAX_RAW_TRANSFER_BYTES): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    total += chunk.length
+    if (total > maxBytes) {
+      throw new DaemonHttpError(
+        413,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Request body too large (limit ${maxBytes} bytes)`,
+      )
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+function decodeHeaderValue(raw: string | string[] | undefined): string {
+  const text = Array.isArray(raw) ? raw[0] ?? '' : raw ?? ''
+  if (!text) return ''
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}
+
+function parseActorFromHeaders(req: IncomingMessage): {
+  actorType: SessionLockActorType
+  actorId: string
+  actorLabel: string
+  expectedRevision?: number
+} {
+  const rawType = decodeHeaderValue(req.headers['x-cc-actor-type']).trim()
+  const actorType: SessionLockActorType = rawType === 'user' ? 'user' : 'agent'
+  const rawId = decodeHeaderValue(req.headers['x-cc-actor-id']).trim()
+  const actorId = rawId || 'anonymous'
+  const rawLabel = decodeHeaderValue(req.headers['x-cc-actor-label']).trim()
+  const actorLabel = rawLabel || (actorType === 'user' ? 'Current User' : actorId)
+  const rawRev = decodeHeaderValue(req.headers['x-cc-expected-revision']).trim()
+  const parsedRev = rawRev !== '' ? Number(rawRev) : Number.NaN
+  const expectedRevision = Number.isInteger(parsedRev) ? parsedRev : undefined
+  return {
+    actorType,
+    actorId,
+    actorLabel,
+    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+  }
+}
+
+function parseOctalModeHeader(req: IncomingMessage): number | undefined {
+  const raw = decodeHeaderValue(req.headers['x-cc-file-mode']).trim()
+  if (!raw || !/^[0-7]{3,4}$/u.test(raw)) return undefined
+  return Number.parseInt(raw, 8)
 }
 
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
@@ -529,6 +585,99 @@ export class CloudComputerDaemon {
               ...actor,
             })
             sendJson(res, 200, { ok: true, ...result })
+            return
+          }
+        }
+
+        if (subRoute === 'files/raw') {
+          if (method === 'GET') {
+            const targetPath = url.searchParams.get('path') ?? ''
+            const autoArchive = url.searchParams.get('autoArchive') === '1'
+            const exclude = url.searchParams.getAll('exclude').filter((item) => item.trim() !== '')
+            const result = await this.terminalFileController.readFileRaw(sessionId, targetPath, {
+              autoArchive,
+              ...(exclude.length > 0 ? { exclude } : {}),
+            })
+            if (result.kind === 'directory') {
+              res.writeHead(200, {
+                'content-type': 'application/gzip',
+                'content-length': String(result.archive.byteLength),
+                'cache-control': 'no-store',
+                'x-cc-entry-kind': 'directory',
+                'x-cc-resolved-path': encodeURIComponent(result.path),
+                'x-cc-files-packed': String(result.filesPacked),
+                'x-cc-total-bytes': String(result.totalBytes),
+              })
+              res.end(result.archive)
+              return
+            }
+            res.writeHead(200, {
+              'content-type': 'application/octet-stream',
+              'content-length': String(result.size),
+              'cache-control': 'no-store',
+              'x-cc-entry-kind': 'file',
+              'x-cc-resolved-path': encodeURIComponent(result.path),
+              'x-cc-file-size': String(result.size),
+              'x-cc-file-mode': result.mode.toString(8),
+            })
+            await new Promise<void>((resolveStream, rejectStream) => {
+              const stream = result.createStream()
+              stream.once('error', (err) => {
+                if (!res.writableEnded) res.destroy(err)
+                rejectStream(err)
+              })
+              res.once('finish', () => resolveStream())
+              res.once('close', () => resolveStream())
+              stream.pipe(res)
+            })
+            return
+          }
+          if (method === 'PUT') {
+            const targetPath = url.searchParams.get('path') ?? ''
+            const actor = parseActorFromHeaders(req)
+            const mode = parseOctalModeHeader(req)
+            const result = await this.terminalFileController.writeFileRaw(
+              sessionId,
+              actor,
+              targetPath,
+              req as AsyncIterable<Buffer>,
+              ...(mode !== undefined ? [{ mode }] : []),
+            )
+            sendJson(res, 200, { ok: true, kind: 'file', ...result })
+            return
+          }
+        }
+
+        if (subRoute === 'files/archive') {
+          if (method === 'GET') {
+            const targetPath = url.searchParams.get('path') ?? '.'
+            const exclude = url.searchParams.getAll('exclude').filter((item) => item.trim() !== '')
+            const result = await this.terminalFileController.packArchive(sessionId, targetPath, {
+              ...(exclude.length > 0 ? { exclude } : {}),
+            })
+            res.writeHead(200, {
+              'content-type': 'application/gzip',
+              'content-length': String(result.archive.byteLength),
+              'cache-control': 'no-store',
+              'x-cc-entry-kind': 'directory',
+              'x-cc-resolved-path': encodeURIComponent(result.path),
+              'x-cc-files-packed': String(result.filesPacked),
+              'x-cc-total-bytes': String(result.totalBytes),
+            })
+            res.end(result.archive)
+            return
+          }
+          if (method === 'PUT') {
+            const targetPath = url.searchParams.get('path') ?? '.'
+            const actor = parseActorFromHeaders(req)
+            const archive = await readRawBody(req)
+            const result = await this.terminalFileController.extractArchive(
+              sessionId,
+              actor,
+              targetPath,
+              archive,
+            )
+            sendJson(res, 200, { ok: true, kind: 'directory', ...result })
             return
           }
         }

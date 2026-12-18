@@ -1,6 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream, type ReadStream } from 'node:fs'
 import {
+  chmod,
+  chown,
   lstat,
   mkdir,
   open,
@@ -9,6 +12,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
 } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
@@ -23,6 +27,10 @@ import {
   getOperationalIdentity,
   type SessionManager,
 } from './session-manager.js'
+import {
+  extractTarGzToDirectory,
+  packDirectoryToTarGz,
+} from './tar-archive.js'
 
 export interface FileActorContext {
   readonly actorType: SessionLockActorType
@@ -73,6 +81,7 @@ export interface PtyRecord {
 
 const MAX_PTY_BUFFER_CHARS = 256_000
 const MAX_EXEC_OUTPUT_BYTES = 1_000_000
+export const MAX_RAW_TRANSFER_BYTES = 256 * 1024 * 1024
 
 const PYTHON_PTY_BRIDGE = `
 import base64, errno, fcntl, os, pty, select, signal, struct, sys, termios
@@ -327,7 +336,7 @@ export class TerminalFileController {
 
     try {
       abortController.signal.throwIfAborted()
-      await mkdir(dirname(target), { recursive: true, mode: 0o755 })
+      await this.mkdirOwned(dirname(target), rootReal)
       const tempPath = join(dirname(target), `.cc-write-${randomUUID()}`)
       const payload = Buffer.from(content, 'utf8')
       const handle = await open(tempPath, 'wx', 0o644)
@@ -340,7 +349,6 @@ export class TerminalFileController {
       try {
         abortController.signal.throwIfAborted()
         if (typeof process.getuid === 'function' && process.getuid() === 0) {
-          const { chown } = await import('node:fs/promises')
           await chown(tempPath, this.boxUid, this.boxGid)
         }
         await rename(tempPath, target)
@@ -355,6 +363,338 @@ export class TerminalFileController {
       }
     } finally {
       unregister()
+    }
+  }
+
+  async readFileRaw(
+    sessionId: string,
+    rawPath: string,
+    options: { readonly autoArchive?: boolean; readonly exclude?: readonly string[] } = {},
+  ): Promise<
+    | {
+        readonly kind: 'file'
+        readonly path: string
+        readonly size: number
+        readonly mode: number
+        readonly createStream: () => ReadStream
+      }
+    | {
+        readonly kind: 'directory'
+        readonly path: string
+        readonly archive: Buffer
+        readonly filesPacked: number
+        readonly totalBytes: number
+      }
+  > {
+    this.sessionManager.getSession(sessionId)
+    const target = await this.resolveWorkspacePath(rawPath)
+    const rootReal = await realpath(this.workspaceRoot).catch(() => this.workspaceRoot)
+    let info
+    try {
+      info = await stat(target)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        throw new DaemonHttpError(404, CLOUD_COMPUTER_ERROR_CODES.NOT_FOUND, `Path not found: ${rawPath}`)
+      }
+      throw error
+    }
+
+    const relPath = relative(rootReal, target) || '.'
+    if (info.isDirectory()) {
+      if (options.autoArchive === true) {
+        const packed = await packDirectoryToTarGz(target, {
+          ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+        })
+        return {
+          kind: 'directory',
+          path: relPath,
+          archive: packed.archive,
+          filesPacked: packed.filesPacked,
+          totalBytes: packed.totalBytes,
+        }
+      }
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Path is a directory: ${rawPath}`,
+      )
+    }
+    if (!info.isFile()) {
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Path is not a regular file: ${rawPath}`,
+      )
+    }
+    if (info.size > MAX_RAW_TRANSFER_BYTES) {
+      throw new DaemonHttpError(
+        413,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `File exceeds transfer limit (${MAX_RAW_TRANSFER_BYTES} bytes)`,
+      )
+    }
+    const mode = (info.mode & 0o111) !== 0 ? 0o755 : 0o644
+    return {
+      kind: 'file',
+      path: relPath,
+      size: info.size,
+      mode,
+      createStream: () => createReadStream(target),
+    }
+  }
+
+  async writeFileRaw(
+    sessionId: string,
+    actor: FileActorContext,
+    rawPath: string,
+    source: AsyncIterable<Buffer | Uint8Array> | Buffer,
+    options: { readonly mode?: number; readonly maxBytes?: number } = {},
+  ): Promise<{
+    readonly path: string
+    readonly bytesWritten: number
+    readonly sha256: string
+    readonly mode: number
+    readonly lock: SessionLockState
+  }> {
+    this.sessionManager.getSession(sessionId)
+    const lock = await this.lockManager.assertWriteAccess({
+      sessionId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      actorLabel: actor.actorLabel,
+      ...(actor.expectedRevision !== undefined ? { expectedRevision: actor.expectedRevision } : {}),
+    })
+
+    const target = await this.resolveWorkspacePath(rawPath)
+    const rootReal = await realpath(this.workspaceRoot).catch(() => this.workspaceRoot)
+    const relPath = relative(rootReal, target)
+    if (relPath === '' || relPath === '.') {
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        'Target path must refer to a file, not the workspace root directory',
+      )
+    }
+    const existingInfo = await stat(target).catch(() => null)
+    if (existingInfo?.isDirectory()) {
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Target path is an existing directory: ${rawPath}`,
+      )
+    }
+
+    const maxBytes = options.maxBytes ?? MAX_RAW_TRANSFER_BYTES
+    const sanitizedMode = options.mode !== undefined && (options.mode & 0o111) !== 0 ? 0o755 : 0o644
+    const abortController = new AbortController()
+    const unregister = this.lockManager.registerActiveOperation(
+      sessionId,
+      lock.holderId!,
+      'file',
+      () => abortController.abort(new Error('File upload aborted by lock takeover')),
+    )
+
+    try {
+      abortController.signal.throwIfAborted()
+      await this.mkdirOwned(dirname(target), rootReal)
+      const tempPath = join(dirname(target), `.cc-write-${randomUUID()}`)
+      const handle = await open(tempPath, 'wx', sanitizedMode)
+      const hash = createHash('sha256')
+      let bytesWritten = 0
+
+      try {
+        if (Buffer.isBuffer(source)) {
+          abortController.signal.throwIfAborted()
+          if (source.byteLength > maxBytes) {
+            throw new DaemonHttpError(
+              413,
+              CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+              `File exceeds transfer limit (${maxBytes} bytes)`,
+            )
+          }
+          if (source.byteLength > 0) {
+            await handle.writeFile(source)
+            hash.update(source)
+            bytesWritten = source.byteLength
+          }
+        } else {
+          for await (const rawChunk of source) {
+            abortController.signal.throwIfAborted()
+            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
+            bytesWritten += chunk.byteLength
+            if (bytesWritten > maxBytes) {
+              throw new DaemonHttpError(
+                413,
+                CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+                `File exceeds transfer limit (${maxBytes} bytes)`,
+              )
+            }
+            if (chunk.byteLength > 0) {
+              await handle.write(chunk)
+              hash.update(chunk)
+            }
+          }
+        }
+        await handle.sync()
+      } catch (error) {
+        await handle.close().catch(() => undefined)
+        await rm(tempPath, { force: true }).catch(() => undefined)
+        throw error
+      }
+      await handle.close()
+
+      try {
+        abortController.signal.throwIfAborted()
+        await chmod(tempPath, sanitizedMode).catch(() => undefined)
+        if (typeof process.getuid === 'function' && process.getuid() === 0) {
+          await chown(tempPath, this.boxUid, this.boxGid)
+        }
+        await rename(tempPath, target)
+      } catch (error) {
+        await rm(tempPath, { force: true }).catch(() => undefined)
+        throw error
+      }
+
+      return {
+        path: relPath,
+        bytesWritten,
+        sha256: hash.digest('hex'),
+        mode: sanitizedMode,
+        lock: this.lockManager.getLock(sessionId),
+      }
+    } finally {
+      unregister()
+    }
+  }
+
+  async packArchive(
+    sessionId: string,
+    rawPath = '.',
+    options: { readonly exclude?: readonly string[] } = {},
+  ): Promise<{
+    readonly path: string
+    readonly archive: Buffer
+    readonly filesPacked: number
+    readonly totalBytes: number
+  }> {
+    this.sessionManager.getSession(sessionId)
+    const target = await this.resolveWorkspacePath(rawPath)
+    const rootReal = await realpath(this.workspaceRoot).catch(() => this.workspaceRoot)
+    let info
+    try {
+      info = await stat(target)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        throw new DaemonHttpError(404, CLOUD_COMPUTER_ERROR_CODES.NOT_FOUND, `Directory not found: ${rawPath}`)
+      }
+      throw error
+    }
+    if (!info.isDirectory()) {
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Not a directory: ${rawPath}`,
+      )
+    }
+    const packed = await packDirectoryToTarGz(target, {
+      ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+    })
+    return {
+      path: relative(rootReal, target) || '.',
+      archive: packed.archive,
+      filesPacked: packed.filesPacked,
+      totalBytes: packed.totalBytes,
+    }
+  }
+
+  async extractArchive(
+    sessionId: string,
+    actor: FileActorContext,
+    rawPath = '.',
+    archive: Buffer,
+  ): Promise<{
+    readonly path: string
+    readonly filesExtracted: number
+    readonly bytesExtracted: number
+    readonly lock: SessionLockState
+  }> {
+    this.sessionManager.getSession(sessionId)
+    const lock = await this.lockManager.assertWriteAccess({
+      sessionId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      actorLabel: actor.actorLabel,
+      ...(actor.expectedRevision !== undefined ? { expectedRevision: actor.expectedRevision } : {}),
+    })
+
+    const target = await this.resolveWorkspacePath(rawPath)
+    const rootReal = await realpath(this.workspaceRoot).catch(() => this.workspaceRoot)
+    const existingInfo = await stat(target).catch(() => null)
+    if (existingInfo !== null && !existingInfo.isDirectory()) {
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        `Archive destination exists and is not a directory: ${rawPath}`,
+      )
+    }
+
+    const abortController = new AbortController()
+    const unregister = this.lockManager.registerActiveOperation(
+      sessionId,
+      lock.holderId!,
+      'file',
+      () => abortController.abort(new Error('Archive extract aborted by lock takeover')),
+    )
+
+    try {
+      abortController.signal.throwIfAborted()
+      await this.mkdirOwned(target, rootReal)
+      const extracted = await extractTarGzToDirectory(archive, target, {
+        chownUid: this.boxUid,
+        chownGid: this.boxGid,
+        signal: abortController.signal,
+      })
+      return {
+        path: relative(rootReal, target) || '.',
+        filesExtracted: extracted.filesExtracted,
+        bytesExtracted: extracted.bytesExtracted,
+        lock: this.lockManager.getLock(sessionId),
+      }
+    } catch (error) {
+      if (error instanceof DaemonHttpError) throw error
+      throw new DaemonHttpError(
+        400,
+        CLOUD_COMPUTER_ERROR_CODES.INVALID_REQUEST,
+        error instanceof Error ? error.message : String(error),
+      )
+    } finally {
+      unregister()
+    }
+  }
+
+  private async mkdirOwned(dirPath: string, rootReal: string): Promise<void> {
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+    if (!isRoot) {
+      await mkdir(dirPath, { recursive: true, mode: 0o755 })
+      return
+    }
+    const missing: string[] = []
+    let cursor = resolve(dirPath)
+    const stop = resolve(rootReal)
+    for (;;) {
+      const info = await lstat(cursor).catch(() => null)
+      if (info !== null) break
+      missing.push(cursor)
+      if (cursor === stop) break
+      const parent = dirname(cursor)
+      if (parent === cursor) break
+      cursor = parent
+    }
+    await mkdir(dirPath, { recursive: true, mode: 0o755 })
+    for (let i = missing.length - 1; i >= 0; i -= 1) {
+      await chown(missing[i]!, this.boxUid, this.boxGid).catch(() => undefined)
     }
   }
 
