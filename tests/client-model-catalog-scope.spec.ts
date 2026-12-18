@@ -70,6 +70,22 @@ test('ZCode 强制刷新绕过有效缓存，空目录不会覆盖原有档位�
   assert.deepEqual(refreshes, [undefined, true])
 })
 
+test('agy 强制刷新绕过有效缓存，空目录不会覆盖原有档位或污染其他 Host', async () => {
+  const refreshes: unknown[] = []
+  const rpc = { call: async (_channel: string, _method: string, payload: any) => {
+    refreshes.push(payload.refresh)
+    const value = refreshes.length === 2 ? { ...catalog('empty'), groups: [] } : catalog(hostFor(payload))
+    return { ok: true as const, value }
+  } }
+  const original = await loadModelCatalog(rpc, 'antigravity', session('mac'))
+  await setImmediate()
+  const failed = await loadModelCatalog(rpc, 'antigravity', session('mac'), true)
+  assert.equal(failed.fallback, true)
+  assert.equal(await loadModelCatalog(rpc, 'antigravity', session('mac')), original)
+  assert.equal(getModelCatalogCache(rpc, session('stage0')).size, 0)
+  assert.deepEqual(refreshes, [undefined, true])
+})
+
 test('不同 Host 的并发加载不合并，较晚响应不能覆盖其他 Host 的目录', async () => {
   const releases = new Map<string, (value: { ok: true; value: ReturnType<typeof catalog> }) => void>()
   const rpc = { call: (_channel: string, _method: string, payload: unknown) => new Promise<{ ok: true; value: ReturnType<typeof catalog> }>(resolve => {

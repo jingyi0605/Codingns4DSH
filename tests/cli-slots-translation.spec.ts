@@ -335,6 +335,55 @@ test('Antigravity 模型目录初次落入回退态时，重新打开模型选�
   } finally { renderer.dispose(); probe.dispose() }
 })
 
+test('agy 断连和空目录后自动恢复，手动刷新失败保留档位，卸载后取消重试', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
+  const probe = createProbe('antigravity', { modelGroups: [{ id: 'agy', name: 'agy', models: [
+    { id: 'test-model', name: 'Neon', efforts: ['low', 'high', 'xhigh'] },
+  ] }] })
+  const original = probe.rpc.call
+  let calls = 0
+  probe.rpc.call = async (channel, endpoint, payload) => {
+    if (endpoint === 'cli/models' && payload.adapterId === 'antigravity') {
+      calls++
+      if (calls === 2) return { ok: true, value: { groups: [], currentModel: null, currentEffort: null } }
+      if (calls !== 3) throw Error('offline')
+    }
+    return original(channel, endpoint, payload)
+  }
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const renderer = createHookRenderer(slot.component, slot.props, { checkHookOrder: true })
+  const find = (key: string) => elementWhere(renderer.render(), e => e.key === key)
+  const trigger = () => elementWhere(renderer.render(), e => e.props['aria-haspopup'] === 'menu')!
+  try {
+    renderer.render()
+    await flush()
+    renderer.render()
+    await flush()
+    assert.equal(calls, 1)
+    assert.match(trigger().props['aria-label'], /high/)
+    ctx.mock.timers.tick(2_000)
+    await flush()
+    assert.equal(calls, 2)
+    ctx.mock.timers.tick(6_000)
+    await flush()
+    assert.equal(calls, 3)
+    assert.match(trigger().props['aria-label'], /Neon/)
+    trigger().props.onClick()
+    find('refresh-models')!.props.onClick()
+    renderer.render()
+    await flush()
+    assert.equal(calls, 4)
+    assert.match(trigger().props['aria-label'], /Neon/)
+    find('effort')!.props.onClick()
+    assert.equal(find('high')?.props['aria-checked'], true)
+    assert.ok(find('xhigh'))
+    assert.equal(probe.calls.filter(call => call.endpoint === 'cli/session/set').length, 0)
+  } finally { renderer.dispose(); probe.dispose() }
+  ctx.mock.timers.tick(30_000)
+  await flush()
+  assert.equal(calls, 4)
+})
+
 test('ZCode 占位和空目录自动重试，保留已选模型和思考等级，手动刷新可恢复', async (ctx) => {
   ctx.mock.timers.enable({ apis: ['setTimeout'] })
   const modelId = 'account:bigmodel-individual-coding-plan/GLM-5.4'
@@ -521,7 +570,7 @@ test('DSH 原生会话保留原生模型席位，不显示独立的翻译按钮'
 })
 
 test('the settings icon precedes the master switch and opens a dialog for native and external models', async () => {
-  for (const adapterId of ['dsh', 'codex', 'zcode']) {
+  for (const adapterId of ['dsh', 'codex', 'antigravity', 'zcode']) {
     const probe = createProbe(adapterId, { translationEnabled: false })
     const slot = probe.registered.get('codingns4dsh-model')!
     const dom = createNativeMenuProbe()

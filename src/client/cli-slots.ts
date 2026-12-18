@@ -2117,7 +2117,7 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
     canRetry && !loading && pane === 'root' && createElement(Fragment, null,
       catalogFailed && createElement('div', { role: 'status', style: nativeGroupTitleStyle },
         t(partial ? 'cli.zcodePartialModels' : !catalogMissing ? 'cli.previousModels'
-          : 'cli.zcodeModelsUnavailable')),
+          : selection.adapterId === 'zcode' ? 'cli.zcodeModelsUnavailable' : 'cli.modelsUnavailable')),
       createElement('button', {
         key: 'refresh-models', type: 'button', role: 'menuitem', disabled: refreshingAdapterId === selection.adapterId,
         onClick: refreshCatalog, style: nativeMenuCellStyle,
