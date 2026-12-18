@@ -224,7 +224,8 @@ test('不兼容 DSH 版本给出稳定错误码', () => {
   assert.equal(isDshVersionCompatible('0.3.0-rc.1'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.2'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.3'), true)
-  for (const version of ['0.3.0-rc.4', '0.3.0', '0.4.0-alpha.1', '1.0.0']) {
+  assert.equal(isDshVersionCompatible('0.3.0-rc.4'), true)
+  for (const version of ['0.3.0-rc.5', '0.3.0', '0.4.0-alpha.1', '1.0.0']) {
     assert.equal(isDshVersionCompatible(version), true, version)
     assert.doesNotThrow(() => assertSupportedDshVersion(version), version)
     assert.equal(isDshVersionNewerThanTested(version), true, version)
