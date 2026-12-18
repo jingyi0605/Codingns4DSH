@@ -93,6 +93,7 @@ import { isSessionTranslationInputEnabled } from '../features/session-translatio
 import { translationFailure } from '../features/session-translation-runtime.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { ConnectorAdapter } from '../../dsh-capabilities/host/connector-adapter.js'
+import type { ExternalComputerUseAdapter } from '../../dsh-capabilities/host/computer-use-adapter.js'
 import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/session-model-selection-adapter.js'
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
 import type { ExternalCompactionPressureAdapter } from '../../dsh-capabilities/host/external-compaction-pressure-adapter.js'
@@ -154,6 +155,7 @@ export function createCliAdaptersFeature(options: {
         { capability: 'session.external-compaction-pressure', required: false, fallback: 'degrade' },
         { capability: 'session.external-performance', required: false, fallback: 'degrade' },
         { capability: 'session.external-connectors', required: false, fallback: 'degrade' },
+        { capability: 'session.external-computer-use', required: false, fallback: 'degrade' },
       ],
     },
     async start(context) {
@@ -927,6 +929,7 @@ export function createCliAdaptersFeature(options: {
       // 转投成 DSH 原生可续子会话；关闭或模块停用时收回端口并清空驱动句柄。
       let bridgeServer: SubagentBridgeServer | undefined
       let connectors: ConnectorAdapter | undefined
+      let computerUse: ExternalComputerUseAdapter | undefined
       let bridgeSync: Promise<void> = Promise.resolve()
       let subagentBridgeDesired = false
       const syncBridgeServer = async (): Promise<void> => {
@@ -936,6 +939,7 @@ export function createCliAdaptersFeature(options: {
           || getPeerWorkspaceBridge() !== undefined
           || getAgentRoleBridge() !== undefined
           || connectors !== undefined
+          || computerUse !== undefined
         )
         if (enabled === (bridgeServer !== undefined)) return
         if (!enabled) {
@@ -1008,6 +1012,21 @@ export function createCliAdaptersFeature(options: {
           }, 'CodingNS connector bridge')
         })
         context.resources.add(() => scope.dispose())
+        const cuaScope = dshContext.inject(['agents', 'tools', 'systemPrompt', 'attachments'], scoped => {
+          const capability = createDshCapabilityRegistry(context.services.dshVersion!, 'host', scoped)
+            .getProfile(scoped).capabilities.get('session.external-computer-use')
+          if (capability?.status !== 'ready') return
+          const adapter = capability.value as ExternalComputerUseAdapter
+          computerUse = adapter
+          scheduleBridgeSync()
+          scoped.effect(() => () => {
+            if (computerUse !== adapter) return
+            computerUse = undefined
+            bridgeServer?.runtime.cua?.clear()
+            scheduleBridgeSync()
+          }, 'CodingNS computer use bridge')
+        })
+        context.resources.add(() => cuaScope.dispose())
       }
       // 初始值必须在任何派发之前落地：桥接开启后第一批并行调用就会读取上限。
       syncSubagentBridgeSettings(context.services.settings?.get().subagentBridge)
@@ -1379,6 +1398,7 @@ export function createCliAdaptersFeature(options: {
           }
           let releaseDelegation: (() => void) | undefined
           let releaseConnectors: (() => void) | undefined
+          let releaseCua: (() => void) | undefined
           try {
             if (isDelegation) checkDelegation()
             if (hasCarrier) {
@@ -1405,6 +1425,13 @@ export function createCliAdaptersFeature(options: {
                 console.warn('CodingNS connector discovery failed. Continuing without connectors.')
               }
             }
+            if (adapterId !== 'dsh' && computerUse) {
+              try {
+                releaseCua = await bridgeServer?.runtime.cua?.bind(computerUse, sessionId, adapterId, value?.tools, signal)
+              } catch {
+                console.warn('CodingNS Computer Use discovery failed. Continuing without DSH Computer Use.')
+              }
+            }
             yield* stream(value, sessionId, messages, next, { storedConfig, adapterId, dshSelection, liveSelection }, isDelegation ? checkDelegation : undefined)
           } catch (error) {
             if (error === delegationTurnEnded) {
@@ -1416,6 +1443,7 @@ export function createCliAdaptersFeature(options: {
             yield* delegationErrorStream(error.message, error.code)
           } finally {
             watcher?.dispose()
+            releaseCua?.()
             releaseConnectors?.()
             releaseDelegation?.()
           }
