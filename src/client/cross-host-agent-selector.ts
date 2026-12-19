@@ -27,6 +27,12 @@ export interface CrossHostAgentSwitcherOptions {
   readonly resolveWorkspaceForSession?: (sessionId: string) => { readonly workspaceHostId: CrossHostEndpointId; readonly workspaceId: string } | undefined
   /** Optional test/override navigation hook. */
   readonly onNavigateSession?: (uiSessionId: string) => void
+  /** Register a newly created workspace session before native session refresh & navigation. */
+  readonly onWorkspaceSessionCreated?: (input: {
+    readonly workspaceHostId: CrossHostEndpointId
+    readonly workspaceId: string
+    readonly uiSessionId: string
+  }) => void
 }
 
 let activeSwitcher: CrossHostAgentSwitcherOptions | undefined
@@ -203,6 +209,11 @@ export function useCrossHostAgentHost(
           workspaceHostId: workspaceInfo.workspaceHostId,
           workspaceId: workspaceInfo.workspaceId,
           discardCrossHostUiSessionId: sessionId,
+        })
+        switcher.onWorkspaceSessionCreated?.({
+          workspaceHostId: workspaceInfo.workspaceHostId,
+          workspaceId: workspaceInfo.workspaceId,
+          uiSessionId: created.uiSessionId,
         })
         removeCrossHostBindingByUiSessionId(sessionId)
         clearRememberedActiveCrossHostSession()

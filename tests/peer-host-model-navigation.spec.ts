@@ -396,3 +396,96 @@ test('DSH >=0.2.3-alpha.4 的 models/catalog 与旧版 session/modelCatalog 同�
     assert.deepEqual(providers(await page.call('models/catalog')), ['glor'])
   })
 })
+
+test('createWorkspaceSession 创建远端空白会话后立即登记作用域与列表摘要，session/follow 与 models/catalog 均可正常路由', async () => {
+  await withDesktopNavigation(async page => {
+    const createdId = peerSession('mac', 'ws-new-blank')
+    page.transport.rememberCreatedWorkspaceSession({
+      workspaceHostId: 'mac',
+      workspaceId: 'workspace-1',
+      uiSessionId: createdId,
+    })
+
+    const list = page.transport.decorateLocalSessionList({ ok: true, value: { items: [] } }) as {
+      ok: boolean
+      value: { items: Array<{ sessionId: string; blank: boolean }> }
+    }
+    assert.ok(list.value.items.some(item => item.sessionId === createdId && item.blank === true))
+
+    const frames: unknown[] = []
+    for await (const frame of page.open('session/follow', { args: { address: { kind: 'session', sessionId: createdId } } })) {
+      frames.push(frame)
+    }
+    assert.deepEqual(frames, [{ host: 'mac' }])
+
+    page.selection.set({ sessionId: createdId })
+    assert.deepEqual(providers(await page.call('models/catalog')), ['mac'])
+    assert.equal(page.calls.at(-1)?.host, 'mac')
+  })
+})
+
+test('createWorkspaceSession 登记的远端会话在聚合前可立即执行 session/selectModel 与 session/follow，且携带真实 hostId', async () => {
+  await withDesktopNavigation(async page => {
+    const createdId = peerSession('mac', 'ws-new-select-model')
+    page.transport.rememberCreatedWorkspaceSession({
+      workspaceHostId: 'mac',
+      workspaceId: 'workspace-1',
+      uiSessionId: createdId,
+    })
+    assert.equal(page.transport.matchesScope({ args: { sessionId: createdId } }, 'session/follow'), true)
+    await page.call('session/selectModel', { args: { sessionId: createdId, selection: { provider: 'mac', model: 'mac-model' } } })
+    assert.equal(page.calls.at(-1)?.host, 'mac')
+    assert.equal((page.calls.at(-1)?.scope as { hostId?: string })?.hostId, 'desktop')
+  })
+})
+
+test('setCrossHostBindings 收到真实 localHostId 后升级占位 hostId，避免 models/catalog 携带 local-host 触发作用域不匹配', async () => {
+  await withDesktopNavigation(async page => {
+    const binding = {
+      bindingId: 'b-upgrade',
+      agentHostId: 'win-peer',
+      agentSessionId: 'agent-1',
+      agentScratchWorkspaceId: 'scratch-1',
+      agentScratchCwd: '/tmp/scratch-1',
+      uiSessionId: peerSession('win-peer', 'agent-1'),
+      workspaceHostId: 'win-peer-ws',
+      workspaceId: 'ws-remote',
+      workspacePath: '/remote/repo',
+      workspacePlatform: 'win32' as const,
+      workspaceAnchorSessionId: 'anchor-1',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    page.transport.setAggregate([] as never)
+    page.transport.setCrossHostBindings([binding])
+    page.transport.setCrossHostBindings([binding], 'real-hub-host')
+    page.selection.set({ sessionId: binding.uiSessionId })
+
+    assert.deepEqual(providers(await page.call('models/catalog')), ['win-peer'])
+    assert.equal((page.calls.at(-1)?.scope as { hostId?: string })?.hostId, 'real-hub-host')
+  })
+})
+
+test('同 Host 的 DSH 模型目录处于 error 状态时，后续聚合恢复会重新触发目录刷新', async () => {
+  await withDesktopNavigation(async page => {
+    let status: 'ready' | 'error' = 'ready'
+    let refreshes = 0
+    page.services.set('modelDirectories', {
+      catalog: {
+        store: { getSnapshot: () => ({ status, value: null, error: status === 'error' ? 'transient' : null }) },
+        resetGeneration: () => { refreshes += 1 },
+      },
+    })
+    page.selection.set({ sessionId: peerSession('mac') })
+    assert.equal(refreshes, 1)
+
+    // Same host while ready: should not reset unnecessarily.
+    page.transport.setAggregate(aggregate() as never)
+    assert.equal(refreshes, 1)
+
+    // Same host after error: aggregate recovery retries catalog load.
+    status = 'error'
+    page.transport.setAggregate(aggregate() as never)
+    assert.equal(refreshes, 2)
+  })
+})

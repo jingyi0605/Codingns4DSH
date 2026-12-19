@@ -315,6 +315,7 @@ test('新建会话时可以从 Peerhost 滑回工作区所在主机：换成工�
   }])
   const crossRequests: unknown[] = []
   const workspaceRequests: unknown[] = []
+  const createdEvents: unknown[] = []
   const navigated: string[] = []
   const disposeSwitcher = registerCrossHostAgentSwitcher({
     management: {
@@ -322,6 +323,7 @@ test('新建会话时可以从 Peerhost 滑回工作区所在主机：换成工�
       async createWorkspaceSession(input) { workspaceRequests.push(input); return { uiSessionId: 'ws-blank-new' } },
     },
     resolveWorkspaceForSession: () => ({ workspaceHostId: 'local', workspaceId: 'ws-local' }),
+    onWorkspaceSessionCreated: (created) => { createdEvents.push(created) },
     onNavigateSession: (id) => { navigated.push(id) },
   })
   try {
@@ -351,6 +353,11 @@ test('新建会话时可以从 Peerhost 滑回工作区所在主机：换成工�
       workspaceHostId: 'local',
       workspaceId: 'ws-local',
       discardCrossHostUiSessionId: crossUiSessionId,
+    }])
+    assert.deepEqual(createdEvents, [{
+      workspaceHostId: 'local',
+      workspaceId: 'ws-local',
+      uiSessionId: 'ws-blank-new',
     }])
     assert.deepEqual(navigated, ['ws-blank-new'])
     assert.deepEqual(getCrossHostBindings(), [])
