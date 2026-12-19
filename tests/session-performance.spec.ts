@@ -21,6 +21,7 @@ import { codexPerformanceProjection } from '../src/host/cli-adapters/codex-perfo
 import { claudePerformanceProjection } from '../src/host/cli-adapters/claude-performance-projection.js'
 import { grokContextProjection, grokPerformanceProjection } from '../src/host/cli-adapters/grok-performance-projection.js'
 import { antigravityContextProjection } from '../src/host/cli-adapters/provider-context-projection.js'
+import { knownAntigravityContextWindow } from '../src/host/cli-adapters/model-catalog.js'
 import { countSessionTurnSteps } from '../src/host/cli-adapters/session-performance-projection.js'
 import { createCodingNsNativeSessionBridge } from '../src/host/native-session-bridge.js'
 
@@ -244,11 +245,13 @@ test('Antigravity composer displays the last model call when total billed input 
     assert.match(render(), /percent&quot;:19/)
     assert.match(renderDock(), /data-codingns-antigravity-compaction-anchor/u)
     assert.doesNotMatch(renderDock(), /<button/u)
+    const neonWindow = knownAntigravityContextWindow('gemini-4-neon')
+    assert.ok(neonWindow !== undefined && neonWindow !== 1_000_000)
     state = projection.apply(state, route('codingns-cli-antigravity', 'gemini-4-neon', 1_000_000))
     assert.doesNotMatch(render(), /percent/)
     state = projection.apply(state, sample({ ...billed, contextTokens: 187_713 }))
-    assert.deepEqual(projection.wire.view(state), { pressureTokens: 187_713, contextWindow: 1_048_576 })
-    assert.match(render(), /percent&quot;:18/)
+    assert.deepEqual(projection.wire.view(state), { pressureTokens: 187_713, contextWindow: neonWindow })
+    assert.match(render(), new RegExp(`percent&quot;:${Math.round(187_713 / neonWindow * 100)}`))
     assert.match(renderDock(), /data-codingns-antigravity-compaction-anchor/u)
     assert.doesNotMatch(renderDock(), /<button/u)
     state = projection.apply(state, route('codingns-cli-antigravity', 'gemini-4-argon'))

@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createElement, useMemo, useSyncExternalStore } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { build } from 'tsdown'
 import { modelMenuLeftOffset, registerCliConversationSlots } from '../src/client/cli-slots.js'
-import { watchNativeModelMenu } from '../src/client/native-model-translation-menu.js'
-import { composerSlotSelector, contextComposerSlotName } from '../src/dsh-capabilities/client/composer-slot-selectors.js'
 import { createSessionPerformancePresentation } from '../src/dsh-capabilities/client/session-performance-adapter.js'
 import { createPresentationSlots } from './fixtures/presentation-slots.ts'
 import { headlessBrowser } from './headless-browser-driver.js'
@@ -181,10 +180,26 @@ test('native model translation finds original and mirrored menus, stays scoped, 
   const { frameTree } = await browser.command('Page.getFrameTree')
   await browser.command('Page.setDocumentContent', { frameId: frameTree.frame.id,
     html: composer('main', mirroredSlots(), 'dsh') + composer('side', nativeSlots, 'dsh') })
+  const [bundle] = await build({
+    config: false,
+    entry: ['src/client/native-model-translation-menu.ts'],
+    platform: 'browser',
+    format: 'iife',
+    globalName: 'nativeModelMenuModule',
+    write: false,
+    clean: false,
+    dts: false,
+    sourcemap: false,
+    logLevel: 'silent',
+    deps: { alwaysBundle: () => true, onlyBundle: false },
+  })
+  assert.ok(bundle)
+  t.after(() => bundle[Symbol.asyncDispose]())
+  const script = bundle.chunks.find(chunk => chunk.type === 'chunk')
+  assert.ok(script && script.type === 'chunk')
+  await browser.evaluate(script.code)
   await browser.evaluate(`(() => {
-    const contextComposerSlotName = ${contextComposerSlotName.toString()};
-    const composerSlotSelector = ${composerSlotSelector.toString()};
-    const watchNativeModelMenu = ${watchNativeModelMenu.toString()};
+    const { watchNativeModelMenu } = window.nativeModelMenuModule;
     window.menuRemovers = ['main', 'side'].map(id => {
       const card = document.getElementById(id);
       card.querySelector('[data-picker="native"]').addEventListener('click', event => event.currentTarget.setAttribute('aria-expanded', 'false'));
