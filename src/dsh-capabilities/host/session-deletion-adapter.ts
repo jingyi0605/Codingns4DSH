@@ -47,13 +47,17 @@ export interface DshWorkspaceEntityLike {
   readonly title: string
   readonly sessionIds: readonly string[]
   detachSession(sessionId: string): Promise<void>
+  attachSession?(sessionId: string): Promise<void>
 }
 
 export interface DshWorkspaceRegistryLike {
   readonly archivedSessionIds?: readonly string[]
   readonly pinnedSessionIds?: readonly string[]
+  readonly defaultWorkspaceId?: string
   list(): readonly DshWorkspaceEntityLike[]
+  archiveSession?(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
   unarchiveSession(sessionId: string): Promise<void>
+  pinSession?(sessionId: string): Promise<void>
   unpinSession(sessionId: string): Promise<void>
 }
 

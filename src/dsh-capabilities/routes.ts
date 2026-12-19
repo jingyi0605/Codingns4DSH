@@ -46,6 +46,10 @@ import {
   supportsWorkspaceDeletionCleanup,
 } from './host/session-deletion-adapter.js'
 import {
+  readAttachmentCleanupAdapter,
+  supportsAttachmentCleanup,
+} from './host/attachment-cleanup-adapter.js'
+import {
   readSessionDeletionUiRefresh,
   supportsSessionDeletionUiRefresh,
 } from './client/session-deletion-adapter.js'
@@ -544,5 +548,16 @@ function addSessionDeletionHostRoutes(add: CapabilityRouteAdder, supportedDsh: s
     introducedIn: '0.2.2-alpha.2',
     detect: supportsSearchIndexReconciliation,
     create: readSearchIndexReconcileAdapter,
+  })
+  add({
+    id: 'session-cleanup-attachments-022',
+    capability: 'session.cleanup.attachments',
+    supportedDsh,
+    runtime: 'host',
+    priority: 10,
+    status: 'supported',
+    introducedIn: '0.2.2-alpha.2',
+    detect: supportsAttachmentCleanup,
+    create: readAttachmentCleanupAdapter,
   })
 }

@@ -71,6 +71,7 @@ export type DshCapabilityId =
   | 'session.deletion.spill-cleanup'
   | 'session.deletion.search-reconcile'
   | 'session.deletion.ui-refresh'
+  | 'session.cleanup.attachments'
 
 export type DshCapabilityRuntime = 'host' | 'client'
 export type DshCapabilityRouteStatus = 'supported' | 'deprecated'

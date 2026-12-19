@@ -104,6 +104,7 @@ export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('session.deletion.spill-cleanup', 'session-deletion-spill-cleanup-022', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/session-deletion-adapter.ts', 'host/session-deletion/cleanup.ts']),
   route('session.deletion.search-reconcile', 'session-deletion-search-reconcile-022', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/session-deletion-adapter.ts', 'host/session-deletion/cleanup.ts']),
   route('session.deletion.ui-refresh', 'session-deletion-ui-refresh-022', 'client', '>=0.2.2-alpha.3', 'supported', ['dsh-capabilities/client/session-deletion-adapter.ts', 'client/session-deletion.ts']),
+  route('session.cleanup.attachments', 'session-cleanup-attachments-022', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/attachment-cleanup-adapter.ts', 'host/session-cleanup/attachments.ts']),
 ]
 
 function route(
