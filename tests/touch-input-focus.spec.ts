@@ -397,3 +397,50 @@ test('搜索框自动聚焦只在桌面浏览器启用，手机、iPad 和纯触
     matchMedia: (query) => ({ matches: query === '(hover: none) and (pointer: coarse)' }),
   }), false)
 })
+
+test('窄屏触控保护下，真实物理键盘的 Enter/Escape 允许将焦点交回 Composer，且不放行无关输入框或后续按钮点击', async (t) => {
+  let now = 5000
+  t.mock.method(Date, 'now', () => now)
+  const h = createHarness(900, 'Windows NT', 5)
+  t.after(() => h.controller.dispose())
+  const card = new h.Element('DIV', { 'data-composer-card': '' })
+  const composer = new h.Element('DIV', { contenteditable: 'true', 'data-composer-input': 'true' }, card)
+  const button = new h.Element('BUTTON', {}, card)
+  const unrelated = new h.Element('INPUT')
+
+  // 无按键许可时自动聚焦被拒绝。
+  composer.focus()
+  assert.equal(composer.focusCount, 0)
+
+  // 脚本合成按键不授权。
+  h.window.emit('keydown', { key: 'Enter', isTrusted: false })
+  composer.focus()
+  assert.equal(composer.focusCount, 0)
+
+  // 真实键盘 Enter 允许在短窗口内把焦点交回 Composer，但不放行无关输入框。
+  h.window.emit('keydown', { key: 'Enter', isTrusted: true })
+  unrelated.focus()
+  assert.equal(unrelated.focusCount, 0)
+  composer.focus()
+  await Promise.resolve()
+  assert.equal(h.document.activeElement, composer)
+  assert.equal(composer.blurCount, 0)
+
+  // 窗口过期或随后点按非输入按钮后撤销授权。
+  composer.blur()
+  now += 301
+  composer.focus()
+  assert.equal(composer.focusCount, 1)
+
+  h.window.emit('keydown', { key: 'Escape', isTrusted: true })
+  h.tap(button)
+  composer.focus()
+  assert.equal(composer.focusCount, 1)
+
+  // 真实键盘 Escape 同样允许交回 Composer。
+  h.window.emit('keydown', { key: 'Escape', isTrusted: true })
+  composer.focus()
+  await Promise.resolve()
+  assert.equal(h.document.activeElement, composer)
+  assert.equal(composer.blurCount, 1)
+})

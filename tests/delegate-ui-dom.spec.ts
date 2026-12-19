@@ -3,6 +3,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { slashProxySources, watchSlashMenuOrder } from '../src/client/slash-menu-order.js'
 import { registerDelegateCommand } from '../data/build/dist/client/delegate-command.js'
+import { DELEGATE_POPUP_CSS } from '../data/build/dist/client/delegate-popup-styles.js'
 import { installProviderIcons } from '../data/build/dist/client/provider-icons.js'
 import {
   DELEGATE_MENU_PROXY_ATTRIBUTE,
@@ -64,6 +65,7 @@ class FakeElement {
     this.attributes = new Map()
     this.listeners = new Map()
     this.parent = null
+    if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') this.value = ''
   }
 
   tagName: string
@@ -74,7 +76,22 @@ class FakeElement {
   parent: FakeElement | null
   style: Record<string, string> = {}
   dataset: Record<string, string> = {}
+  hidden = false
+  value?: string
+  scrollTop = 0
+  scrolledIntoView = 0
   private ownText = ''
+
+  focus(): void {
+    if (this.ownerDocument !== undefined) {
+      this.ownerDocument.activeElement = this
+      this.ownerDocument.onFocus?.(this)
+    }
+  }
+
+  scrollIntoView(): void {
+    this.scrolledIntoView += 1
+  }
 
   get nodeType(): number {
     return this.tagName === '#TEXT' ? 3 : this.tagName === '#FRAGMENT' ? 11 : 1
@@ -246,6 +263,8 @@ class FakeDocument {
   documentElement = new FakeElement('html')
   head = new FakeElement('head')
   body = new FakeElement('body')
+  activeElement: FakeElement | null = null
+  onFocus: ((target: FakeElement) => void) | undefined
   defaultView = { MouseEvent: FakeMouseEvent }
   /** 当前挂载的假观察器；属性写入时同步回调，模拟 MutationObserver 的记录派发。 */
   observer: FakeObserver | null = null
@@ -1484,4 +1503,558 @@ test('the # adapter list loads once per opening, filters locally while typing, a
     dispose()
     await nextTurn()
   }
+})
+
+test('the # level-1 list supports ArrowUp/ArrowDown/Enter/Escape and passes through IME, modifiers, and empty-match Enter', async (testContext) => {
+  const dom = new FakeDocument()
+  const events = new FakeElement('document', dom)
+  const view = new FakeElement('window', dom)
+  Object.assign(dom, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: () => undefined,
+    onFocus: (target: FakeElement) => {
+      events.dispatchEvent({ type: 'focusin', target } as never)
+    },
+  })
+  const preferences = new Map<string, string>()
+  Object.assign(view, {
+    innerWidth: 1280,
+    innerHeight: 800,
+    navigator: { maxTouchPoints: 0 },
+    localStorage: { getItem: preferences.get.bind(preferences), setItem: preferences.set.bind(preferences) },
+    getSelection: () => null,
+    removeEventListener: () => undefined,
+  })
+  for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'session-kb-level1' }))
+  const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  let inserted: { ref: string; label: string } | undefined
+  let draft = '#'
+  let draftRev = 1
+  const input = {
+    insertReference(value: { ref: string; label: string }) {
+      inserted = value
+      draft = ''
+      draftRev += 1
+      return true
+    },
+    state: { getSnapshot: () => ({ draft, draftRev, phase: 'plain' }) },
+    caretSpan: () => ({ start: draft.length, end: draft.length, draftRev }),
+    notify: () => undefined,
+  }
+  const ctx = new Context()
+  ctx.provide('commandUi', { register: () => () => undefined })
+  ctx.provide('inputTriggers', { registerSource: () => () => undefined })
+  ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
+  const dispose = registerDelegateCommand(ctx, {
+    rpc: {
+      call: async (_channel, action) => {
+        if (action === 'cli/delegate/capability') return { ok: true, value: { supported: true, supportsEffort: true, code: 'OK', message: '' } }
+        if (action === 'cli/catalog') {
+          return {
+            ok: true,
+            value: [
+              { id: 'codex', name: 'Codex', installed: true, enabled: true, version: '0.159.2', command: 'codex' },
+              { id: 'antigravity', name: 'Antigravity', installed: true, enabled: true, version: '1.0.0', command: 'agy' },
+            ],
+          }
+        }
+        if (action === 'cli/models') {
+          return {
+            ok: true,
+            value: {
+              groups: [{
+                id: 'google',
+                name: 'Google',
+                models: [{ id: 'gemini-neon', name: 'Gemini Neon', efforts: ['low', 'high'] }],
+              }],
+            },
+          }
+        }
+        if (action === 'roles/list') {
+          return {
+            ok: true,
+            value: {
+              roles: [{
+                slug: 'reviewer',
+                name: 'Code Reviewer',
+                description: 'Reviews diffs.',
+                avatar: 'builtin:reviewer',
+                accentColor: 'aqua',
+                adapterId: 'codex',
+                instructions: '# Reviewer',
+                updatedAt: '2026-12-12T00:00:00.000Z',
+              }],
+              diagnostics: [],
+              directory: '/tmp/roles',
+              revision: 1,
+            },
+          }
+        }
+        throw new Error(`Unexpected RPC action: ${action}`)
+      },
+    },
+    locale: { bind: () => (key: string) => key, getSnapshot: () => ({ active: 'zh-CN' }) } as never,
+    dshVersion: '0.2.3-alpha.4',
+  })
+  const press = (key: string, extra: Record<string, unknown> = {}) => {
+    let prevented = false
+    let stopped = false
+    events.dispatchEvent({
+      type: 'keydown',
+      key,
+      target: editor,
+      preventDefault: () => { prevented = true },
+      stopPropagation: () => { stopped = true },
+      ...extra,
+    } as never)
+    return { prevented, stopped }
+  }
+  const activeOptionId = (): string | undefined => dom
+    .querySelector('[data-codingns-delegate-hash-popup]')
+    ?.querySelectorAll('[role="option"]')
+    .find(item => item.getAttribute('data-active') === 'true')
+    ?.dataset.value
+
+  try {
+    await nextTurn()
+    editor.focus()
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    await nextTurn()
+
+    const popup = dom.querySelector('[data-codingns-delegate-hash-popup]')!
+    assert.ok(popup !== null)
+    const ids = popup.querySelectorAll('[role="option"]').map(item => item.dataset.value)
+    assert.equal(ids[0], 'role:reviewer')
+    assert.equal(activeOptionId(), 'role:reviewer')
+
+    // 输入法组合态和修饰键不拦截。
+    assert.equal(press('ArrowDown', { isComposing: true }).prevented, false)
+    assert.equal(press('ArrowDown', { keyCode: 229 }).prevented, false)
+    assert.equal(press('ArrowDown', { ctrlKey: true }).prevented, false)
+    assert.equal(press('Enter', { shiftKey: true }).prevented, false)
+    assert.equal(activeOptionId(), 'role:reviewer')
+
+    // 一级列表左右键保留给输入框光标移动。
+    assert.equal(press('ArrowLeft').prevented, false)
+    assert.equal(press('ArrowRight').prevented, false)
+
+    // 上下方向键循环移动高亮并滚入视野。
+    const down1 = press('ArrowDown')
+    assert.deepEqual(down1, { prevented: true, stopped: true })
+    assert.equal(activeOptionId(), ids[1])
+    assert.equal(popup.querySelectorAll('[role="option"]')[1]!.scrolledIntoView, 1)
+
+    const up1 = press('ArrowUp')
+    assert.deepEqual(up1, { prevented: true, stopped: true })
+    assert.equal(activeOptionId(), 'role:reviewer')
+    const wrapUp = press('ArrowUp')
+    assert.deepEqual(wrapUp, { prevented: true, stopped: true })
+    assert.equal(activeOptionId(), ids.at(-1))
+    const wrapDown = press('ArrowDown')
+    assert.deepEqual(wrapDown, { prevented: true, stopped: true })
+    assert.equal(activeOptionId(), 'role:reviewer')
+
+    // 回车选中当前高亮的角色并关闭弹层。
+    const confirmRole = press('Enter')
+    assert.deepEqual(confirmRole, { prevented: true, stopped: true })
+    assert.equal(inserted?.ref, 'role:reviewer')
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+
+    // 再次打开后用方向键定位到 Agent 并按 Enter 进入模型与思考强度页；长按重复 Enter 不误触发二级选择。
+    inserted = undefined
+    draft = '#'
+    draftRev += 1
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    await nextTurn()
+    while (activeOptionId() !== 'antigravity') press('ArrowDown')
+    assert.deepEqual(press('Enter'), { prevented: true, stopped: true })
+    await nextTurn()
+    assert.ok(dom.querySelector('[aria-label="Gemini Neon · low"]') !== null)
+    assert.deepEqual(press('Enter', { repeat: true }), { prevented: true, stopped: true })
+    assert.equal(inserted, undefined)
+
+    // 回到一级列表并过滤为空：普通输入框内的 Enter 不拦截（避免阻断发送如 `#123` 的消息）。
+    dom.querySelector('[aria-label="delegate.backToAgents"]')!.dispatchEvent({ type: 'click' })
+    await nextTurn()
+    draft = '#unknown-target'
+    draftRev += 1
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    assert.equal(activeOptionId(), undefined)
+    assert.equal(press('Enter').prevented, false)
+    assert.deepEqual(press('Escape'), { prevented: true, stopped: true })
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+  } finally {
+    dispose()
+    await nextTurn()
+  }
+})
+
+test('the model and effort popup supports 2D keyboard navigation, always switches effort on Left/Right even while searching, and restores focus', async (testContext) => {
+  const dom = new FakeDocument()
+  const events = new FakeElement('document', dom)
+  const view = new FakeElement('window', dom)
+  Object.assign(dom, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: () => undefined,
+    onFocus: (target: FakeElement) => {
+      events.dispatchEvent({ type: 'focusin', target } as never)
+    },
+  })
+  const preferences = new Map<string, string>()
+  const navigatorStub = { maxTouchPoints: 0 }
+  Object.assign(view, {
+    innerWidth: 1280,
+    innerHeight: 800,
+    navigator: navigatorStub,
+    localStorage: { getItem: preferences.get.bind(preferences), setItem: preferences.set.bind(preferences) },
+    getSelection: () => null,
+    removeEventListener: () => undefined,
+  })
+  for (const [name, value] of Object.entries({ document: dom, window: view, Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const conversation = dom.body.appendChild(element(dom, 'div', { 'data-conversation-session': 'session-kb-model' }))
+  const editor = conversation.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  const outsideInput = dom.body.appendChild(element(dom, 'input', { type: 'text' }))
+  let inserted: { ref: string; label: string } | undefined
+  let selectCommand!: (option: { id: string; label: string; supportsEffort?: boolean }, session: { sessionId: string }) => Promise<void>
+  let draft = '#'
+  let draftRev = 1
+  let inputFocusCount = 0
+  const input = {
+    insertReference(value: { ref: string; label: string }) {
+      inserted = value
+      return true
+    },
+    focus() {
+      inputFocusCount += 1
+      editor.focus()
+    },
+    state: { getSnapshot: () => ({ draft, draftRev, phase: 'plain' }) },
+    caretSpan: () => ({ start: draft.length, end: draft.length, draftRev }),
+    notify: () => undefined,
+  }
+  const ctx = new Context()
+  ctx.provide('commandUi', {
+    register: (command: { ui: { onSelect: typeof selectCommand } }) => {
+      selectCommand = command.ui.onSelect
+      return () => undefined
+    },
+  })
+  ctx.provide('inputTriggers', { registerSource: () => () => undefined })
+  ctx.provide('conversation', { input: { for: () => input, shell: () => input } })
+  const dispose = registerDelegateCommand(ctx, {
+    rpc: {
+      call: async (_channel, action) => {
+        if (action === 'cli/delegate/capability') return { ok: true, value: { supported: true, supportsEffort: true, code: 'OK', message: '' } }
+        if (action === 'cli/catalog') {
+          return {
+            ok: true,
+            value: [{ id: 'antigravity', name: 'Antigravity', installed: true, enabled: true, version: '1.0.0', command: 'agy' }],
+          }
+        }
+        if (action === 'roles/list') return { ok: true, value: { roles: [], diagnostics: [], directory: '/tmp/roles', revision: 1 } }
+        if (action === 'cli/models') {
+          return {
+            ok: true,
+            value: {
+              groups: [{
+                id: 'google',
+                name: 'Google',
+                models: [
+                  { id: 'default-model', name: '跟随 Antigravity 默认模型', efforts: [] },
+                  { id: 'gemini-neon', name: 'Gemini Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+                  { id: 'gemini-carbon', name: 'Gemini Carbon', efforts: ['low', 'medium', 'high'] },
+                  { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
+                  { id: 'gemini-hydrogen', name: 'Gemini Hydrogen', efforts: ['low', 'high'] },
+                  { id: 'gemini-lithium', name: 'Gemini Lithium', efforts: ['low', 'medium'] },
+                ],
+              }],
+            },
+          }
+        }
+        throw new Error(`Unexpected RPC action: ${action}`)
+      },
+    },
+    locale: { bind: () => (key: string) => key, getSnapshot: () => ({ active: 'zh-CN' }) } as never,
+    dshVersion: '0.2.3-alpha.4',
+  })
+
+  const press = (key: string, target: FakeElement | null = dom.activeElement ?? editor, extra: Record<string, unknown> = {}) => {
+    let prevented = false
+    let stopped = false
+    events.dispatchEvent({
+      type: 'keydown',
+      key,
+      target,
+      preventDefault: () => { prevented = true },
+      stopPropagation: () => { stopped = true },
+      ...extra,
+    } as never)
+    return { prevented, stopped }
+  }
+  const activeLevelLabel = (): string | null | undefined => dom
+    .querySelector('[data-codingns-delegate-hash-popup]')
+    ?.querySelectorAll('button')
+    .find(btn => btn.getAttribute('data-active') === 'true')
+    ?.getAttribute('aria-label')
+  const searchBox = (): FakeElement | null => dom.querySelector('[data-codingns-delegate-hash-popup]')?.querySelector('input') ?? null
+
+  try {
+    await nextTurn()
+    // 预设上次选择为 Gemini Neon · high。
+    preferences.set('codingns.delegate.last:local:antigravity', JSON.stringify(['gemini-neon', 'high']))
+    const session = { sessionId: 'session-kb-model' }
+    const adapter = { id: 'antigravity', label: 'Antigravity', supportsEffort: true }
+
+    // 1. 桌面端打开（>5 模型）：自动聚焦搜索框，默认高亮「上次选择」，Enter 直接复用并恢复输入框焦点。
+    draft = '/delegate'
+    draftRev += 1
+    editor.focus()
+    await selectCommand(adapter, session)
+    await nextTurn()
+    const firstSearch = searchBox()!
+    assert.ok(firstSearch !== null)
+    assert.equal(dom.activeElement, firstSearch)
+    const recentBtn = dom.querySelector('[data-codingns-delegate-recent]')!
+    assert.equal(recentBtn.getAttribute('data-active'), 'true')
+    // 无关输入框上的按键不受影响。
+    assert.equal(press('ArrowDown', outsideInput).prevented, false)
+    const focusBeforeEnter = inputFocusCount
+    assert.deepEqual(press('Enter'), { prevented: true, stopped: true })
+    assert.equal(inserted?.label, 'Antigravity · Gemini Neon · high')
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+    assert.equal(inputFocusCount, focusBeforeEnter + 1)
+    assert.equal(dom.activeElement, editor)
+
+    // 2. 再次打开：↓ 依次经过无思考强度模型、Gemini Neon（默认停在上次选中的 high 档）、左右循环切档。
+    inserted = undefined
+    await selectCommand(adapter, session)
+    await nextTurn()
+    const defaultRow = dom.querySelectorAll('[role="option"]').find(row => row.dataset.value === 'default-model')!
+    assert.equal(defaultRow.parent?.getAttribute('data-simple'), 'true')
+    assert.deepEqual(press('ArrowDown'), { prevented: true, stopped: true })
+    assert.equal(defaultRow.getAttribute('data-active'), 'true')
+    // 无思考强度行上左右键不拦截。
+    assert.equal(press('ArrowRight').prevented, false)
+
+    // 再按 ↓ 落到 Gemini Neon：默认高亮上次选中的 high，同时保留 data-selected="true"。
+    assert.deepEqual(press('ArrowDown'), { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Neon · high')
+    assert.equal(dom.querySelector('[aria-label="Gemini Neon · high"]')!.getAttribute('data-selected'), 'true')
+    // → 切到 xhigh，再 → 循环回 low，← 循环回 xhigh。
+    assert.deepEqual(press('ArrowRight'), { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Neon · xhigh')
+    assert.equal(dom.querySelector('[aria-label="Gemini Neon · high"]')!.getAttribute('data-selected'), 'true')
+    assert.deepEqual(press('ArrowRight'), { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Neon · low')
+    assert.deepEqual(press('ArrowLeft'), { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Neon · xhigh')
+
+    // 鼠标移到 Gemini Carbon · medium 同步高亮；随后按 ↓ 切到 Gemini Helium，同坐标 mousemove 不抢回焦点。
+    const carbonMedium = dom.querySelector('[aria-label="Gemini Carbon · medium"]')!
+    carbonMedium.dispatchEvent({ type: 'mousemove', clientX: 120, clientY: 200 } as never)
+    assert.equal(activeLevelLabel(), 'Gemini Carbon · medium')
+    assert.deepEqual(press('ArrowDown'), { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Helium · low')
+    carbonMedium.dispatchEvent({ type: 'mousemove', clientX: 120, clientY: 200 } as never)
+    assert.equal(activeLevelLabel(), 'Gemini Helium · low')
+
+    // 返回按钮聚焦时按 Enter 不拦截。
+    const backBtn = dom.querySelector('[aria-label="delegate.backToAgents"]')!
+    assert.equal(press('Enter', backBtn).prevented, false)
+
+    // 3. 在搜索框输入文字后：过滤列表、重置高亮到首项，且 ←/→ 仍始终直接切换思考强度。
+    const search = searchBox()!
+    search.focus()
+    search.value = 'carbon'
+    search.dispatchEvent({ type: 'input', target: search } as never)
+    assert.equal(dom.querySelector('[data-codingns-delegate-recent]')!.hidden, true)
+    assert.equal(activeLevelLabel(), 'Gemini Carbon · medium')
+    const leftWhileSearching = press('ArrowLeft', search)
+    assert.deepEqual(leftWhileSearching, { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Carbon · low')
+    const rightWhileSearching = press('ArrowRight', search)
+    assert.deepEqual(rightWhileSearching, { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Carbon · medium')
+    const rightAgain = press('ArrowRight', search)
+    assert.deepEqual(rightAgain, { prevented: true, stopped: true })
+    assert.equal(activeLevelLabel(), 'Gemini Carbon · high')
+    const focusBeforeSearchEnter = inputFocusCount
+    assert.deepEqual(press('Enter', search), { prevented: true, stopped: true })
+    assert.equal(inserted?.label, 'Antigravity · Gemini Carbon · high')
+    assert.equal(inputFocusCount, focusBeforeSearchEnter + 1)
+    assert.equal(dom.activeElement, editor)
+
+    // 4. 通过 `#` 进入模型页，搜索框无匹配时按 Enter 拦截不插入；
+    // 模型页按 Escape 回退到 Agent 选择页并高亮刚退出的 Agent，再按一次 Escape 才关闭并恢复焦点但不重弹 `#`。
+    inserted = undefined
+    draft = '#'
+    draftRev += 1
+    editor.focus()
+    events.dispatchEvent({ type: 'input', target: editor } as never)
+    await nextTurn()
+    await nextTurn()
+    // 选中 Antigravity 进入模型页。
+    while (dom.querySelector('[data-codingns-delegate-hash-popup]')?.querySelectorAll('[role="option"]').find(row => row.getAttribute('data-active') === 'true')?.dataset.value !== 'antigravity') {
+      press('ArrowDown', editor)
+    }
+    press('Enter', editor)
+    await nextTurn()
+    const hashSearch = searchBox()!
+    assert.equal(dom.activeElement, hashSearch)
+    hashSearch.value = 'no-such-model'
+    hashSearch.dispatchEvent({ type: 'input', target: hashSearch } as never)
+    assert.equal(activeLevelLabel(), undefined)
+    assert.deepEqual(press('Enter', hashSearch), { prevented: true, stopped: true })
+    assert.equal(inserted, undefined)
+    assert.deepEqual(press('Escape', hashSearch), { prevented: true, stopped: true })
+    await nextTurn()
+    const backPopup = dom.querySelector('[data-codingns-delegate-hash-popup]')
+    assert.ok(backPopup !== null, '模型页按 Escape 应回到 Agent 选择页而不是直接关闭')
+    assert.equal(backPopup.querySelectorAll('[role="option"]').find(row => row.getAttribute('data-active') === 'true')?.dataset.value, 'antigravity')
+    // 在 Agent 选择页再按一次 Escape 才关闭弹层并调用 input.focus() 恢复光标。
+    const focusBeforeEscClose = inputFocusCount
+    assert.deepEqual(press('Escape', dom.body), { prevented: true, stopped: true })
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+    assert.equal(inputFocusCount, focusBeforeEscClose + 1)
+    assert.equal(dom.activeElement, editor)
+    // 等待 focusin 后的 microtask 与延迟重试，确认 Escape 恢复焦点不会把 `#` 弹层重新弹开。
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+
+    // 5. 触摸设备窗口下进入模型页不自动聚焦搜索框（避免弹出软键盘）；连续两次 Escape 依次退回 Agent 页与关闭。
+    navigatorStub.maxTouchPoints = 5
+    Object.assign(view, { innerWidth: 390 })
+    editor.focus()
+    await selectCommand(adapter, session)
+    await nextTurn()
+    assert.notEqual(dom.activeElement, searchBox())
+    press('Escape', editor)
+    await nextTurn()
+    assert.ok(dom.querySelector('[data-codingns-delegate-hash-popup]') !== null)
+    press('Escape', editor)
+    assert.equal(dom.querySelector('[data-codingns-delegate-hash-popup]'), null)
+
+    // 6. 样式表包含键盘激活态样式。
+    assert.match(DELEGATE_POPUP_CSS, /button\.codingns-dlg-item\[data-active=true\]/u)
+    assert.match(DELEGATE_POPUP_CSS, /\.codingns-dlg-recent\[data-active=true\]/u)
+    assert.match(DELEGATE_POPUP_CSS, /\.codingns-dlg-model\[data-active=true\]/u)
+    assert.match(DELEGATE_POPUP_CSS, /\.codingns-dlg-level\[data-active=true\]/u)
+  } finally {
+    dispose()
+    await nextTurn()
+  }
+})
+
+test('/委派 Agent 弹层未聚焦搜索框时仍转发 ArrowDown/ArrowUp/Enter/Escape，聚焦内部时不重复触发且销毁后解绑', (testContext) => {
+  const dom = new FakeDocument()
+  const listeners = new Set<(event: KeyboardEvent) => void>()
+  class FakeKeyboardEvent {
+    type: string
+    key: string
+    constructor(type: string, init?: { key?: string }) {
+      this.type = type
+      this.key = init?.key ?? ''
+    }
+    preventDefault(): void {}
+    stopPropagation(): void {}
+  }
+  Object.assign(dom, {
+    addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => listeners.delete(listener),
+    defaultView: { MouseEvent: FakeMouseEvent, KeyboardEvent: FakeKeyboardEvent },
+  })
+  for (const [name, value] of Object.entries({ Element: FakeElement, HTMLElement: FakeElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    testContext.after(() => {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, name)
+      else Object.defineProperty(globalThis, name, previous)
+    })
+  }
+  const composerCard = dom.body.appendChild(element(dom, 'div', { 'data-composer-card': '' }))
+  const overlay = composerCard.appendChild(element(dom, 'div', { 'data-composer-overlay': '' }))
+  const popupCard = overlay.appendChild(element(dom, 'div', {}))
+  const search = popupCard.appendChild(element(dom, 'input', { placeholder: '搜索外部 Agent' }))
+  const composerEditor = composerCard.appendChild(element(dom, 'div', { contenteditable: 'true' }))
+  const outsideInput = dom.body.appendChild(element(dom, 'input', { type: 'text' }))
+
+  const forwarded: string[] = []
+  search.addEventListener('keydown', (event: unknown) => {
+    forwarded.push((event as { key: string }).key)
+  })
+
+  const controller = startDelegateUiDom({
+    document: dom as never,
+    MutationObserver: FakeObserver as never,
+    menuLabel: () => '委派',
+    popupPlaceholder: () => '搜索外部 Agent',
+  })
+
+  const fire = (key: string, target: unknown, extra: Record<string, unknown> = {}) => {
+    let prevented = false
+    let stopped = false
+    for (const listener of [...listeners]) {
+      listener({
+        key,
+        target,
+        preventDefault: () => { prevented = true },
+        stopPropagation: () => { stopped = true },
+        ...extra,
+      } as never)
+    }
+    return { prevented, stopped }
+  }
+
+  try {
+    // 焦点掉到 body 或停在输入框（例如窄屏触控保护或列表仍在加载）：方向键、Enter 与 Escape 均转发给弹层。
+    assert.deepEqual(fire('ArrowDown', dom.body), { prevented: true, stopped: true })
+    assert.deepEqual(fire('ArrowUp', composerEditor), { prevented: true, stopped: true })
+    assert.deepEqual(fire('Enter', dom.body), { prevented: true, stopped: true })
+    assert.deepEqual(fire('Enter', dom.body, { repeat: true }), { prevented: true, stopped: true })
+    assert.deepEqual(fire('Escape', dom.body), { prevented: true, stopped: true })
+    assert.deepEqual(forwarded, ['ArrowDown', 'ArrowUp', 'Enter', 'Escape'])
+
+    // 焦点已在弹层搜索框内部：交由 DSH 原生 onKeyDown，不拦截也不重复转发。
+    forwarded.length = 0
+    assert.deepEqual(fire('ArrowDown', search), { prevented: false, stopped: false })
+    assert.deepEqual(fire('Escape', search), { prevented: false, stopped: false })
+    assert.deepEqual(forwarded, [])
+
+    // 输入法、修饰键、无关输入框不劫持；但 Escape 仍能退出弹层。
+    assert.deepEqual(fire('ArrowDown', dom.body, { isComposing: true }), { prevented: false, stopped: false })
+    assert.deepEqual(fire('ArrowDown', dom.body, { keyCode: 229 }), { prevented: false, stopped: false })
+    assert.deepEqual(fire('ArrowDown', dom.body, { ctrlKey: true }), { prevented: false, stopped: false })
+    assert.deepEqual(fire('ArrowDown', outsideInput), { prevented: false, stopped: false })
+    assert.deepEqual(forwarded, [])
+
+    // 二级模型弹层打开时，桥接让位给模型弹层本身。
+    const hashPopup = dom.body.appendChild(element(dom, 'div', { 'data-codingns-delegate-hash-popup': '' }))
+    assert.deepEqual(fire('ArrowDown', dom.body), { prevented: false, stopped: false })
+    assert.deepEqual(fire('Escape', dom.body), { prevented: false, stopped: false })
+    hashPopup.remove()
+  } finally {
+    controller.dispose()
+  }
+
+  // 停用后监听彻底解绑。
+  assert.deepEqual(fire('ArrowDown', dom.body), { prevented: false, stopped: false })
+  assert.deepEqual(forwarded, [])
 })

@@ -215,6 +215,31 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
   }
 
   if (dom !== undefined) installDelegateUiStyles(dom)
+  const onPopupKeyDown = (event: KeyboardEvent): void => {
+    if (disposed || dom === undefined || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    if (dom.querySelector('[data-codingns-delegate-hash-popup]') !== null) return
+    const search = findDelegatePopupSearch(dom, options.popupPlaceholder())
+    if (search === undefined) return
+    const card = search.parentElement ?? (search.parentNode as Element | null)
+    if (card === null) return
+    // 焦点已在弹层内部时，交由 DSH 原生 PopupSelectView.onKeyDown 直接处理，避免重复触发。
+    if (containsEventTarget(card, event.target)) return
+    if (event.key === 'Escape') {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      dispatchKeyLike(search, 'Escape')
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
+    if (isUnrelatedPopupKeyTarget(event.target)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Enter' && event.repeat) return
+    dispatchKeyLike(search, event.key)
+  }
+  dom?.addEventListener?.('keydown', onPopupKeyDown, true)
   // 菜单行只在悬停/方向键变化时改写 aria-selected（结构不变），因此必须观察属性才能
   // 把高亮同步到克隆行；扫描期间的自我触发由 scan() 里的断开-重连兜住。
   observer = dom === undefined || Observer === undefined ? undefined : new Observer(onMutations)
@@ -227,6 +252,7 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
       if (disposed) return
       disposed = true
       observer?.disconnect()
+      dom?.removeEventListener?.('keydown', onPopupKeyDown, true)
       stopMenuOrder?.()
       activeProxies = []
       if (requestRefresh === scheduleFullScan) requestRefresh = undefined
@@ -639,6 +665,52 @@ function buildTimelineChip(
   text.textContent = `@${label}`
   chip.append(text)
   return chip
+}
+
+/** 通过插件自己的搜索占位符定位 `/委派` 弹层的搜索框（含加载中、就绪与失败态）。 */
+function findDelegatePopupSearch(dom: Document, placeholder: string): Element | undefined {
+  if (placeholder === '') return undefined
+  for (const input of dom.querySelectorAll('input')) {
+    if (input.getAttribute('placeholder') !== placeholder) continue
+    if (input.closest?.('[data-composer-overlay]') !== null && input.closest?.('[data-composer-overlay]') !== undefined) {
+      return input
+    }
+    const card = input.parentElement ?? (input.parentNode as Element | null)
+    if (card?.querySelector?.(MENU_LISTBOX_SELECTOR) !== null && card?.querySelector?.(MENU_LISTBOX_SELECTOR) !== undefined) {
+      return input
+    }
+  }
+  return undefined
+}
+
+function containsEventTarget(container: Element, target: EventTarget | null): boolean {
+  if (target === null || target === undefined) return false
+  if (container === target) return true
+  if (typeof container.contains === 'function' && typeof Node !== 'undefined' && target instanceof Node) {
+    return container.contains(target)
+  }
+  let current = (target as { parentNode?: unknown }).parentNode
+  while (current !== null && current !== undefined) {
+    if (current === container) return true
+    current = (current as { parentNode?: unknown }).parentNode
+  }
+  return false
+}
+
+function isUnrelatedPopupKeyTarget(target: EventTarget | null): boolean {
+  if (target === null || target === undefined || !(target instanceof Element)) return false
+  if (target.closest('[data-composer-card]') !== null) return false
+  return target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], [role="dialog"], [aria-modal="true"]') !== null
+}
+
+/** 在 `/委派` 弹层搜索框上派发可冒泡 keydown，复用 DSH 原生 PopupSelectView 的键盘处理。 */
+function dispatchKeyLike(target: Element, key: string): void {
+  const view = (target.ownerDocument as (Document & { defaultView?: Window | null }) | null | undefined)?.defaultView
+  const KeyboardEventCtor = view?.KeyboardEvent ?? (typeof KeyboardEvent === 'undefined' ? undefined : KeyboardEvent)
+  const event = KeyboardEventCtor === undefined
+    ? Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key })
+    : new KeyboardEventCtor('keydown', { key, bubbles: true, cancelable: true })
+  target.dispatchEvent(event)
 }
 
 /** 通过插件自己的搜索占位符识别委派弹层，避免影响其它 popupSelect 命令。 */

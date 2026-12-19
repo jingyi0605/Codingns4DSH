@@ -33,6 +33,7 @@ const POPUP_ITEM_SELECTOR = '[role="menuitem"],[role="menuitemradio"],[role="men
 const DIRECTORY_EDITOR_SCOPE_SELECTOR = '[class*="_editorScope"]'
 const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'])
 const ACTIVATION_MAX_MS = 700
+const KEYBOARD_FOCUS_WINDOW_MS = 300
 const TAP_MAX_DISTANCE_PX = 12
 
 export interface TouchAutoFocusWindowLike extends Pick<TouchInputFocusWindowLike, 'innerWidth' | 'navigator'> {
@@ -73,19 +74,31 @@ export function startTouchInputFocusGuard(options: {
   let active = false
   let disposed = false
   let activation: { readonly input: InputElementLike; readonly at: number; readonly point: { x: number; y: number } | null } | undefined
+  let keyboardFocusUntil = 0
   let restoreFocus: (() => void) | undefined
 
-  const allowed = (input: InputElementLike): boolean => activation?.input === input
-    && Date.now() - activation.at <= ACTIVATION_MAX_MS
+  const allowed = (input: InputElementLike): boolean =>
+    (activation?.input === input && Date.now() - activation.at <= ACTIVATION_MAX_MS)
+    || (Date.now() <= keyboardFocusUntil && inComposer(input))
 
   const blurActiveInput = (): void => {
     const input = editableInput(dom?.activeElement)
     if (input !== null && !inPopupSurface(input)) input.blur?.()
   }
-  const revoke = (): void => { activation = undefined }
+  const revoke = (): void => {
+    activation = undefined
+    keyboardFocusUntil = 0
+  }
+
+  const onKeyDown = (event: unknown): void => {
+    if (!trustedEvent(event)) return
+    const key = (event as { key?: unknown }).key
+    if (key === 'Enter' || key === 'Escape') keyboardFocusUntil = Date.now() + KEYBOARD_FOCUS_WINDOW_MS
+  }
 
   const onActivate = (event: unknown): void => {
     if (!trustedEvent(event)) return
+    keyboardFocusUntil = 0
     const target = eventTarget(event)
     const input = tappedInput(target)
     activation = input === null ? undefined : { input, at: Date.now(), point: eventPoint(event) }
@@ -147,6 +160,7 @@ export function startTouchInputFocusGuard(options: {
     active = false
     revoke()
     for (const [type, listener] of listeners) dom.removeEventListener(type, listener, true)
+    win?.removeEventListener('keydown', onKeyDown, true)
     win?.removeEventListener('blur', onBackground)
     restoreFocus?.()
     restoreFocus = undefined
@@ -159,6 +173,9 @@ export function startTouchInputFocusGuard(options: {
     active = true
     installFocusGuard()
     for (const [type, listener] of listeners) dom.addEventListener(type, listener, { capture: true, passive: true })
+    // 在 window 捕获阶段先于 document 上的弹层键盘监听记录真实物理按键，
+    // 让按 Enter 确认或按 Escape 退出弹层后的 Composer 焦点恢复不被当成自动弹出软键盘拦截。
+    win?.addEventListener('keydown', onKeyDown, { capture: true, passive: true })
     // 只监听窗口本身。捕获子元素的 blur 会在按下新输入框与 focusin 之间撤销这次点按。
     win?.addEventListener('blur', onBackground)
     // 页面初次挂载时可能已经存在自动焦点，不能把它当成用户输入意图。
@@ -198,6 +215,11 @@ function isEditable(element: InputElementLike): boolean {
   if (value === 'false') return false
   return element.isContentEditable === true || value === '' || value === 'true' || value === 'plaintext-only'
     || element.getAttribute?.('data-composer-input') === 'true'
+}
+
+function inComposer(input: InputElementLike): boolean {
+  return input.getAttribute?.('data-composer-input') === 'true'
+    || closest(input, '[data-composer-card]') !== null
 }
 
 /**
