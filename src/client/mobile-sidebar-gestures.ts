@@ -555,7 +555,8 @@ function isNativeInteractionTouch(touch: TouchPoint): boolean {
 
 function hasHorizontalScrollableTarget(touch: TouchPoint): boolean {
   const targets = [touch.target, ...touch.path]
-  return targets.some((target) => isHorizontalScrollableTarget(target))
+  const visited = new Set<object>()
+  return targets.some((target) => isHorizontalScrollableTarget(target, visited))
 }
 
 function isRightbarTarget(touch: TouchPoint): boolean {
@@ -639,9 +640,8 @@ function isNativeInteractionTarget(target: unknown): boolean {
  * 必须同时具备横向滚动样式和实际的 `scrollWidth > clientWidth`。只设置
  * `overflow: auto` 的聊天纵向列表不能因此抢走左右侧栏唤起手势。
  */
-export function isHorizontalScrollableTarget(target: unknown): boolean {
+export function isHorizontalScrollableTarget(target: unknown, visited = new Set<object>()): boolean {
   let current: unknown = target
-  const visited = new Set<object>()
   for (let depth = 0; depth < 32 && isObjectLike(current); depth += 1) {
     if (visited.has(current)) return false
     visited.add(current)

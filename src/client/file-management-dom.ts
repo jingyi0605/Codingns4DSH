@@ -71,12 +71,14 @@ export function startFileManagementDom(
     ? undefined
     : new MutationObserver((records) => {
       if (disposed || !options.fileEditor) return
-      // 聊天增量只检查新增子树；文件预览内部更新只检查所属预览，不扫描整页。
+      // 优先处理已有预览，跳过消息和侧栏树内部的无关增量。
       const roots = new Set<HTMLElement>()
       for (const record of records) {
-        const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement
-        const preview = target?.closest<HTMLElement>(DOCUMENT_PREVIEW_SELECTOR)
+        const node = record.target
+        const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
+        const preview = target?.closest?.<HTMLElement>(DOCUMENT_PREVIEW_SELECTOR)
         if (preview) roots.add(preview)
+        else if (target?.closest?.('[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"]') != null) continue
         for (const node of record.addedNodes) {
           if (node.nodeType !== 1) continue
           const element = node as HTMLElement

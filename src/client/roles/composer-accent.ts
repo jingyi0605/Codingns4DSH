@@ -102,11 +102,14 @@ export function buildRoleComposerAccentCss(): string {
       + '--codingns-role-pulse-halo-high:color-mix(in srgb,var(--codingns-role-accent) 32%,transparent);'
       + '--codingns-role-pulse-glow-high:color-mix(in srgb,var(--codingns-role-accent-end) 40%,transparent)'
       + '}',
-    `@keyframes ${ROLE_COMPOSER_PULSE_KEYFRAME}{`
-      + '0%,100%{box-shadow:0 0 0 1.25px var(--codingns-role-pulse-ring-low),0 0 0 3px var(--codingns-role-pulse-halo-low),0 4px 18px 0 var(--codingns-role-pulse-glow-low)}'
-      + '50%{box-shadow:0 0 0 1.75px var(--codingns-role-pulse-ring-high),0 0 0 4.5px var(--codingns-role-pulse-halo-high),0 0 22px 2px var(--codingns-role-pulse-glow-high)}'
-      + '}',
-    `${hasWorking}{--dsw-elevation-stroke-color:var(--codingns-role-pulse-ring-high);animation:${ROLE_COMPOSER_PULSE_KEYFRAME} 1.8s ease-in-out infinite}`,
-    `@media (prefers-reduced-motion:reduce){${hasWorking}{animation:none;box-shadow:0 0 0 1.5px var(--codingns-role-pulse-ring-high),0 0 0 3.5px var(--codingns-role-pulse-halo-high),0 4px 18px 0 var(--codingns-role-pulse-glow-low)}}`,
+    `@keyframes ${ROLE_COMPOSER_PULSE_KEYFRAME}{0%,100%{opacity:0}50%{opacity:1}}`,
+    `${hasWorking}{position:relative;--dsw-elevation-stroke-color:var(--codingns-role-pulse-ring-high);`
+      + 'box-shadow:0 0 0 1.25px var(--codingns-role-pulse-ring-low),0 0 0 3px var(--codingns-role-pulse-halo-low),0 4px 18px 0 var(--codingns-role-pulse-glow-low)}',
+    `${hasWorking}::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;`
+      + 'box-shadow:0 0 0 1.75px var(--codingns-role-pulse-ring-high),0 0 0 4.5px var(--codingns-role-pulse-halo-high),0 0 22px 2px var(--codingns-role-pulse-glow-high);'
+      + `opacity:0;will-change:opacity;animation:${ROLE_COMPOSER_PULSE_KEYFRAME} 1.8s ease-in-out infinite}`,
+    '@media (prefers-reduced-motion:reduce){'
+      + `${hasWorking}{transition:none;box-shadow:0 0 0 1.5px var(--codingns-role-pulse-ring-high),0 0 0 3.5px var(--codingns-role-pulse-halo-high),0 4px 18px 0 var(--codingns-role-pulse-glow-low)}`
+      + `${hasWorking}::after{animation:none;opacity:0;will-change:auto}}`,
   ].join('')
 }

@@ -7,6 +7,7 @@ import {
   subscribeCrossHostBindings,
 } from './cross-host-bindings-store.js'
 import { peerHostTagStyle, resolvePeerHostColor } from './peer-host-color.js'
+import { isWorkspaceDecorationMutation } from './workspace-row-decoration.js'
 import { resolveCodingNsTranslator, type CodingNsLocale } from './locale.js'
 
 /**
@@ -153,13 +154,15 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
     })
   }
 
-  const observer = Observer === undefined ? undefined : new Observer((records) => {
+  const observer = Observer === undefined ? undefined : new Observer((records = []) => {
     if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags && getCrossHostBindings().length === 0)) return
-    if (records.length === 0 || records.some((record) =>
-      (record.type === 'attributes' && (record.attributeName === 'aria-expanded' || record.attributeName === 'data-row-key'))
-      || touchesWorkspaceRow(record.target, true)
-      || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => touchesWorkspaceRow(node, false)))
-      || [...disconnectedRows.keys()].some((row) => row.isConnected === false)) scheduleScan()
+    const relevant = records.some(record => {
+      if (isWorkspaceDecorationMutation(record)) return false
+      if (record.type === 'attributes') return record.attributeName === 'aria-expanded' || record.attributeName === 'data-row-key'
+      if (touchesWorkspaceRow(record.target, true)) return true
+      return [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some(node => touchesWorkspaceRow(node, false))
+    })
+    if (records.length === 0 || relevant || [...disconnectedRows.keys()].some(row => row.isConnected === false)) scheduleScan()
   })
   if (observer !== undefined && dom.documentElement !== null) {
     observer.observe(dom.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-row-key'] })

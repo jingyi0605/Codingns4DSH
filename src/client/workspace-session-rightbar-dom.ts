@@ -164,20 +164,22 @@ export function startWorkspaceSessionRightbarDom(
 
 /** 只检查布局节点和变动的子树；消息正文与左侧树内的样式变化不读取布局。 */
 function isRightbarMutationRelevant(record: MutationRecord): boolean {
-  const target = record.target as Element
-  if (record.attributeName === 'data-sidebar-right-open' || target.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
+  const node = record.target
+  const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
+  if (record.attributeName === 'data-sidebar-right-open' || target?.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
+  // class 被移除后，仍需识别原先参与布局的节点。
+  if (record.attributeName === 'class' && /(?:^|\s)workbench-(?:shell|auxiliary|side-resizer)(?:\s|$)/u.test(record.oldValue ?? '')) return true
+  if (target?.closest?.('[data-conversation-session], [role="tree"]') != null) return false
   if (record.type === 'childList') {
     return [...record.addedNodes, ...record.removedNodes].some((node) => {
+      if (node.nodeType != null && node.nodeType !== 1) return false
       const element = node as Element
       return element.matches?.(RIGHTBAR_LAYOUT_SELECTOR) === true
         || element.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
     })
   }
-  // class 被移除后，仍需识别原先参与布局的节点。
-  if (record.attributeName === 'class' && /(?:^|\s)workbench-(?:shell|auxiliary|side-resizer)(?:\s|$)/u.test(record.oldValue ?? '')) return true
-  if (target.closest?.('[data-conversation-session], [role="tree"]') != null) return false
   // body 或工作台外层的 class/style 也可能改变容器宽度。
-  return target.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
+  return target?.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
 }
 
 function dispatchNativeResize(handle: HTMLElement, targetWindow: Window, targetClientX: number): boolean {

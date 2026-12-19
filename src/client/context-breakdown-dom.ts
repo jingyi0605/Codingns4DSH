@@ -76,10 +76,12 @@ export function startContextBreakdownDom(
 
   const scan = (): void => {
     if (disposed || dom === undefined) return
+    const panels = contextMeterPanels(dom)
+    if (panels.length === 0) return
     const sessionId = openContextMeterSessionId(dom)
     const adapterId = sessionId === undefined ? undefined : adapterIdForSession(sessionId)
     const hideComposition = adapterId !== undefined && hiddenAdapterIds.has(adapterId)
-    for (const panel of contextMeterPanels(dom)) {
+    for (const panel of panels) {
       if (hideComposition) panel.setAttribute(CONTEXT_BREAKDOWN_HIDDEN_ATTRIBUTE, '')
       else panel.removeAttribute(CONTEXT_BREAKDOWN_HIDDEN_ATTRIBUTE)
     }
@@ -111,7 +113,16 @@ export function startContextBreakdownDom(
   }
 
   installContextBreakdownStyles(dom)
-  const observer = dom === undefined || Observer === undefined ? undefined : new Observer(scheduleScan)
+  const touchesPanel = (node: Node): boolean => {
+    const element = node as Element
+    return element.getAttribute?.('role') === 'dialog'
+      || element.hasAttribute?.(CONTEXT_BREAKDOWN_HIDDEN_ATTRIBUTE)
+  }
+  const observer = dom === undefined || Observer === undefined ? undefined : new Observer((records = []) => {
+    if (records.length === 0 || records.some(record =>
+      Array.from(record.addedNodes ?? []).some(touchesPanel) || Array.from(record.removedNodes ?? []).some(touchesPanel),
+    )) scheduleScan()
+  })
   const observeTarget = dom?.body ?? dom?.documentElement
   if (observer !== undefined && observeTarget !== undefined && observeTarget !== null) {
     observer.observe(observeTarget, { childList: true })

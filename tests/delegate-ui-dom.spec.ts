@@ -1079,6 +1079,22 @@ test('流式更新不查询文档，菜单变更按需批量扫描，refresh 保
     dom.querySelectorAll = (selector) => { queries.push(selector); return queryAll(selector) }
     const unrelated = element(dom, 'div')
     dom.body.appendChild(unrelated)
+    let subtreeQueries = 0
+    const chunk = element(dom, 'span')
+    chunk.querySelector = () => { subtreeQueries++; return null }
+    for (const attrs of [{ 'data-chat-flow-kind': 'assistant' }, { class: 'dsh_assistantRow' }, { role: 'tree' }, { 'data-sidebar-list-area': '' }]) {
+      const parent = element(dom, 'div', attrs)
+      dom.observer!.trigger([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [chunk], removedNodes: [chunk] }])
+    }
+    dom.observer!.trigger([{ type: 'attributes', target: element(dom, 'div', { role: 'treeitem' }), attributeName: 'aria-selected' }])
+    await nextTurn()
+    assert.deepEqual([subtreeQueries, queries.length], [0, 0])
+    const user = element(dom, 'div', { 'data-chat-flow-kind': 'user' })
+    dom.observer!.trigger([{ type: 'childList', target: user, addedNodes: [element(dom, 'span')], removedNodes: [] }])
+    await nextTurn()
+    assert.equal(queries.length, 1)
+    assert.ok(queries[0].includes('userRow'))
+    queries.length = 0
     for (let index = 0; index < 3; index++) {
       dom.observer!.trigger([{ type: 'childList', target: unrelated, addedNodes: [element(dom, 'span')], removedNodes: [] }])
     }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
+import { observeEnvironmentMount } from '../data/build/dist/client/environment-subscription-strip.js'
 import {
   CLOUD_COMPUTER_OPEN_EVENT,
   startCloudComputerManagementPanel,
@@ -34,6 +35,24 @@ class FakeElement {
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase()
+  }
+
+  get lastElementChild() { return this.children.at(-1) ?? null }
+  get parentNode() { return this.parentElement }
+  get firstElementChild() { return this.children[0] ?? null }
+  contains(node: FakeElement | null): boolean {
+    return node === this || this.children.some(child => child.contains(node))
+  }
+  matches(selector: string): boolean {
+    return selector.split(', ').some(part => matches(this, part))
+  }
+  closest(selector: string): FakeElement | null {
+    return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null
+  }
+  appendChild(node: FakeElement) {
+    node.remove()
+    this.append(node)
+    return node
   }
 
   get firstChild(): FakeElement | null {
@@ -183,6 +202,8 @@ class FakeDocument {
 
 function matches(node: FakeElement, selector: string): boolean {
   if (selector === '*') return true
+  const classPart = /^\[class\*="([^"]+)"\]$/u.exec(selector)
+  if (classPart) return node.attributes.get('class')?.includes(classPart[1]!) === true
   const exactAttr = /^\[([^=\]]+)="([^"]+)"\]$/u.exec(selector)
   if (exactAttr !== null) return node.attributes.get(exactAttr[1]!) === exactAttr[2]
   const attr = /^\[([^\]]+)\]$/u.exec(selector)
@@ -193,6 +214,112 @@ function matches(node: FakeElement, selector: string): boolean {
 async function flushMicrotasks(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 15))
 }
+
+test('环境订阅条忽略侧栏与悬停浮层，支持旧版卡片延迟挂载、原生锚点替换与恢复', () => {
+  const dom = new FakeDocument()
+  const host = dom.createElement('div')
+  const tree = dom.createElement('div')
+  tree.setAttribute('role', 'tree')
+  const conv = dom.createElement('section')
+  conv.setAttribute('data-conversation-session', 'a')
+  dom.body.append(tree, conv)
+  let frame: FrameRequestCallback | undefined
+  Object.assign(dom.defaultView, {
+    requestAnimationFrame(fn: FrameRequestCallback) { frame = fn; return 1 },
+    cancelAnimationFrame() { frame = undefined },
+  })
+  const flush = () => {
+    const run = frame
+    frame = undefined
+    assert.ok(run)
+    run(0)
+  }
+  let notify: MutationCallback
+  const previous = globalThis.MutationObserver
+  globalThis.MutationObserver = class {
+    constructor(callback: MutationCallback) { notify = callback }
+    observe() {}
+    disconnect() {}
+  } as never
+  const change = (target: FakeElement, addedNodes: FakeElement[], removedNodes: FakeElement[] = []) => {
+    notify([{ type: 'childList', target, addedNodes, removedNodes }] as never, {} as MutationObserver)
+  }
+  let scans = 0
+  const query = dom.querySelectorAll.bind(dom)
+  dom.querySelectorAll = selector => { scans++; return query(selector) }
+  const mount = observeEnvironmentMount(dom as never, host as never)
+  try {
+    assert.equal(host.parentElement, null)
+    const portal = dom.createElement('span')
+    const tip = dom.createElement('span')
+    tip.setAttribute('role', 'tooltip')
+    tip.textContent = 'Environment'
+    const baseline = scans
+    const chunk = dom.createElement('div')
+    chunk.querySelector = () => assert.fail('流式节点不应查询环境锚点')
+    for (const marker of ['data-chat-flow-kind', 'assistantRow', 'userRow', 'data-message-bubble', 'data-composer-card']) {
+      const row = dom.createElement('div')
+      if (marker.startsWith('data-')) row.setAttribute(marker, '')
+      else row.setAttribute('class', 'dsh_' + marker)
+      const content = dom.createElement('div')
+      conv.append(row)
+      row.append(content)
+      change(content, [chunk], [chunk])
+    }
+    change({ nodeType: 3, parentElement: tree } as never, [conv])
+    change(dom.body, [{ tagName: 'SPAN', className: { toString() { assert.fail('SVG className 不应转为字符串') } }, getAttribute: () => null } as never])
+    change(tree, [tip])
+    change(dom.body, [portal], [tip])
+    change(dom.body, [tip], [portal])
+    change(conv, [dom.createElement('p')])
+    assert.equal(frame, undefined)
+    assert.equal(scans, baseline)
+    const card = dom.createElement('div')
+    const title = dom.createElement('span')
+    title.textContent = '环境'
+    card.append(title)
+    conv.append(card)
+    change(conv, [card])
+    flush()
+    const detail = dom.createElement('div')
+    detail.textContent = 'project'
+    card.append(detail)
+    change(card, [detail])
+    flush()
+    assert.equal(host.parentElement, card)
+    change(tree, [portal])
+    change(dom.body, [portal])
+    change(conv, [dom.createElement('p')])
+    assert.equal(frame, undefined)
+    const section = dom.createElement('div')
+    section.setAttribute('data-session-panel-section', 'environment')
+    conv.append(section)
+    change(conv, [section])
+    flush()
+    assert.equal(host.parentElement, section)
+    host.remove()
+    change(section, [], [host])
+    flush()
+    assert.equal(host.parentElement, section)
+    conv.setAttribute('data-conversation-session', 'b')
+    notify!([{ type: 'attributes', target: conv, attributeName: 'data-conversation-session' }] as never, {} as MutationObserver)
+    flush()
+    assert.equal(host.parentElement, section)
+    conv.remove()
+    change(dom.body, [], [conv])
+    flush()
+    assert.equal(host.parentElement, null)
+    dom.body.append(conv)
+    mount.refresh()
+    assert.equal(host.parentElement, section)
+    notify!([], {} as MutationObserver)
+    assert.ok(frame)
+  } finally {
+    mount.dispose()
+    globalThis.MutationObserver = previous
+  }
+  assert.equal(frame, undefined)
+})
 
 test('cloud-computer panel pairs machine, enforces read-only vs normalized takeover coordinates, downgrades on conflict, falls back to PNG, and manages sessions/snapshots cleanly', async () => {
   const dom = new FakeDocument()
@@ -770,6 +897,13 @@ test('right-sidebar session preview mounts live thumbnail below Environment card
     pngPollIntervalMs: 0,
     heartbeatIntervalMs: 0,
   })
+  const originalObserver = globalThis.MutationObserver
+  let notify: MutationCallback
+  globalThis.MutationObserver = class {
+    constructor(callback: MutationCallback) { notify = callback }
+    observe() {}
+    disconnect() {}
+  } as never
   const preview = startCloudComputerSessionPreview({
     document: dom as unknown as Document,
     rpc: rpc as never,
@@ -783,6 +917,26 @@ test('right-sidebar session preview mounts live thumbnail below Environment card
     assert.ok(card, 'Expected preview card mounted directly under Environment card')
     assert.equal(rightRail.children[0], envCard)
     assert.equal(rightRail.children[1], card)
+    let measurements = 0
+    Object.assign(convRoot, { getBoundingClientRect() { measurements++; return { width: 600, height: 400 } } })
+    Object.assign(dom.defaultView, { getComputedStyle() { measurements++; return {} } })
+    const portal = dom.createElement('span')
+    const tree = dom.createElement('div')
+    tree.setAttribute('role', 'tree')
+    notify!([
+      { type: 'attributes', attributeName: 'data-state', target: portal },
+      { type: 'childList', target: dom.body, addedNodes: [portal], removedNodes: [] },
+      { type: 'childList', target: tree, addedNodes: [convRoot], removedNodes: [] },
+      { type: 'childList', target: card, addedNodes: [portal], removedNodes: [] },
+    ] as never, {} as MutationObserver)
+    await new Promise(resolve => setTimeout(resolve, 35))
+    assert.equal(measurements, 0)
+    card.remove()
+    notify!([{ type: 'childList', target: rightRail, removedNodes: [card] }] as never, {} as MutationObserver)
+    assert.equal(measurements, 0)
+    await new Promise(resolve => setTimeout(resolve, 35))
+    assert.equal(rightRail.children[1], card)
+    assert.ok(measurements > 0)
     assert.equal(card.querySelector('[data-codingns-cc-preview-subtitle]')!.textContent, '1号 · Google Session')
     assert.equal(card.querySelector('[data-codingns-cc-preview-status]')!.textContent, 'Agent 操作中')
     assert.equal(card.getAttribute('data-agent-active'), 'true')
@@ -802,11 +956,14 @@ test('right-sidebar session preview mounts live thumbnail below Environment card
 
     // Switching to an unbound conversation removes the preview card & stops stream
     convRoot.setAttribute('data-conversation-session', 'dsh-sess-plain')
-    preview.refresh()
-    await flushMicrotasks()
+    const before = measurements
+    notify!([{ type: 'attributes', attributeName: 'data-conversation-session', target: convRoot }] as never, {} as MutationObserver)
+    assert.equal(measurements, before)
+    await new Promise(resolve => setTimeout(resolve, 35))
     assert.equal(rightRail.querySelector(`[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}]`), null)
     assert.equal(img.src, '')
   } finally {
+    globalThis.MutationObserver = originalObserver
     preview.dispose()
     panel.dispose()
   }

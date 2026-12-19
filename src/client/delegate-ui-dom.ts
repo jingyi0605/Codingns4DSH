@@ -189,7 +189,7 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
   }
   requestRefresh = scheduleFullScan
 
-  const onMutations = (records: MutationRecord[]): void => {
+  const onMutations = (records: MutationRecord[] = []): void => {
     if (disposed) return
     if (records.length === 0) return scheduleFullScan()
     const menuSelectors = [MENU_LISTBOX_SELECTOR, MENU_OPTION_SELECTOR]
@@ -197,18 +197,34 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
     const timelineSelectors = [TIMELINE_USER_ROW_SELECTOR]
     if (activeProxies.some((proxy) => proxy.isConnected === false || proxy.parentNode === null)) needsMenu = true
     for (const record of records) {
-      if (record.type === 'attributes' && record.attributeName === 'aria-selected') needsMenu = true
-      if (closestDelegateNode(record.target, menuSelectors) !== null) needsMenu = true
-      if (closestDelegateNode(record.target, chipSelectors) !== null) needsChips = true
-      if (closestDelegateNode(record.target, timelineSelectors) !== null) needsTimeline = true
+      if (needsMenu && needsChips && needsTimeline) break
+      const node = record.target
+      const target = node.nodeType != null && node.nodeType !== 1 ? node.parentElement : node as Element
+      if (record.type === 'attributes') {
+        if (needsMenu || record.attributeName !== 'aria-selected') continue
+        if (target?.closest?.('[data-sidebar-list-area], [role="tree"], [role="treeitem"], [data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"]') != null
+          || target?.matches?.('[role="treeitem"]')) continue
+        needsMenu = (typeof target?.matches !== 'function' && typeof target?.closest !== 'function')
+          || closestDelegateNode(target, menuSelectors) !== null
+        continue
+      }
+      // 用户行和提交回显仍需投影委派指令。
+      if (target?.closest?.('[data-chat-flow-kind="assistant"], [class*="assistantRow"], [data-sidebar-list-area], [role="tree"]') != null) continue
+      if (target) {
+        needsMenu ||= closestDelegateNode(target, menuSelectors) !== null
+        needsChips ||= closestDelegateNode(target, chipSelectors) !== null
+        needsTimeline ||= closestDelegateNode(target, timelineSelectors) !== null
+      }
       for (const node of record.addedNodes ?? []) {
-        if (delegateSubtreeTouches(node, menuSelectors)) needsMenu = true
-        if (delegateSubtreeTouches(node, chipSelectors)) needsChips = true
-        if (delegateSubtreeTouches(node, timelineSelectors)) needsTimeline = true
+        if (needsMenu && needsChips && needsTimeline) break
+        needsMenu ||= delegateSubtreeTouches(node, menuSelectors)
+        needsChips ||= delegateSubtreeTouches(node, chipSelectors)
+        needsTimeline ||= delegateSubtreeTouches(node, timelineSelectors)
       }
       for (const node of record.removedNodes ?? []) {
-        if (delegateSubtreeTouches(node, menuSelectors)) needsMenu = true
-        if (delegateSubtreeTouches(node, timelineSelectors)) needsTimeline = true
+        if (needsMenu && needsTimeline) break
+        needsMenu ||= delegateSubtreeTouches(node, menuSelectors)
+        needsTimeline ||= delegateSubtreeTouches(node, timelineSelectors)
       }
     }
     if (needsMenu || needsChips || needsTimeline) scheduleScan()
@@ -252,6 +268,7 @@ function closestDelegateNode(node: Node, selectors: readonly string[]): Element 
 }
 
 function delegateSubtreeTouches(node: Node, selectors: readonly string[]): boolean {
+  if (node.nodeType != null && node.nodeType !== 1) return false
   const element = node as Element
   return selectors.some((selector) => (typeof element.matches === 'function' && element.matches(selector))
     || (typeof element.querySelector === 'function' && element.querySelector(selector) !== null))

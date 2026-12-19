@@ -111,7 +111,14 @@ test('适配器未知时按节流窗口请求一次映射刷新', async () => {
 
 test('观察器变化后重扫新面板，dispose 断开观察与样式订阅', async () => {
   const dom = new FakeDocument()
-  dom.body.appendChild(conversation('session-codex').root)
+  const { root } = conversation('session-codex')
+  dom.body.appendChild(root)
+  let buttonScans = 0
+  const query = root.querySelectorAll.bind(root)
+  root.querySelectorAll = selector => {
+    if (selector === 'button') buttonScans++
+    return query(selector)
+  }
   let observer
   class RecordingObserver extends FakeObserver {
     constructor(callback) {
@@ -126,11 +133,23 @@ test('观察器变化后重扫新面板，dispose 断开观察与样式订阅', 
   })
   await nextTurn()
 
+  assert.equal(buttonScans, 0)
+  const portal = new FakeElement('span')
+  portal.querySelector = () => assert.fail('普通 Portal 不应查询子树')
+  const tip = new FakeElement('span')
+  tip.setAttribute('role', 'tooltip')
   const panel = contextPanel()
   dom.body.appendChild(panel)
-  observer.trigger()
+  observer.trigger([{ type: 'childList', target: dom.body, addedNodes: [panel], removedNodes: [] }])
   await nextTurn()
   assert.equal(panel.hasAttribute(CONTEXT_BREAKDOWN_HIDDEN_ATTRIBUTE), true, 'portal 插入面板后应被立即标记')
+  assert.equal(buttonScans, 1)
+  observer.trigger([{ type: 'childList', target: dom.body, addedNodes: [portal], removedNodes: [tip] }])
+  await nextTurn()
+  assert.equal(buttonScans, 1, '悬停浮层切换不应扫描对话按钮')
+  observer.trigger()
+  await nextTurn()
+  assert.equal(buttonScans, 2)
 
   controller.dispose()
   assert.equal(observer.disconnected, true)
@@ -191,8 +210,8 @@ class FakeObserver {
     this.disconnected = true
   }
 
-  trigger() {
-    this.callback([], this)
+  trigger(records = []) {
+    this.callback(records, this)
   }
 }
 

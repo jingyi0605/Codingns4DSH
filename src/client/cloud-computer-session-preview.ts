@@ -682,7 +682,7 @@ export function startCloudComputerSessionPreview(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-conversation-session', 'data-session-panel', 'hidden'],
+        attributeFilter: environmentAttributes,
       })
     }
   }
@@ -992,38 +992,16 @@ export function startCloudComputerSessionPreview(
     }
   }
 
-  const onMutation = (): void => {
+  const onMutation = (records: MutationRecord[] = []): void => {
     if (disposed || syncingDom || scheduledSync) return
-    const detectedSession = detectActiveDshSessionId(dom)
-    if (detectedSession !== activeSessionId) {
-      scheduleSync()
-      return
-    }
-    if (getDisplayBinding() === null) return
-    if (currentSurface === 'floating') {
-      if (cardEl !== null && isNodeMounted(cardEl)) {
-        if (
-          manualFloatBinding === null &&
-          !isCloudComputerMobileViewport(dom) &&
-          findEnvironmentCardAnchor(dom, activeSessionId) !== null
-        ) {
-          scheduleSync()
-        }
-        return
-      }
-      scheduleSync()
-      return
-    }
-    if (
-      cardEl !== null &&
-      currentAnchor !== null &&
-      isNodeMounted(cardEl) &&
-      isNodeMounted(currentAnchor) &&
-      cardEl.parentElement === currentAnchor.parentElement
-    ) {
-      return
-    }
-    scheduleSync()
+    const bound = getDisplayBinding() !== null
+    const detached = bound && (!isNodeMounted(cardEl) || (currentAnchor !== null
+      && (!isNodeMounted(currentAnchor) || currentAnchor.parentElement !== cardEl?.parentElement)))
+    if (records.length === 0 || detached || records.some(record => {
+      const target = mutationElement(record.target)
+      if (!target || cardEl?.contains?.(target) || target.closest?.(workspaceTree)) return false
+      return affectsEnvironment(record, target, dom, currentAnchor, bound && manualFloatBinding === null)
+    })) scheduleSync()
   }
 
   const onFloatEvent = (event: Event): void => {
@@ -1169,6 +1147,46 @@ export function startCloudComputerSessionPreview(
   }
 }
 
+export const environmentAttributes = ['data-conversation-session', 'data-sidebar-right-session', 'data-session-panel', 'data-session-panel-section', 'data-codingns-cc-env-anchor', 'hidden']
+const environmentRoots = '[data-conversation-session], [data-sidebar-right-session], [data-session-panel], [data-session-panel-section="environment"], [data-codingns-cc-env-anchor]'
+export const workspaceTree = '[data-sidebar-list-area], [role="tree"], [role="treeitem"]'
+
+export function mutationElement(node: Node): Element | null {
+  return 'tagName' in node ? node as Element : node.parentElement
+}
+
+function touchesEnvironment(node: Node): boolean {
+  if (node.nodeType != null && node.nodeType !== 1) return false
+  const element = node as Element
+  return element.matches?.(environmentRoots) || element.querySelector?.(environmentRoots) != null
+}
+
+// 订阅条和预览卡片共用挂载条件。观察器只判断结构，尺寸与可见性由下一帧读取。
+export function affectsEnvironment(record: MutationRecord, target: Element, dom: Document, anchor: HTMLElement | null, checkLegacy: boolean): boolean {
+  if (record.type === 'attributes') {
+    if (record.attributeName === 'hidden') return target.contains?.(anchor) || touchesEnvironment(target)
+    return record.attributeName !== null && environmentAttributes.includes(record.attributeName)
+  }
+  // 环境卡片可能直接挂在会话下，只排除消息和输入框内部的增量。
+  if (target.closest?.('[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-message-bubble], [data-composer-card]') != null) return false
+  for (const node of record.removedNodes ?? []) {
+    if (touchesEnvironment(node)) return true
+  }
+  for (const node of record.addedNodes ?? []) {
+    if (touchesEnvironment(node)) return true
+    if (!checkLegacy || anchor !== null) continue
+    const element = node.nodeType === 3 ? target : node as Element
+    if (!element.tagName || element.matches?.(workspaceTree) || element.classList?.contains('codingns-env-quota-popover')) continue
+    if (target === dom.body && element.tagName === 'SPAN' && typeof element.className === 'string' && /portal/i.test(element.className)) continue
+    if (node.nodeType === 3 && element.children?.length > 0) continue
+    if (hasEnvironmentHeading(element)) return true
+  }
+  // 旧版卡片的标题和内容可能分两次提交。
+  const first = target.firstElementChild
+  return checkLegacy && anchor === null && target !== dom.body && first != null
+    && !first.children?.length && hasEnvironmentHeading(first)
+}
+
 export function detectActiveDshSessionId(dom: Document): string | undefined {
   const convNodes = Array.from(dom.querySelectorAll<HTMLElement>('[data-conversation-session]'))
   const visibleConv = pickVisibleElement(convNodes)
@@ -1196,17 +1214,11 @@ export function findEnvironmentCardAnchor(dom: Document, activeSessionId?: strin
   const visibleConv = pickVisibleElement(
     Array.from(dom.querySelectorAll<HTMLElement>('[data-conversation-session]')),
   )
-  const scopes: HTMLElement[] = []
-  if (visibleConv !== null) scopes.push(visibleConv)
-  if (dom.body !== null && dom.body !== undefined && dom.body !== visibleConv) {
-    scopes.push(dom.body)
-  }
-
-  for (const scope of scopes) {
-    const found = findEnvironmentCardInScope(scope)
+  if (visibleConv !== null && !isInsidePluginOverlay(visibleConv)) {
+    const found = findEnvironmentCardInScope(visibleConv)
     if (found !== null) return found
   }
-  return null
+  return dom.body && dom.body !== visibleConv ? findEnvironmentCardInScope(dom.body, visibleConv) : null
 }
 
 function findSessionPanelEnvironmentSection(
@@ -1371,18 +1383,28 @@ function readActiveConversationTranscriptText(dom: Document, sessionId: string):
   return parts.join(' ')
 }
 
-function findEnvironmentCardInScope(scope: HTMLElement): HTMLElement | null {
-  const allElements = Array.from(scope.querySelectorAll<HTMLElement>('*'))
+// 旧版宿主没有环境区标记。只在子树入口判断是否跳过，避免每个叶子重复检查祖先。
+function* environmentHeadings(root: Element, skip: Element | null): Generator<Element> {
+  const stack = [root]
+  while (stack.length > 0) {
+    const el = stack.pop()!
+    if (el === skip || IGNORED_TEXT_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute('role') === 'tooltip' || isPluginOverlayRoot(el)
+      || el.getAttribute('data-sidebar-list-area') !== null || el.getAttribute('role') === 'tree') continue
+    const children = el.children ?? []
+    if (children.length === 0 && ENV_HEADING_PATTERN.test(el.textContent?.trim() ?? '')) yield el
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!)
+  }
+}
+
+function hasEnvironmentHeading(root: Element): boolean {
+  return !environmentHeadings(root, null).next().done
+}
+
+function findEnvironmentCardInScope(scope: HTMLElement, skip: HTMLElement | null = null): HTMLElement | null {
   let bestCard: HTMLElement | null = null
   let bestScore = -1
 
-  for (const el of allElements) {
-    if (IGNORED_TEXT_TAGS.has(el.tagName)) continue
-    if (isInsidePluginOverlay(el)) continue
-    if (getElementChildren(el).length > 0) continue
-    const text = el.textContent?.trim() ?? ''
-    if (!ENV_HEADING_PATTERN.test(text)) continue
-
+  for (const el of environmentHeadings(scope, skip)) {
     const card = resolveEnclosingCard(el, scope)
     if (card === null) continue
     const rect = readRect(card)
@@ -1396,7 +1418,7 @@ function findEnvironmentCardInScope(scope: HTMLElement): HTMLElement | null {
   return bestCard
 }
 
-function resolveEnclosingCard(headingEl: HTMLElement, scope: HTMLElement): HTMLElement | null {
+function resolveEnclosingCard(headingEl: Element, scope: HTMLElement): HTMLElement | null {
   const headingLen = headingEl.textContent?.trim().length ?? 0
   let cursor: HTMLElement | null = headingEl.parentElement
   for (let depth = 0; depth < 4 && cursor !== null; depth += 1) {
@@ -1523,17 +1545,17 @@ function readRect(el: HTMLElement): { readonly left: number; readonly top: numbe
   }
 }
 
+function isPluginOverlayRoot(node: Element): boolean {
+  return node.getAttribute('role') === 'dialog'
+    || node.getAttribute('data-codingns-cc-modal') !== null
+    || node.getAttribute(CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE) !== null
+    || node.getAttribute('data-codingns-management-panel') !== null
+}
+
 function isInsidePluginOverlay(node: HTMLElement): boolean {
   let cursor: HTMLElement | null = node
   while (cursor !== null) {
-    if (
-      cursor.getAttribute('role') === 'dialog' ||
-      cursor.getAttribute('data-codingns-cc-modal') !== null ||
-      cursor.getAttribute(CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE) !== null ||
-      cursor.getAttribute('data-codingns-management-panel') !== null
-    ) {
-      return true
-    }
+    if (isPluginOverlayRoot(cursor)) return true
     cursor = cursor.parentElement
   }
   return false

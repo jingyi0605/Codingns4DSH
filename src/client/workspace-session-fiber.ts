@@ -9,6 +9,7 @@ export function resolveDshSessionId(row: object): string | undefined {
   const getAttribute = (row as { readonly getAttribute?: (name: string) => string | null }).getAttribute
   if (typeof getAttribute === 'function') {
     const rowKey = getAttribute.call(row, 'data-row-key')
+    if (rowKey?.startsWith('workspace:')) return undefined
     if (rowKey !== null && rowKey.startsWith('session:')) {
       const value = rowKey.slice('session:'.length).trim()
       if (value !== '') return value

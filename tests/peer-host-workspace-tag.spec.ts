@@ -264,6 +264,21 @@ test('空聚合直接返回，有远端标签时过滤流式更新并保留行�
     createVirtualWorkspaceId('peer-1', 'workspace-2'))
   scans = 0
   const title = row.children[0]!.children[0]!
+  const tag = row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)!
+  callback([{ type: 'childList', target: title, addedNodes: [tag], removedNodes: [] }])
+  callback([{ type: 'childList', target: tag, addedNodes: [{ nodeType: 3 }], removedNodes: [] }])
+  for (const attribute of [PEER_HOST_DISMISS_ATTRIBUTE, 'data-codingns-session-logo', 'data-codingns-cross-host-agent-tag']) {
+    const badge = new FakeElement('span')
+    badge.setAttribute(attribute, '')
+    callback([{ type: 'childList', target: title, addedNodes: [], removedNodes: [badge] }])
+  }
+  for (const role of ['status', 'tooltip']) {
+    const tip = new FakeElement('span')
+    tip.setAttribute('role', role)
+    callback([{ type: 'childList', target: row, addedNodes: [tip], removedNodes: [] }])
+  }
+  await settle()
+  assert.equal(scans, 0)
   callback([{ type: 'childList', target: title, addedNodes: [], removedNodes: [] }])
   await settle()
   assert.equal(scans, 2, 'descendants of workspace rows remain relevant without closest/matches')

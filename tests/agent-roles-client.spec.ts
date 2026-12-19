@@ -154,7 +154,12 @@ test('buildRoleComposerAccentCss covers every role accent color, dark theme, pul
     assert.ok(css.includes(`--codingns-role-accent:${palette.accent}`), `missing accent for ${color}`)
     assert.ok(css.includes(`--codingns-role-accent-end:${palette.accentEnd}`), `missing accentEnd for ${color}`)
   }
-  assert.ok(css.includes(`@keyframes ${ROLE_COMPOSER_PULSE_KEYFRAME}`))
+  const frames = css.split(`@keyframes ${ROLE_COMPOSER_PULSE_KEYFRAME}`)[1]?.match(/^.*?}}/)?.[0]
+  assert.equal(frames, '{0%,100%{opacity:0}50%{opacity:1}}')
+  assert.doesNotMatch(frames, /box-shadow/u)
+  const glow = css.split('::after{')[1]?.split('}')[0] ?? ''
+  assert.match(glow, /pointer-events:none/u)
+  assert.match(glow, /will-change:opacity/u)
   assert.ok(css.includes(`[${ROLE_ACCENT_ATTR}][${ROLE_WORKING_ATTR}="true"]`))
   assert.ok(css.includes('body[data-ds-dark-theme]'))
   assert.ok(css.includes('@media (prefers-reduced-motion:reduce)'))
@@ -253,32 +258,46 @@ test('composer card border tints when idle and pulses in role accent color when 
     <div id="working" data-composer-card><div data-codingns-agent="codex" ${ROLE_ACCENT_ATTR}="rose" ${ROLE_WORKING_ATTR}="true"></div></div>
     <div id="plain" data-composer-card><div data-codingns-agent="dsh"></div></div>`,
   })
-  const evaluated = await browser.command('Runtime.evaluate', {
-    returnByValue: true,
-    expression: `(() => {
+  const readStyles = () => browser.evaluate(`(() => {
       const read = (id) => {
-        const s = getComputedStyle(document.getElementById(id));
+        const card = document.getElementById(id);
+        const s = getComputedStyle(card);
+        const glow = getComputedStyle(card, '::after');
         return {
           accent: s.getPropertyValue('--codingns-role-accent').trim(),
           accentEnd: s.getPropertyValue('--codingns-role-accent-end').trim(),
           animationName: s.animationName,
           boxShadow: s.boxShadow,
+          glowAnimation: glow.animationName,
+          glowShadow: glow.boxShadow,
+          glowOpacity: glow.opacity,
+          pointerEvents: glow.pointerEvents,
         };
       };
       return { idle: read('idle'), working: read('working'), plain: read('plain') };
-    })()`,
-  })
-  const result = evaluated.result.value as Record<string, { accent: string; accentEnd: string; animationName: string; boxShadow: string }>
+    })()`)
+  const result = await readStyles()
   assert.equal(result.idle!.accent, ROLE_ACCENT_PALETTE.rose.accent)
   assert.equal(result.idle!.accentEnd, ROLE_ACCENT_PALETTE.rose.accentEnd)
   assert.equal(result.idle!.animationName, 'none')
+  assert.equal(result.idle.glowAnimation, 'none')
   assert.notEqual(result.idle!.boxShadow, result.plain!.boxShadow)
 
   assert.equal(result.working!.accent, ROLE_ACCENT_PALETTE.rose.accent)
-  assert.equal(result.working!.animationName, ROLE_COMPOSER_PULSE_KEYFRAME)
+  assert.equal(result.working.animationName, 'none')
+  assert.match(result.working.boxShadow, /1[.]25px/u)
+  assert.equal(result.working.glowAnimation, ROLE_COMPOSER_PULSE_KEYFRAME)
+  assert.equal(result.working.pointerEvents, 'none')
+  assert.notEqual(result.working.glowShadow, 'none')
 
   assert.equal(result.plain!.accent, '')
   assert.equal(result.plain!.animationName, 'none')
+  assert.equal(result.plain.glowAnimation, 'none')
+  await browser.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  const reduced = await readStyles()
+  assert.equal(reduced.working.glowAnimation, 'none')
+  assert.equal(reduced.working.glowOpacity, '0')
+  assert.match(reduced.working.boxShadow, /1[.]5px/u)
 })
 
 test('Agent picker preloads each Host catalog by Host id so switching Hosts shows lists without reloading', async () => {

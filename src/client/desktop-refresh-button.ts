@@ -90,6 +90,11 @@ export function startDesktopRefreshButton(options: DesktopRefreshButtonOptions =
     })
   }
 
+  const hasValidPlacement = (): boolean => {
+    const next = button?.nextElementSibling
+    return button !== undefined && next != null && dom.body?.contains(button) === true && isPlacementValid(next as HTMLElement)
+  }
+
   const sync = (): void => {
     if (disposed || dom === undefined) return
     if (dom.documentElement?.hasAttribute(WINDOWS_TITLEBAR_ATTRIBUTE) === true) {
@@ -97,8 +102,7 @@ export function startDesktopRefreshButton(options: DesktopRefreshButtonOptions =
       return
     }
     // 快路径：按钮还在，且紧挨着一个仍然合格的收起按钮，就什么都不做。
-    const next = button?.nextElementSibling
-    if (button !== undefined && next != null && dom.body?.contains(button) === true && isPlacementValid(next as HTMLElement)) return
+    if (hasValidPlacement()) return
     const toggle = findPlacement(dom)
     if (toggle === undefined) {
       removeButton()
@@ -115,7 +119,20 @@ export function startDesktopRefreshButton(options: DesktopRefreshButtonOptions =
   }
 
   if (ObserverCtor !== undefined && dom.body !== undefined && dom.body !== null) {
-    observer = new ObserverCtor(() => scheduleSync())
+    observer = new ObserverCtor((records: MutationRecord[] = []) => {
+      if (disposed || queued) return
+      if (records.length > 0) {
+        const isWindowsTitlebar = dom.documentElement?.hasAttribute(WINDOWS_TITLEBAR_ATTRIBUTE) === true
+        if (isWindowsTitlebar ? button === undefined : hasValidPlacement()) return
+        if (button === undefined && records.every(record => {
+          if (record.attributeName === 'data-sidebar-collapsed' || record.attributeName === WINDOWS_TITLEBAR_ATTRIBUTE) return false
+          const node = record.target
+          const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
+          return target?.closest?.('[data-conversation-session], [role="tree"], [data-sidebar-right-panel]') != null
+        })) return
+      }
+      scheduleSync()
+    })
     // 宿主左栏收起/展开会重绘按钮所在的子树；只关心节点增减和左栏折叠标记，不看 class 变化。
     observer.observe(dom.body, {
       childList: true,
@@ -123,6 +140,7 @@ export function startDesktopRefreshButton(options: DesktopRefreshButtonOptions =
       attributes: true,
       attributeFilter: ['data-sidebar-collapsed', WINDOWS_TITLEBAR_ATTRIBUTE],
     })
+    if (dom.documentElement) observer.observe(dom.documentElement, { attributes: true, attributeFilter: [WINDOWS_TITLEBAR_ATTRIBUTE] })
   }
   sync()
 

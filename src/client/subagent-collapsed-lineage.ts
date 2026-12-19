@@ -386,12 +386,9 @@ function normalizeCatalogs(
           || (childCatalog?.length ?? 0) > 0,
       }]
     })
-    const projectionState = projection.state ?? 'loading'
     result[parentId] = {
       entries,
-      state: projectionState === 'idle'
-        ? projection.values?.subagentCatalog === undefined ? 'loading' : 'ready'
-        : projectionState,
+      state: projectionCatalogState(projection),
       ...(projection.error === undefined ? {} : { error: projection.error }),
     }
   }
@@ -410,25 +407,64 @@ function parentSessionIdOf(state: SessionListStateLike, sessionId: SessionIdLike
   return undefined
 }
 
-function sessionStats(
-  root: SessionIdLike,
-  summaries: Readonly<Record<SessionIdLike, SessionSummaryLike>>,
-  catalogs: Readonly<Record<SessionIdLike, CatalogSnapshot>>,
-): { count: number; runningCount: number } {
-  // DSH 原生触发器统计当前父会话的直接子项；递归目录只在展开分支后显示，
-  // 不能把孙级 Agent 混入顶部的“个数”和停止分组。
-  const catalogEntries = catalogs[root]?.entries ?? []
-  const catalogChildren = catalogEntries.flatMap((entry) => entry.kind === 'child' ? [entry.id] : [])
-  const summaryChildren = Object.values(summaries).filter((summary) => summary.origin !== 'side' && summary.origin !== 'rewind' && summary.parentId === root).map((summary) => summary.id)
-  const childIds = new Set([...summaryChildren, ...catalogChildren])
-  let runningCount = 0
-  for (const id of childIds) {
-    const catalogEntry = catalogEntries.find((entry): entry is ChildEntry => entry.kind === 'child' && entry.id === id)
-    if (catalogEntry !== undefined
-      ? childActivity(catalogEntry, summaries) === 'running'
-      : summaries[id]?.running === true) runningCount += 1
+function projectionCatalogState(projection: ProjectionSnapshotLike): CatalogSnapshot['state'] {
+  if (projection.state === 'idle') return projection.values?.subagentCatalog === undefined ? 'loading' : 'ready'
+  return projection.state ?? 'loading'
+}
+
+interface TriggerSummary {
+  catalogState: CatalogSnapshot['state'] | 'missing'
+  hasAnyEntries: boolean
+  directChildCount: number
+  totalCount: number
+  currentLabel?: string
+  runningCount: number
+  statusChildren: [id: string, summaryRunning: boolean][]
+}
+
+// 关闭态只读取当前父目录。摘要可能比目录先到，仍需合并直接子项并排除旁支会话。
+function triggerSnapshot(state: SessionListStateLike, root: string, currentId?: string): string {
+  const summaries = state.byId ?? {}
+  const legacy = state.subagentsByParent?.[root]
+  const projection = state.subagentsByParent === undefined ? state.projectionsBySession?.[root] : undefined
+  const summary: TriggerSummary = {
+    catalogState: legacy?.state ?? (projection ? projectionCatalogState(projection) : 'missing'),
+    hasAnyEntries: Boolean(legacy?.entries.length), directChildCount: 0, totalCount: 0,
+    runningCount: 0, statusChildren: [],
   }
-  return { count: childIds.size, runningCount }
+  const ids = new Set<string>()
+  const addChild = (id: string, label: unknown, legacyEntry?: ChildEntry): void => {
+    summary.directChildCount++
+    if (ids.has(id)) return
+    ids.add(id)
+    if (id === currentId) summary.currentLabel = typeof label === 'string' ? label : id
+    if (legacyEntry) {
+      if (childActivity(legacyEntry, summaries) === 'running') summary.runningCount++
+    } else if (summaries[id]?.running !== false) {
+      // 明确停止的摘要优先于滞后的 status；其余投影项按实时状态、摘要的顺序回退。
+      summary.statusChildren.push([id, summaries[id]?.running === true])
+    }
+  }
+  for (const entry of legacy?.entries ?? []) {
+    if (entry.kind === 'child') addChild(entry.id, entry.label, entry)
+  }
+  for (const entry of projection?.values?.subagentCatalog ?? []) {
+    if (typeof entry.id === 'string') addChild(entry.id, entry.label)
+  }
+  summary.hasAnyEntries ||= summary.directChildCount > 0
+  for (const key in summaries) {
+    const child = summaries[key]!
+    if (child.parentId !== root || child.origin === 'side' || child.origin === 'rewind' || ids.has(child.id)) continue
+    ids.add(child.id)
+    if (child.running === true) summary.runningCount++
+  }
+  summary.totalCount = Math.max(ids.size, summary.directChildCount)
+  // useSyncExternalStore 按 Object.is 比较，重复读取同一语义快照必须返回稳定原始值。
+  return JSON.stringify(summary)
+}
+
+function needsCatalogRefresh(state: TriggerSummary['catalogState'], directCount: number, totalCount: number): boolean {
+  return state !== 'ready' || directCount < totalCount
 }
 
 /**
@@ -442,7 +478,7 @@ export function shouldRefreshSubagentCatalog(
   totalCount: number,
 ): boolean {
   const childCount = catalog?.entries.reduce((count, entry) => count + (entry.kind === 'child' ? 1 : 0), 0) ?? 0
-  return catalog === undefined || catalog.state !== 'ready' || childCount < totalCount
+  return needsCatalogRefresh(catalog?.state ?? 'missing', childCount, totalCount)
 }
 
 function diagnosticText(entry: DiagnosticEntry, t: TranslateNS<typeof SUBAGENT_COLLAPSED_LOCALE_NS>): string {
@@ -587,19 +623,45 @@ interface CatalogDropdownProps extends CatalogInjected {
   readonly t: TranslateNS<typeof SUBAGENT_COLLAPSED_LOCALE_NS>
 }
 
+interface CatalogDropdownMenuProps extends CatalogDropdownProps {
+  expanded: CatalogRowsProps['expanded']
+  inactiveOpen: CatalogRowsProps['inactiveOpen']
+  toggleBranch: CatalogRowsProps['toggleBranch']
+  toggleInactive: CatalogRowsProps['toggleInactive']
+  closeCatalog: () => void
+}
+
+function CatalogDropdownMenu(props: CatalogDropdownMenuProps): ReactElement {
+  const state = props.useSessions(value => value) as unknown as SessionListStateLike
+  const statuses = props.useSessionStatus?.(value => value)
+  const catalogs = useMemo(() => normalizeCatalogs(state, statuses), [state, statuses])
+  return createElement('div', { role: 'tree', 'aria-label': props.t('subagentCollapsed.tree.aria'), style: catalogMenuBodyStyle },
+    createElement(CatalogRows, {
+      parentSessionId: props.rootSessionId,
+      ...(props.currentSessionId === undefined ? {} : { currentSessionId: props.currentSessionId }),
+      catalog: catalogs[props.rootSessionId] ?? { entries: [], state: 'loading' },
+      catalogs, summaries: state.byId ?? {}, level: 1, expanded: props.expanded, inactiveOpen: props.inactiveOpen,
+      openChild: props.openChild, openChildAside: props.openChildAside, refresh: props.refresh,
+      toggleBranch: props.toggleBranch, toggleInactive: props.toggleInactive, closeCatalog: props.closeCatalog, t: props.t,
+    }))
+}
+
 function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
-  const sessionState = props.useSessions((value) => value) as unknown as SessionListStateLike
-  const summaries = sessionState.byId ?? {}
-  const statuses = props.useSessionStatus?.((value) => value)
-  const catalogs = useMemo(() => normalizeCatalogs(sessionState, statuses), [sessionState, statuses])
-  const catalog = catalogs[props.rootSessionId]
-  const stats = useMemo(() => sessionStats(props.rootSessionId, summaries, catalogs), [props.rootSessionId, summaries, catalogs])
-  const directEntries = catalog?.entries.filter((entry): entry is ChildEntry => entry.kind === 'child') ?? []
-  // 目录可能先于会话摘要到达；触发器不能在这段窗口显示为 0 个。
-  const totalCount = Math.max(stats.count, directEntries.length)
-  const runningCount = stats.runningCount
+  const snapshot = props.useSessions(value => triggerSnapshot(value as unknown as SessionListStateLike,
+    props.rootSessionId, props.variant === 'switcher' ? props.currentSessionId : undefined))
+  const summary = useMemo(() => JSON.parse(snapshot) as TriggerSummary, [snapshot])
+  const { catalogState, directChildCount, totalCount, statusChildren } = summary
+  const runningFlags = props.useSessionStatus?.(statuses => {
+    let flags = ''
+    for (const [id, fallback] of statusChildren) flags += (statusRunning(statuses, id) ?? fallback) ? '1' : '0'
+    return flags
+  }) as string | undefined
+  const runningCount = statusChildren.reduce((count, [, fallback], index) =>
+    count + Number(runningFlags === undefined ? fallback : runningFlags[index] === '1'), summary.runningCount)
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState<ReadonlySet<SessionIdLike>>(new Set())
+  // 外部点击和悬停计时器可能在展开分支前注册，关闭时应读取最新集合。
+  const expandedRef = useRef(expanded)
   const [inactiveOpen, setInactiveOpen] = useState<ReadonlySet<SessionIdLike>>(new Set())
   const [position, setPosition] = useState<CSSProperties>()
   const [triggerInteractive, setTriggerInteractive] = useState(false)
@@ -611,7 +673,7 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
   const pinnedRef = useRef(false)
   const setCatalogOpenRef = useRef(props.setCatalogOpen)
   setCatalogOpenRef.current = props.setCatalogOpen
-  const visible = props.variant === 'switcher' || catalog?.state === 'error' || (catalog?.entries.length ?? 0) > 0 || totalCount > 0
+  const visible = props.variant === 'switcher' || catalogState === 'error' || summary.hasAnyEntries || totalCount > 0
 
   const cancelHoverOpen = (): void => {
     if (hoverOpenTimer.current === undefined) return
@@ -632,11 +694,12 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
       // 计数可能来自 Session 摘要，而目录投影仍未加载（尤其是关闭后再次打开时）。
       // 0.2.1 的 setSubagentCatalogOpen 没有拉取副作用，必须在打开入口主动刷新父会话，
       // 否则弹层会显示为空目录，已停止的子智能体也无法重新出现。
-      if (shouldRefreshSubagentCatalog(catalog, totalCount)) props.refresh(props.rootSessionId)
+      if (needsCatalogRefresh(catalogState, directChildCount, totalCount)) props.refresh(props.rootSessionId)
     } else {
       pinnedRef.current = false
-      const closing = new Set(expanded)
-      setOpen(false); setPosition(undefined); setExpanded(new Set()); setInactiveOpen(new Set())
+      const closing = expandedRef.current
+      expandedRef.current = new Set()
+      setOpen(false); setPosition(undefined); setExpanded(expandedRef.current); setInactiveOpen(new Set())
       for (const sessionId of closing) props.setCatalogOpen(sessionId, false)
       props.setCatalogOpen(props.rootSessionId, false)
     }
@@ -687,12 +750,13 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
     }
   }
   const toggleBranch = (childSessionId: SessionIdLike): void => {
-    if (expanded.has(childSessionId)) {
-      setExpanded(current => new Set([...current].filter(id => id !== childSessionId)))
-      props.setCatalogOpen(childSessionId, false)
-    } else {
-      setExpanded(current => new Set(current).add(childSessionId))
-      props.setCatalogOpen(childSessionId, true)
+    const next = new Set(expandedRef.current)
+    const opening = !next.delete(childSessionId)
+    if (opening) next.add(childSessionId)
+    expandedRef.current = next
+    setExpanded(next)
+    props.setCatalogOpen(childSessionId, opening)
+    if (opening) {
       // 0.2.1 不再有 setSubagentCatalogOpen 的拉取副作用；显式刷新保证
       // 展开分支时仍能得到完整的子目录，旧版则由 Session Controller 去重。
       props.refresh(childSessionId)
@@ -725,12 +789,14 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
     return () => { window.removeEventListener('resize', placeMenu); document.removeEventListener('scroll', placeMenu, true) }
   }, [open])
   useEffect(() => () => { cancelHoverOpen(); cancelHoverClose() }, [])
-  useEffect(() => () => { setCatalogOpenRef.current(props.rootSessionId, false) }, [props.rootSessionId])
+  useEffect(() => () => {
+    for (const id of expandedRef.current) setCatalogOpenRef.current(id, false)
+    setCatalogOpenRef.current(props.rootSessionId, false)
+  }, [props.rootSessionId])
   useEffect(() => { if (!visible && open) close() }, [visible, open])
   if (!visible) return null
 
-  const currentEntry = props.currentSessionId === undefined ? undefined : catalog?.entries.find(entry => entry.kind === 'child' && entry.id === props.currentSessionId)
-  const title = currentEntry?.kind === 'child' ? currentEntry.label ?? currentEntry.id : props.displayTitle
+  const title = summary.currentLabel ?? props.displayTitle
   const totalKey = totalCount === 1 ? 'subagentCollapsed.count.total.one' : 'subagentCollapsed.count.total.other'
   const runningKey = runningCount === 1 ? 'subagentCollapsed.count.running.one' : 'subagentCollapsed.count.running.other'
   const triggerText = props.variant === 'switcher'
@@ -750,7 +816,10 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
     onClick: handleTriggerClick, onKeyDown: handleTriggerKeyDown,
     style: { display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 28, maxWidth: props.variant === 'switcher' ? 244 : undefined, padding: '3px 2px', border: 0, borderRadius: 'var(--dsw-radius-sm)', background: 'transparent', color: triggerColor, fontSize: uiFontSize(12), lineHeight: '18px', fontWeight: props.variant === 'switcher' && !ancestorSwitcher ? 500 : undefined, cursor: 'pointer', outline: 'none' },
   }, props.variant === 'count' && runningCount > 0 ? createElement(StateDot, { state: 'ongoing' }) : null, createElement('span', { style: { flex: 1, minWidth: 0, maxWidth: 244, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, triggerText), props.variant === 'switcher' ? subagentSwitcherIcon() : createElement('span', { style: { display: 'inline-flex', transition: 'transform .12s', transform: open ? 'rotate(180deg)' : undefined } }, createElement(resolveChevronDownIcon())))
-  const menu = open ? createElement('div', { ref: menuRef, role: 'presentation', onMouseEnter: cancelHoverClose, onMouseLeave: scheduleHoverClose, onKeyDown: navigate, style: { ...catalogStyle(), ...position } }, createElement('div', { role: 'tree', 'aria-label': props.t('subagentCollapsed.tree.aria'), style: catalogMenuBodyStyle }, createElement(CatalogRows, { parentSessionId: props.rootSessionId, ...(props.currentSessionId === undefined ? {} : { currentSessionId: props.currentSessionId }), catalog: catalog ?? { entries: [], state: 'loading' }, catalogs, summaries, expanded, inactiveOpen, level: 1, openChild: props.openChild, openChildAside: props.openChildAside, refresh: props.refresh, toggleBranch, toggleInactive, closeCatalog: close, t: props.t }))) : null
+  const menu = open ? createElement('div', {
+    ref: menuRef, role: 'presentation', onMouseEnter: cancelHoverClose, onMouseLeave: scheduleHoverClose,
+    onKeyDown: navigate, style: { ...catalogStyle(), ...position },
+  }, createElement(CatalogDropdownMenu, { ...props, expanded, inactiveOpen, toggleBranch, toggleInactive, closeCatalog: close })) : null
   const renderedMenu = menu === null ? null : typeof document === 'undefined' ? menu : createPortal(menu, document.body)
   return createElement('div', { ref: rootRef, onMouseLeave: scheduleHoverClose, style: { position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0, marginLeft: props.variant === 'switcher' ? 6 : undefined } },
     button,
@@ -760,8 +829,7 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
 
 /** DSH 原生 lineage 的兼容投影：保持原生树结构，仅增加停止项折叠投影。 */
 export function CollapsedSubagentLineage(props: CollapsedLineageProps): ReactElement {
-  const state = props.useSessions((value) => value) as unknown as SessionListStateLike
-  const parentId = parentSessionIdOf(state, props.lineageSessionId)
+  const parentId = props.useSessions(value => parentSessionIdOf(value as unknown as SessionListStateLike, props.lineageSessionId))
   const shared = { useSessions: props.useSessions, useSessionStatus: props.useSessionStatus, openChild: props.openChild, openChildAside: props.openChildAside, refresh: props.refresh, setCatalogOpen: props.setCatalogOpen, t: props.t }
   // DSH 0.2.0+ 已把根会话的目录计数迁移到 header.actions。lineage 只负责
   // 子会话的面包屑；根会话在这里返回空，避免同一个目录出现两个入口。
@@ -774,8 +842,8 @@ export function CollapsedSubagentLineage(props: CollapsedLineageProps): ReactEle
 
 /** DSH 0.2.1 根会话把计数入口放进 header.actions；这里必须覆盖这个 Slot。 */
 export function CollapsedSubagentCatalogAction(props: CollapsedCatalogActionProps): ReactElement {
-  const state = props.useSessions((value) => value) as unknown as SessionListStateLike
-  if (state.byId?.[props.sessionId]?.origin === 'subagent') return createElement(Fragment, null)
+  const isSubagent = props.useSessions(value => value.byId?.[props.sessionId]?.origin === 'subagent')
+  if (isSubagent) return createElement(Fragment, null)
   return createElement(CatalogDropdown, {
     useSessions: props.useSessions,
     useSessionStatus: props.useSessionStatus,
