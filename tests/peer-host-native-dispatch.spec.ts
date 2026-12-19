@@ -186,3 +186,54 @@ test('线上载荷只接受 args 信封或名字参数对象', () => {
   assert.throws(() => readWireArgs({ args: [] }), (error: unknown) => (error as { code?: string }).code === 'CODINGNS_RPC_INVALID')
   assert.throws(() => readWireArgs([1, 2]), (error: unknown) => (error as { code?: string }).code === 'CODINGNS_RPC_INVALID')
 })
+
+test('跨版本 PeerHost 在 models/catalog 与 session/modelCatalog 之间自动回退并补齐 routableProviders', async () => {
+  const legacyCalls: Array<{ namespace: string; method: string }> = []
+  const legacyGateway = {
+    invoke: async (request: { namespace: string; method: string }) => {
+      legacyCalls.push({ namespace: request.namespace, method: request.method })
+      return {
+        default: { provider: 'deepseek-account', model: 'deepseek-chat' },
+        groups: [{ id: 'deepseek-account', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek' }] }],
+        failures: [],
+      }
+    },
+    stream: async () => (async function* () {})(),
+  }
+  const legacyCtx = {
+    get: (name: string) => {
+      if (name === 'typertGateway') return legacyGateway
+      if (name === 'sessionController') return { modelCatalog: async () => ({}), initializeDefaultModel: async () => undefined }
+      return undefined
+    },
+  }
+  const legacyDispatch = resolveDshNativeDispatch(legacyCtx as never)!
+  const adapted = await legacyDispatch.rpc('models/catalog', { args: {} }) as { routableProviders?: string[] }
+  assert.deepEqual(legacyCalls, [{ namespace: 'session', method: 'modelCatalog' }])
+  assert.deepEqual(adapted.routableProviders, ['deepseek-account'])
+
+  await legacyDispatch.rpc('models/initializeDefaultModel', { args: {} })
+  assert.deepEqual(legacyCalls.at(-1), { namespace: 'session', method: 'initializeDefaultModel' })
+
+  const modernCalls: Array<{ namespace: string; method: string }> = []
+  const modernGateway = {
+    invoke: async (request: { namespace: string; method: string }) => {
+      modernCalls.push({ namespace: request.namespace, method: request.method })
+      return { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }
+    },
+    stream: async () => (async function* () {})(),
+  }
+  const modernCtx = {
+    get: (name: string) => {
+      if (name === 'typertGateway') return modernGateway
+      if (name === 'modelController') return { catalog: async () => ({}), initializeDefaultModel: async () => undefined }
+      return undefined
+    },
+  }
+  const modernDispatch = resolveDshNativeDispatch(modernCtx as never)!
+  await modernDispatch.rpc('session/modelCatalog', { args: {} })
+  assert.deepEqual(modernCalls, [{ namespace: 'models', method: 'catalog' }])
+
+  await modernDispatch.rpc('session/initializeDefaultModel', { args: {} })
+  assert.deepEqual(modernCalls.at(-1), { namespace: 'models', method: 'initializeDefaultModel' })
+})

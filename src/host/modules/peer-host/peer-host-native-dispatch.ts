@@ -50,12 +50,13 @@ export function resolveDshNativeDispatch(ctx: Context | undefined, options: DshN
   return {
     async rpc(method, payload, signal, peer) {
       if (method === '$events/result') return dispatchEventResult(ctx, payload, signal, peer)
-      const target = endpoint(method)
+      const target = resolveCrossVersionModelEndpoint(ctx, method) ?? endpoint(method)
       const args = readWireArgs(payload)
-      return await invokeWithServiceReadinessRetry(
+      const result = await invokeWithServiceReadinessRetry(
         () => service.invoke!({ ...target, args, ...nativePeerRequest(ctx.get('connection'), peer), ...(signal === undefined ? {} : { signal }) }),
         signal,
       )
+      return method === 'models/catalog' ? ensureRoutableProviders(result) : result
     },
     async stream(method, payload, signal, peer) {
       if (method === '$events') {
@@ -176,6 +177,66 @@ export function readWireArgs(payload: unknown): Record<string, unknown> {
     return args
   }
   return record
+}
+
+function readOptionalService(ctx: Context, name: string): Record<string, unknown> | null {
+  try {
+    return asRecord(ctx.get(name))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Bridge model-catalog Remote endpoints across DSH versions:
+ * - DSH >=0.2.3-alpha.4 hosts `models/catalog` and `models/initializeDefaultModel` on `modelController`
+ * - DSH <=0.2.3-alpha.3 hosts `session/modelCatalog` and `session/initializeDefaultModel` on `sessionController`
+ * Only reroutes when the requested controller method is absent and the sibling controller is mounted.
+ */
+function resolveCrossVersionModelEndpoint(
+  ctx: Context,
+  method: string,
+): { namespace: string; method: string } | undefined {
+  if (method !== 'models/catalog'
+    && method !== 'session/modelCatalog'
+    && method !== 'models/initializeDefaultModel'
+    && method !== 'session/initializeDefaultModel') {
+    return undefined
+  }
+  const modelController = readOptionalService(ctx, 'modelController')
+  const sessionController = readOptionalService(ctx, 'sessionController')
+  if (method === 'models/catalog'
+    && typeof modelController?.catalog !== 'function'
+    && typeof sessionController?.modelCatalog === 'function') {
+    return { namespace: 'session', method: 'modelCatalog' }
+  }
+  if (method === 'session/modelCatalog'
+    && typeof sessionController?.modelCatalog !== 'function'
+    && typeof modelController?.catalog === 'function') {
+    return { namespace: 'models', method: 'catalog' }
+  }
+  if (method === 'models/initializeDefaultModel'
+    && typeof modelController?.initializeDefaultModel !== 'function'
+    && typeof sessionController?.initializeDefaultModel === 'function') {
+    return { namespace: 'session', method: 'initializeDefaultModel' }
+  }
+  if (method === 'session/initializeDefaultModel'
+    && typeof sessionController?.initializeDefaultModel !== 'function'
+    && typeof modelController?.initializeDefaultModel === 'function') {
+    return { namespace: 'models', method: 'initializeDefaultModel' }
+  }
+  return undefined
+}
+
+/** DSH 0.3.0 strict schema requires `routableProviders`; derive it when adapting legacy `session/modelCatalog` responses. */
+function ensureRoutableProviders(value: unknown): unknown {
+  const record = asRecord(value)
+  if (record === null || Array.isArray(record.routableProviders) || !Array.isArray(record.groups)) return value
+  const routableProviders = record.groups.flatMap((group) => {
+    const id = asRecord(group)?.id
+    return typeof id === 'string' && id !== '' ? [id] : []
+  })
+  return { ...record, routableProviders }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
