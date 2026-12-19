@@ -52,6 +52,7 @@ export function startWorkspaceSessionLogoDom(
   const scanRows = (rows: Iterable<HTMLElement>): void => {
     if (disposed || dom === undefined) return
     for (const row of rows) {
+      if (row.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
       if (row.isConnected === false) continue
       const sessionId = resolveDshSessionId(row)
       if (sessionId === undefined) continue
@@ -170,7 +171,7 @@ function collectAffectedSessionRows(mutations: readonly MutationRecord[]): Set<H
     }
     for (const node of Array.from(mutation.addedNodes ?? [])) {
       const element = asElement(node)
-      if (element === null || isLogoNode(element)) continue
+      if (element === null || element.matches?.('[data-sidebar-right-panel], .workbench-auxiliary') || isLogoNode(element)) continue
       if (typeof element.getAttribute === 'function' && element.getAttribute('role') === 'treeitem') {
         rows.add(element as HTMLElement)
       }
@@ -210,8 +211,9 @@ function isLogoOnlyMutation(mutation: MutationRecord): boolean {
 
 function isInsideNonTreePane(element: Element): boolean {
   if (typeof element.closest !== 'function') return false
+  if (element.closest('[data-sidebar-right-panel], .workbench-auxiliary') != null) return true
   if (element.closest('[role="tree"], [role="treeitem"]') !== null) return false
-  return element.closest('[data-conversation-session], [data-sidebar-right-panel]') !== null
+  return element.closest('[data-conversation-session]') !== null
 }
 
 /** 移除当前文档中全部由本模块插入的节点。 */

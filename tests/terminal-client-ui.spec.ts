@@ -3,6 +3,9 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import ts from 'typescript'
+import { createHookRenderer } from './fixtures/react-hook-renderer.js'
+import { CodingNsXtermView } from '../src/client/terminal/xterm-view.js'
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -17,6 +20,42 @@ test('终端入口复用 DSH 内置按钮与菜单，不退回原生表单控件
   assert.match(source, /icon: createElement\(resolvePlusIcon\(\)\)/u)
   assert.doesNotMatch(source, /createElement\(['"]select['"]/u)
   assert.doesNotMatch(source, /border:\s*['"]1px solid currentColor/u)
+})
+
+test('隐藏终端连续输出保持 React 快照引用，关闭调试时仅写屏和确认', async (t) => {
+  const source = await readFile(join(projectRoot, 'src/client/terminal/xterm-view.ts'), 'utf8')
+  const body = source.slice(source.indexOf('function renderTerminalSurface('), source.indexOf('function TerminalStatus('))
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const render = new Function('terminalDebugEnabled', js + '\nreturn renderTerminalSurface')(() => false)
+  let snapshot: any = { phase: 'connected', writable: true, info: { state: 'running', cols: 80, rows: 24 } }
+  const subscribe = () => () => undefined
+  const ack: number[] = []
+  const view = { state: { subscribe, getSnapshot: () => snapshot }, acknowledge: (revision: number) => ack.push(revision) }
+  const ui = createHookRenderer(CodingNsXtermView, {
+    active: false, visible: false, view, settings: { subscribe, getSnapshot: () => ({}) },
+  } as never)
+  t.after(() => ui.dispose())
+  const read = () => (ui.render().props as any).children[0].props.state
+  const first = read()
+  let writes = 0
+  const surface = { lastRevision: 0, terminal: {
+    options: {}, buffer: { active: { baseY: 1 } },
+    element: { dataset: {}, querySelector() { assert.fail('调试关闭时不应查询 viewport 或读取布局') } },
+    write(data: string, done: () => void) { assert.equal(data, 'text'); writes++; done() },
+  } }
+  for (let revision = 1; revision <= 100; revision++) {
+    snapshot = { ...snapshot, render: { revision, frame: { type: 'output', data: 'text' } } }
+    render(surface, view)
+    assert.equal(read(), first)
+  }
+  assert.equal(writes, 100)
+  assert.deepEqual(ack, Array.from({ length: 100 }, (_, i) => i + 1))
+  for (const change of [{ writable: false }, { error: 'error' }, { phase: 'disconnected' }, { info: { state: 'exited', exitCode: 1 } }]) {
+    const previous = read()
+    snapshot = { ...snapshot, ...change }
+    assert.notEqual(read(), previous)
+    assert.equal(read().render, undefined)
+  }
 })
 
 test('聚合页内终端列表支持双击重命名', async () => {
@@ -339,6 +378,9 @@ test('移动端虚拟键盘出现时终端宿主收缩到可视视口之上', as
 
   // 布局视口不会随软键盘收缩，必须按 visualViewport 的高度裁剪宿主，
   // 并监听 scroll（iOS 可能先平移可视视口，再触发 resize）。
+  assert.ok(source.includes("window.addEventListener('resize', scheduleMeasure)"))
+  assert.ok(source.includes("window.removeEventListener('resize', scheduleMeasure)"))
+  assert.ok(source.includes("visualViewport?.addEventListener('resize', handleViewportChange)"))
   assert.match(source, /syncTerminalViewport\(host\)/u)
   assert.match(source, /if \(active\) syncTerminalViewport\(host\)/u)
   assert.match(source, /window\.visualViewport\?\.height \?\? window\.innerHeight/u)

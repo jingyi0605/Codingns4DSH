@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { headlessBrowser } from './headless-browser-driver.js'
 import { createLocalDshWebRuntimeProvider, createRemoteWebRuntimeFeature, type DshWebRuntimeProvider } from '../data/build/dist/host/remote-web-runtime.js'
 import type { DshEnvelope } from '../data/build/dist/transport/dsh-envelope.js'
 
@@ -55,6 +57,35 @@ test('Remote Web Session 按 sessionId 保存并可继续读取 boot 和资源',
   await feature.handleStream?.(asset.value)
   assert.equal(asset.sent[0]?.type, 'web.asset.response')
   assert.deepEqual([...asset.sent[0]!.body!], [1, 2])
+})
+
+test('远程欢迎声明只扫描新增子树，兼容旧弹窗分批挂载', async t => {
+  const browser = await headlessBrowser(t)
+  if (!browser) return
+  const source = await readFile(new URL('../src/client/remote-web-context.ts', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('const welcomeTitles ='), source.indexOf("addEventListener('message', (event)", source.indexOf('const welcomeTitles =')))
+  const script = new Function('return `' + body + '`')()
+  const result = await browser.evaluate(`(async () => {
+    ${script}
+    let fullScans = 0, clicks = 0;
+    const query = document.querySelectorAll.bind(document);
+    document.querySelectorAll = (...args) => { fullScans++; return query(...args); };
+    const panel = document.createElement('section');
+    document.body.append(panel);
+    for (let i = 0; i < 50; i++) panel.append(document.createElement('span'));
+    await Promise.resolve();
+    const modal = document.createElement('section');
+    modal.innerHTML = '<h2>Welcome   Notice</h2>';
+    document.body.append(modal);
+    await Promise.resolve();
+    const button = document.createElement('button');
+    button.textContent = 'Continue';
+    button.onclick = () => { clicks++; modal.remove(); };
+    modal.append(button);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return { fullScans, clicks };
+  })()`)
+  assert.deepEqual(result, { fullScans: 0, clicks: 1 })
 })
 
 test('Remote Web Session close 会删除会话，WebSocket 打开失败会返回稳定错误', async () => {

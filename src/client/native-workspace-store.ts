@@ -42,7 +42,11 @@ export function readNativeWorkspaceListStore(uiContext: Context | undefined): Na
 /** 读取原生 Workspace 快照；形状不符或服务缺失时返回 undefined，调用方退回原生 Remote。 */
 export function readNativeWorkspaceSnapshot(uiContext: Context | undefined): NativeWorkspaceSnapshot | undefined {
   const store = readNativeWorkspaceListStore(uiContext)
-  const snapshot = store?.getSnapshot()
+  return parseNativeWorkspaceSnapshot(store?.getSnapshot())
+}
+
+/** 使用调用方已取得的快照，避免投影时再次读取可能正在变化的 Store。 */
+export function parseNativeWorkspaceSnapshot(snapshot: unknown): NativeWorkspaceSnapshot | undefined {
   const record = isRecord(snapshot) ? snapshot : undefined
   if (record === undefined || !Array.isArray(record.items)) return undefined
   return {

@@ -16,6 +16,7 @@ export const gitPanelClass = {
   actionDanger: 'codingns4dsh-git-action-danger',
   button: 'codingns4dsh-git-button',
   buttonPrimary: 'codingns4dsh-git-button-primary',
+  rowActions: 'codingns4dsh-git-row-actions',
   row: 'codingns4dsh-git-row',
   menuTrigger: 'codingns4dsh-git-menu-trigger',
   menu: 'codingns4dsh-git-menu',
@@ -78,6 +79,9 @@ const gitPanelCss = `
 .${gitPanelClass.buttonPrimary}:active:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
 .${gitPanelClass.row}{border-radius:var(--dsw-radius-xs);transition:background 120ms ease}
 .${gitPanelClass.row}:hover{${hover}}
+@media (hover:hover){
+.${gitPanelClass.row}:not(:hover):not(:focus-within) > .${gitPanelClass.rowActions}{opacity:0;pointer-events:none}
+}
 .${gitPanelClass.menuTrigger}{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;padding:0;border:0;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);background:transparent;cursor:pointer;font-size:16px;line-height:1}
 .${gitPanelClass.menuTrigger}:hover:not(:disabled){${hover};color:var(--dsw-alias-label-primary)}
 .${gitPanelClass.menuTrigger}:active:not(:disabled){${active}}

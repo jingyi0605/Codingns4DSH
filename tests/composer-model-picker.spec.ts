@@ -3,8 +3,7 @@ import test from 'node:test'
 import { createElement, useMemo, useSyncExternalStore } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { modelMenuLeftOffset, registerCliConversationSlots } from '../src/client/cli-slots.js'
-import { watchNativeModelMenu } from '../src/client/native-model-translation-menu.js'
-import { composerSlotSelector, contextComposerSlotName } from '../src/dsh-capabilities/client/composer-slot-selectors.js'
+import { browserSource } from './fixtures/browser-source.js'
 import { createSessionPerformancePresentation } from '../src/dsh-capabilities/client/session-performance-adapter.js'
 import { createPresentationSlots } from './fixtures/presentation-slots.ts'
 import { headlessBrowser } from './headless-browser-driver.js'
@@ -182,9 +181,8 @@ test('native model translation finds original and mirrored menus, stays scoped, 
   await browser.command('Page.setDocumentContent', { frameId: frameTree.frame.id,
     html: composer('main', mirroredSlots(), 'dsh') + composer('side', nativeSlots, 'dsh') })
   await browser.evaluate(`(() => {
-    const contextComposerSlotName = ${contextComposerSlotName.toString()};
-    const composerSlotSelector = ${composerSlotSelector.toString()};
-    const watchNativeModelMenu = ${watchNativeModelMenu.toString()};
+    ${await browserSource(t, 'src/client/native-model-translation-menu.ts')}
+    const { watchNativeModelMenu } = clientModule;
     window.menuRemovers = ['main', 'side'].map(id => {
       const card = document.getElementById(id);
       card.querySelector('[data-picker="native"]').addEventListener('click', event => event.currentTarget.setAttribute('aria-expanded', 'false'));

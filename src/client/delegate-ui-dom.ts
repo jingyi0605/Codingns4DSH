@@ -200,6 +200,7 @@ export function startDelegateUiDom(options: DelegateUiDomOptions): DelegateUiDom
       if (needsMenu && needsChips && needsTimeline) break
       const node = record.target
       const target = node.nodeType != null && node.nodeType !== 1 ? node.parentElement : node as Element
+      if (target?.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
       if (record.type === 'attributes') {
         if (needsMenu || record.attributeName !== 'aria-selected') continue
         if (target?.closest?.('[data-sidebar-list-area], [role="tree"], [role="treeitem"], [data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"]') != null
@@ -296,6 +297,7 @@ function closestDelegateNode(node: Node, selectors: readonly string[]): Element 
 function delegateSubtreeTouches(node: Node, selectors: readonly string[]): boolean {
   if (node.nodeType != null && node.nodeType !== 1) return false
   const element = node as Element
+  if (element.matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) return false
   return selectors.some((selector) => (typeof element.matches === 'function' && element.matches(selector))
     || (typeof element.querySelector === 'function' && element.querySelector(selector) !== null))
 }

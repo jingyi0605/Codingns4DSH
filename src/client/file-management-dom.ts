@@ -77,11 +77,13 @@ export function startFileManagementDom(
         const node = record.target
         const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
         const preview = target?.closest?.<HTMLElement>(DOCUMENT_PREVIEW_SELECTOR)
+        if (preview?.dataset?.fileManagementEditor === 'true') continue
         if (preview) roots.add(preview)
-        else if (target?.closest?.('[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"]') != null) continue
+        else if (target?.closest?.('[data-git-management-panel], .xterm, [data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"]') != null) continue
         for (const node of record.addedNodes) {
           if (node.nodeType !== 1) continue
           const element = node as HTMLElement
+          if (element.matches('[data-git-management-panel], .xterm')) continue
           if (element.matches(DOCUMENT_PREVIEW_SELECTOR)) roots.add(element)
           for (const nested of element.querySelectorAll<HTMLElement>(DOCUMENT_PREVIEW_SELECTOR)) roots.add(nested)
         }

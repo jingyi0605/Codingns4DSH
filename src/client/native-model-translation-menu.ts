@@ -1,7 +1,8 @@
+import { createLayoutFrame } from './layout-frame.js'
 import { composerSlotSelector } from '../dsh-capabilities/client/composer-slot-selectors.js'
 import { createMagpieModelTagNode, MAGPIE_MODEL_TAG_ATTRIBUTE } from './magpie-model-tag.js'
 
-const EXCLUDED = '[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
+const EXCLUDED = '[data-sidebar-right-panel], .workbench-auxiliary, [data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
 
 export interface NativeModelCatalogEntry {
   readonly id: string
@@ -32,7 +33,10 @@ export function watchNativeModelMenu(
   const resize = (): void => {
     if (view !== null) view.dispatchEvent(new view.Event('resize'))
   }
-  const sizeObserver = view?.ResizeObserver === undefined ? undefined : new view.ResizeObserver(resize)
+  const resizeFrame = createLayoutFrame(view, () => {
+    if (target?.isConnected) resize()
+  })
+  const sizeObserver = view?.ResizeObserver === undefined ? undefined : new view.ResizeObserver(resizeFrame.schedule)
   const closeOnEscape = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape') return
     event.preventDefault()
@@ -97,6 +101,7 @@ export function watchNativeModelMenu(
   return () => {
     if (disposed) return
     disposed = true
+    resizeFrame.dispose()
     observer.disconnect()
     sizeObserver?.disconnect()
     target?.remove()
@@ -106,6 +111,7 @@ export function watchNativeModelMenu(
 
 function touchesNativeModelMenu(node: Node, ancestors: boolean): boolean {
   if (node.nodeType != null && node.nodeType !== 1) return false
+  if (!ancestors && (node as Element).matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) return false
   const selectors = ['[data-composer-card]', 'button[aria-haspopup="menu"]', '[role="menu"]', '[role="menuitem"]', '[role="menuitemradio"]', '[role="option"]']
   let element = node as Element | null
   while (element !== null) {

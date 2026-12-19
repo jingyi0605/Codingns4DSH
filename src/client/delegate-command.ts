@@ -1,3 +1,4 @@
+import { createLayoutFrame } from './layout-frame.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { CodingNsCliAdapterDescriptor } from '../shared/contracts/cli-adapter.js'
@@ -650,8 +651,9 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const gap = 6
     const minEdge = 8
     const below = rect.bottom + gap
-    const above = rect.top - gap - popup.offsetHeight
-    const maxTop = viewportTop + viewportHeight - minEdge - popup.offsetHeight
+    const popupHeight = popup.offsetHeight
+    const above = rect.top - gap - popupHeight
+    const maxTop = viewportTop + viewportHeight - minEdge - popupHeight
     // 移动端输入框通常贴在视口底部，优先向上展开，避免弹层被软键盘裁掉。
     const top = above >= viewportTop + minEdge
       ? above
@@ -1314,7 +1316,10 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       }
     }
   }
-  const onResize = (): void => position()
+  const positionFrame = createLayoutFrame(window, position)
+  const onResize = (): void => {
+    if (popup !== undefined) positionFrame.schedule()
+  }
   const unsubscribeCatalog = subscribeAdapterCatalogChanged(options.rpc, (change) => {
     if (change.kind !== 'models' || popup === undefined || popupMode !== 'model' || popupAdapter === undefined || popupAdapter.id !== change.adapterId) return
     const catalog = getModelCatalogCache(options.rpc, popupSessionId).get(popupAdapter.id)
@@ -1330,6 +1335,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   window.visualViewport?.addEventListener('resize', onResize)
   window.visualViewport?.addEventListener('scroll', onResize)
   const dispose = (): void => {
+    positionFrame.dispose()
     unsubscribeCatalog()
     close()
     cancelRefresh()

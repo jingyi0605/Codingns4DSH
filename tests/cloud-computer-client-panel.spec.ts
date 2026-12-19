@@ -255,6 +255,14 @@ test('环境订阅条忽略侧栏与悬停浮层，支持旧版卡片延迟挂�
     tip.setAttribute('role', 'tooltip')
     tip.textContent = 'Environment'
     const baseline = scans
+    for (const selector of ['[data-git-management-panel]', '[data-document-preview]', '[data-files-state="tree"]', '.xterm', 'pre', 'code']) {
+      const panel = dom.createElement('div')
+      panel.closest = (query: string) => query.includes(selector) ? panel : null
+      const code = dom.createElement('span')
+      Object.defineProperty(code, 'textContent', { get() { assert.fail('环境标题扫描进入了 ' + selector) } })
+      panel.append(code)
+      change(panel, [code])
+    }
     const chunk = dom.createElement('div')
     chunk.querySelector = () => assert.fail('流式节点不应查询环境锚点')
     for (const marker of ['data-chat-flow-kind', 'assistantRow', 'userRow', 'data-message-bubble', 'data-composer-card']) {

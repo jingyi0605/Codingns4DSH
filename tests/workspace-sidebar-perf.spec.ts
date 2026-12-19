@@ -96,6 +96,20 @@ test('会话 Logo 观察器忽略对话流变动，且只增量扫描新增的�
   assert.equal(queryRowCalls, 1)
   assert.deepEqual(adapterLookups, ['s-1'])
 
+  const right = new PerfElement('div')
+  right.setAttribute('data-sidebar-right-panel', '')
+  const files = new PerfElement('div')
+  files.setAttribute('role', 'tree')
+  const file = new PerfElement('div')
+  file.setAttribute('role', 'treeitem')
+  file.setAttribute('data-row-key', 'session:file')
+  files.append(file)
+  right.append(files)
+  root.append(right)
+  observerCallback?.([{ type: 'childList', target: files, addedNodes: [file], removedNodes: [] }] as unknown as MutationRecord[])
+  await nextTurn()
+  assert.deepEqual(adapterLookups, ['s-1'])
+
   // 侧栏新增一行会话：应只增量扫描新行，而不全页 querySelectorAll 也不重扫 row1。
   const row2 = new PerfElement('div')
   row2.setAttribute('role', 'treeitem')

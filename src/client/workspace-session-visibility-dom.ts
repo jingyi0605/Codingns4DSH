@@ -368,7 +368,7 @@ function isWorkspaceMenuTrigger(element: HTMLElement): boolean {
 
 function mayAddFilterTrigger(record: MutationRecord): boolean {
   if (record.type !== 'childList' || isWorkspaceDecorationMutation(record)) return false
-  const excluded = '[data-conversation-session], [data-sidebar-right-panel], [role="tree"], [role="treeitem"]'
+  const excluded = '[data-conversation-session], [data-sidebar-right-panel], .workbench-auxiliary, [role="tree"], [role="treeitem"]'
   if ((record.target as Element).closest?.(excluded)) return false
   for (const node of record.addedNodes ?? []) {
     if (!isElementLike(node) || node.closest?.(excluded)) continue
@@ -386,6 +386,7 @@ function hasRelevantVisibilityMutation(
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {
       const target = mutation.target
+      if (isElementLike(target) && target.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
       if (!isElementLike(target) || typeof target.getAttribute !== 'function') return true
       if (target.getAttribute('role') === 'treeitem'
         || target.getAttribute(MENU_ATTRIBUTE) === 'menu'
@@ -416,8 +417,9 @@ function isElementLike(node: unknown): node is Element {
 
 function isInsideNonSidebarPane(element: Element): boolean {
   if (typeof element.closest !== 'function') return false
+  if (element.closest('[data-sidebar-right-panel], .workbench-auxiliary') != null) return true
   if (element.closest('[role="tree"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]') !== null) return false
-  return element.closest('[data-conversation-session], [data-sidebar-right-panel]') !== null
+  return element.closest('[data-conversation-session]') !== null
 }
 
 function isSidebarOrMenuContext(element: Element): boolean {
@@ -430,7 +432,7 @@ const VISIBILITY_RELEVANT_NODE_SELECTOR = `[role="tree"], [role="treeitem"], [ro
 function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefined, checkButtons: boolean): boolean {
   if (nodes === undefined || nodes.length === 0) return false
   for (const node of nodes) {
-    if (!isElementLike(node)) continue
+    if (!isElementLike(node) || node.matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) continue
     if (typeof node.getAttribute === 'function') {
       const role = node.getAttribute('role')
       if (role === 'tree' || role === 'treeitem' || role === 'menu' || role === 'listbox'

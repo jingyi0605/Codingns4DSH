@@ -1,3 +1,4 @@
+import { watchAnchorLayout } from './layout-frame.js'
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ZcodeSubagentArtifact, ZcodeSubagentRun, ZcodeSubagentSnapshot, ZcodeSubagentSummary } from '../shared/contracts/zcode-subagent.js'
@@ -278,8 +279,8 @@ function WorkflowMenu({ sessionId, children, onClose, wide = false }: { sessionI
     const outside = (event: PointerEvent) => { if (!document.querySelector('dialog:modal') && !panel.contains(event.target as Node) && !trigger()?.contains(event.target as Node)) onClose() }
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog:modal')) { event.preventDefault(); event.stopPropagation(); onClose() } }
     document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape, true)
-    window.addEventListener('resize', place); window.addEventListener('scroll', place, true)
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); panel.close(); if (opener?.isConnected) opener.focus() }
+    const stopLayout = watchAnchorLayout(trigger, place)
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); stopLayout(); panel.close(); if (opener?.isConnected) opener.focus() }
   }, [sessionId, onClose, wide])
   return h('dialog', { ref, tabIndex: -1, 'data-dsh-automatic-focus': true, className: 'codingns-subagents codingns-subagents-menu', 'aria-labelledby': `codingns-subagent-${sessionId}` }, children)
 }

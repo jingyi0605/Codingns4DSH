@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { headlessBrowser } from './headless-browser-driver.js'
+import { browserSource } from './fixtures/browser-source.js'
 import {
   startWorkspaceSessionRightbarDom,
   WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY,
@@ -18,7 +20,7 @@ class FakeHandle {
   offsetParent: { getBoundingClientRect: () => { left: number; right: number; width: number } } | null = null
   left = 700
   matches(selector: string): boolean { return selector.includes('rightbar') }
-  closest(): null { return null }
+  closest(selector: string): FakeHandle | null { return this.matches(selector) ? this : null }
   getBoundingClientRect(): { left: number; width: number } { this.measurements++; return { left: this.left, width: 0 } }
 }
 
@@ -35,28 +37,31 @@ class PointerHandle extends FakeHandle {
 class FakeDocument {
   queries = 0
   readonly documentElement = {}
-  private readonly listeners = new Map<string, () => void>()
+  private readonly listeners = new Map<string, (event: unknown) => void>()
   handle: FakeHandle | null
   constructor(handle: FakeHandle) { this.handle = handle }
   querySelector(): FakeHandle | null { this.queries++; return this.handle }
-  addEventListener(name: string, listener: () => void): void { this.listeners.set(name, listener) }
+  addEventListener(name: string, listener: (event: unknown) => void): void { this.listeners.set(name, listener) }
   removeEventListener(name: string): void { this.listeners.delete(name) }
-  emit(name: string): void { this.listeners.get(name)?.() }
+  emit(name: string, options: Record<string, unknown> = {}): void {
+    this.listeners.get(name)?.({ type: name, target: this.handle, button: 0, ...(name.startsWith('pointer') ? { pointerId: 1 } : {}), ...options })
+  }
 }
 
 class FakeWindow {
   innerWidth = 1000
-  private readonly listeners = new Map<string, () => void>()
-  addEventListener(name: string, listener: () => void): void { this.listeners.set(name, listener) }
+  private readonly listeners = new Map<string, (event: unknown) => void>()
+  addEventListener(name: string, listener: (event: unknown) => void): void { this.listeners.set(name, listener) }
   removeEventListener(name: string): void { this.listeners.delete(name) }
-  emit(name: string): void { this.listeners.get(name)?.() }
+  emit(name: string): void { this.listeners.get(name)?.({ type: name }) }
 }
 
 class FakeStorage {
+  reads = 0
   writes = 0
   private value: string | null
   constructor(value: string | null = null) { this.value = value }
-  getItem(key: string): string | null { return key === WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY ? this.value : null }
+  getItem(key: string): string | null { this.reads++; return key === WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY ? this.value : null }
   setItem(key: string, value: string): void { this.writes++; if (key === WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY) this.value = value }
   read(): string | null { return this.value }
 }
@@ -162,6 +167,7 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
   document.emit('pointerup')
   await Promise.resolve()
   assert.equal(storage.writes, 1)
+  document.emit('pointerdown')
   handle.left = 600
   document.emit('pointerup')
   await Promise.resolve()
@@ -192,6 +198,157 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
   window.emit('resize')
   await Promise.resolve()
   assert.equal(handle.style.left, '720px')
+})
+
+test('拖动期间不读取布局，普通点击不扫描，窗口与布局变更共用一帧', async () => {
+  const handle = new FakeHandle()
+  const document = new FakeDocument(handle)
+  const storage = new FakeStorage()
+  const frames = new Map<number, () => void>()
+  let id = 0
+  const window = Object.assign(new FakeWindow(), {
+    requestAnimationFrame(callback: () => void) { frames.set(++id, callback); return id },
+    cancelAnimationFrame(frame: number) { frames.delete(frame) },
+  })
+  const flush = () => {
+    const pending = [...frames.values()]
+    frames.clear()
+    for (const run of pending) run()
+  }
+  let mutation: (records: unknown[]) => void
+  class Observer {
+    constructor(callback: typeof mutation) { mutation = callback }
+    observe() {}
+    disconnect() {}
+  }
+  const controller = startWorkspaceSessionRightbarDom({ document: document as never, window: window as never, storage, MutationObserver: Observer as never })
+  flush()
+  const initial = handle.measurements
+  const content = { closest: (selector: string) => selector.includes('data-sidebar-right-panel') ? {} : null,
+    querySelector: () => assert.fail('不应扫描面板内容') }
+  document.emit('pointerdown', { isTrusted: false })
+  document.emit('pointerup')
+  document.emit('pointerdown', { target: content })
+  document.emit('pointerup')
+  document.emit('mouseup')
+  mutation!([{ type: 'attributes', target: content, attributeName: 'style' },
+    { type: 'childList', target: content, addedNodes: [content], removedNodes: [] }])
+  assert.equal(frames.size, 0)
+  window.emit('resize')
+  document.emit('pointerdown')
+  document.emit('mousedown')
+  for (let i = 0; i < 100; i++) {
+    mutation!([{ type: 'attributes', target: handle, attributeName: 'style' }])
+    window.emit('resize')
+    flush()
+  }
+  assert.equal(handle.measurements, initial)
+  document.emit('pointerup', { pointerId: 2 })
+  assert.equal(frames.size, 0)
+  handle.left = 600
+  document.emit('pointerup')
+  flush()
+  document.emit('mouseup')
+  assert.equal(frames.size, 0)
+  assert.equal(storage.read(), '0.4')
+  assert.equal(handle.measurements, initial + 1)
+  for (let i = 0; i < 100; i++) {
+    window.emit('resize')
+    mutation!([{ type: 'attributes', target: handle, attributeName: 'style' }])
+  }
+  assert.equal(frames.size, 1)
+  flush()
+  assert.equal(handle.measurements, initial + 2)
+  assert.equal(storage.reads, 1)
+  window.emit('resize')
+  controller.dispose()
+  assert.equal(frames.size, 0)
+})
+
+test('只在未捕获指针的真实拖拽中临时屏蔽右栏 iframe，释放、取消、失焦和卸载均恢复', async () => {
+  for (const end of ['pointerup', 'pointercancel', 'blur', 'dispose']) {
+    let captured = true
+    const handle = Object.assign(new FakeHandle(), { hasPointerCapture: () => captured })
+    const styles = new Set<unknown>()
+    const document = Object.assign(new FakeDocument(handle), {
+      head: { appendChild(node: { textContent: string }) {
+        assert.ok(node.textContent.includes('[data-sidebar-right-panel] iframe'))
+        assert.ok(node.textContent.includes('pointer-events: none'))
+        styles.add(node)
+      } },
+      createElement: () => ({ remove() { styles.delete(this) } }),
+    })
+    const window = new FakeWindow()
+    const controller = startWorkspaceSessionRightbarDom({ document: document as never, window: window as never, storage: new FakeStorage() })
+    document.emit('pointerdown', { isTrusted: true })
+    await Promise.resolve()
+    assert.equal(styles.size, 0)
+    document.emit('pointerup')
+    await Promise.resolve()
+    captured = false
+    document.emit('pointerdown', { isTrusted: true })
+    await Promise.resolve()
+    assert.equal(styles.size, 1)
+    if (end === 'dispose') controller.dispose()
+    else if (end === 'blur') window.emit(end)
+    else document.emit(end)
+    assert.equal(styles.size, 0)
+    controller.dispose()
+  }
+})
+
+test('内嵌窗口连续缩放时等尺寸稳定再恢复，卸载取消尾帧', async () => {
+  const handle = new PointerHandle()
+  const document = new FakeDocument(handle)
+  const timers = new Map<number, () => void>()
+  let id = 0
+  const window = Object.assign(new FakeWindow(), {
+    document, parent: {},
+    PointerEvent: class { readonly type: string; constructor(type: string) { this.type = type } },
+    setTimeout(callback: () => void) { timers.set(++id, callback); return id },
+    clearTimeout(timer: number) { timers.delete(timer) },
+  })
+  const controller = startWorkspaceSessionRightbarDom({ document: document as never, window: window as never, storage: new FakeStorage('0.3') })
+  await Promise.resolve()
+  const initial = handle.measurements
+  for (let i = 0; i < 100; i++) {
+    window.innerWidth++
+    window.emit('resize')
+    controller.refresh()
+    await Promise.resolve()
+  }
+  assert.equal(handle.measurements, initial)
+  assert.equal(timers.size, 1)
+  const [run] = timers.values()
+  timers.clear()
+  run!()
+  await Promise.resolve()
+  assert.deepEqual(handle.events, ['pointerdown', 'pointermove', 'pointerup'])
+  window.emit('resize')
+  controller.dispose()
+  assert.equal(timers.size, 0)
+})
+
+test('Chrome 实际拖过 iframe 后收到释放事件并恢复网页交互', async t => {
+  const browser = await headlessBrowser(t)
+  if (!browser) return
+  const source = await browserSource(t, 'src/client/workspace-session-rightbar-dom.ts')
+  await browser.evaluate(`(() => {
+    ${source}
+    document.body.innerHTML = '<div data-side="rightbar" style="position:fixed;left:200px;top:0;width:12px;height:400px"></div>' +
+      '<div data-sidebar-right-panel><iframe style="position:fixed;left:212px;top:0;width:300px;height:400px;pointer-events:auto"></iframe></div>';
+    window.releases = 0;
+    document.addEventListener('pointerup', () => window.releases++);
+    window.controller = clientModule.startWorkspaceSessionRightbarDom({ storage: { getItem: () => null, setItem() {} } });
+  })()`)
+  const pointerEvents = () => browser.evaluate("getComputedStyle(document.querySelector('iframe')).pointerEvents")
+  await browser.command('Input.dispatchMouseEvent', { type: 'mousePressed', x: 206, y: 80, button: 'left', buttons: 1, clickCount: 1 })
+  assert.equal(await pointerEvents(), 'none')
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 300, y: 80, buttons: 1 })
+  await browser.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 300, y: 80, button: 'left', clickCount: 1 })
+  assert.equal(await browser.evaluate('window.releases'), 1)
+  assert.equal(await pointerEvents(), 'auto')
+  await browser.evaluate('window.controller.dispose()')
 })
 
 test('已有存储比例在初始化和无变化的用户提交时不重复写入', async () => {

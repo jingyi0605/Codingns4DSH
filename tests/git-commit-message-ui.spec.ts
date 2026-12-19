@@ -158,11 +158,14 @@ test('Git panel generates editable multiline drafts, preserves drafts on failure
   const view = createHookRenderer(panel.component, { ...panel.props, sessionId: 'generation-session', useTabInfo: () => ({ tab: { signal: new AbortController().signal } }) })
   t.after(() => view.dispose())
   const tGit = resolveCodingNsTranslator()
-  const fields = () => elements(view.render())
-  const button = () => fields().find((field) => field.props['aria-label'] === tGit('git.draftMessage'))
-  const editor = () => fields().find((field) => field.type === 'textarea')!
   view.render()
   await setImmediate()
+  const editorElement = () => elements(view.render()).find((field) => typeof field.props.setGenerating === 'function')!
+  const child = createHookRenderer(editorElement().type as (props: any) => ReactElement, editorElement().props)
+  t.after(() => child.dispose())
+  const fields = () => [...elements(view.render()), ...elements(child.render(editorElement().props))]
+  const button = () => fields().find((field) => field.props['aria-label'] === tGit('git.draftMessage'))
+  const editor = () => fields().find((field) => field.type === 'textarea')!
   editor().props.onChange({ currentTarget: { value: 'Existing draft' } })
   assert.equal(button()!.props.disabled, false)
   button()!.props.onClick()

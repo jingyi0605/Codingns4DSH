@@ -33,12 +33,25 @@ test('Git layout changes preserve both column trees, draft input, and click hand
       },
     },
   }
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let cacheReads = 0
+  let cacheWrites = 0
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem(key: string) { if (key === 'codingns4dsh.git.git-layout-workspace') cacheReads++; return null },
+    setItem(key: string) { if (key === 'codingns4dsh.git.git-layout-workspace') cacheWrites++ },
+  } })
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const rpcCalls: string[] = []
   const rpc = {
     async call(_channel: string, endpoint: string) {
       rpcCalls.push(endpoint)
       const values = {
-        'git/status': { snapshot: { enabled: true }, changes: [] },
+        'git/worktrees': { worktrees: [] },
+        'git/status': { snapshot: { enabled: true }, changes: [{ path: 'dir/test.ts', staged: false, stagedStatus: null, worktreeStatus: 'M' }] },
         'git/history': { items: [{ commitHash: 'layout-commit', subject: 'History stays mounted' }], totalCount: 1 },
         'git/branches': { currentBranch: 'main', local: [], remote: [] },
         'git/commit-diff': { commitHash: 'layout-commit', files: [], content: '', truncated: false },
@@ -79,9 +92,29 @@ test('Git layout changes preserve both column trees, draft input, and click hand
   view.render()
   await new Promise((resolve) => setImmediate(resolve))
   let tree = view.render()
-  const input = () => elementWhere(tree, (element) => element.type === 'textarea')!
+  const historyBefore = elementWhere(tree, (element) => typeof element.props.onViewDiff === 'function')!
+  const changes = elementWhere(tree, (element) => typeof element.props.onBatchAction === 'function')!
+  const rows = createHookRenderer((changes.type as any).type, changes.props)
+  t.after(() => rows.dispose())
+  const changeTree = rows.render() as ReactElement
+  assert.ok(elementWhere(changeTree, (element) => element.props.className === gitPanelClass.rowActions))
+  assert.equal(elementWhere(changeTree, (element) => element.props.onMouseEnter !== undefined), undefined)
+  t.mock.timers.tick(5000)
+  await new Promise((resolve) => setImmediate(resolve))
+  tree = view.render()
+  assert.equal(rpcCalls.filter(call => call === 'git/status').length, 2)
+  assert.equal(cacheReads, 1)
+  assert.equal(cacheWrites, 1)
+  const historyAfter = elementWhere(tree, (element) => typeof element.props.onViewDiff === 'function')!
+  for (const key of Object.keys(historyBefore.props)) assert.equal(historyAfter.props[key], historyBefore.props[key], key)
+  assert.equal(elementWhere(tree, (element) => typeof element.props.onBatchAction === 'function')!.props.items, changes.props.items)
+  const editor = () => elementWhere(tree, (element) => typeof element.props.setGenerating === 'function')!
+  const editorView = createHookRenderer(editor().type as (props: any) => ReactElement, editor().props)
+  t.after(() => editorView.dispose())
+  const input = () => elementWhere(editorView.render(editor().props), (element) => element.type === 'textarea')!
   assert.ok(input(), 'The Git status must load before exercising the controls')
   input().props.onChange({ currentTarget: { value: 'Keep this draft' } })
+  assert.equal(input().props.value, 'Keep this draft', 'Typing updates the editor independently of the parent')
   tree = view.render()
   const switcher = elementWhere(tree, (element) => element.props.id === 'codingns4dsh-git-view')!
   for (const selected of ['history', 'files']) {
@@ -112,7 +145,7 @@ test('Git layout changes preserve both column trees, draft input, and click hand
   assert.ok(elementWhere(header, (element) => element.props.id === 'codingns4dsh-git-view'))
   assert.equal(elementWhere(header, (element) => element.props.onOperation === undefined && element.props['aria-haspopup'] === 'menu'), undefined, 'The operations menu no longer rides the title row')
   const beforeRefresh = rpcCalls.length
-  const refresh = elementWhere(tree, (element) => element.type === 'button' && element.props.children === panel.props.t('git.refresh'))!
+  const refresh = elementWhere(editorView.render(editor().props), (element) => element.type === 'button' && element.props.children === panel.props.t('git.refresh'))!
   assert.equal(refresh.props.disabled, false)
   refresh.props.onClick()
   await new Promise((resolve) => setImmediate(resolve))
@@ -130,6 +163,62 @@ test('Git layout changes preserve both column trees, draft input, and click hand
     'The viewport diff overlay must stay outside the query container')
 })
 
+test('恢复一批会话只读一次工作区和偏好，忽略流式更新及无关键', async (t) => {
+  const sessionIds = Array.from({ length: 500 }, (_, index) => 'session-' + index)
+  const tabs = sessionIds.slice(1).map(sessionId => ({ sessionId, tabId: sessionId, kind: 'git' }))
+  const opened: string[] = []
+  let reads = 0
+  let follows = 0
+  const win = new EventTarget()
+  for (const [key, value] of Object.entries({ window: win, localStorage: { getItem() { reads++; return '1' } } })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  let recovery!: (props: any) => null
+  let props: any
+  const context = {
+    sidebarRight: { openTabs: { getSnapshot: () => tabs }, openTabIn: (session: string) => opened.push(session) },
+    sidebarRightTabs: { register: () => () => undefined },
+    slots: {
+      inject: (_name: string, install: () => () => void) => install(),
+      register(options: any, component: typeof recovery) {
+        if (options.name === 'shell.overlay') { recovery = component; props = options.inject() }
+        return () => undefined
+      },
+    },
+  }
+  let listReads = 0
+  const remote = {
+    workspace: { async *follow() { follows++; yield { items: [{ workspaceId: 'w', sessionIds: sessionIds.slice(0, 250) }] } } },
+    session: { async list() {
+      listReads++
+      return { items: sessionIds.slice(250).map(sessionId => ({ sessionId, workspaceId: 'w' })) }
+    } },
+  }
+  t.after(registerGitManagementUi(context as never, { rpc: {} as never, remote }))
+  let revision = 0
+  const view = createHookRenderer(recovery, { ...props, useSessions: (select: Function) => select({ byId: Object.fromEntries(sessionIds.map(id => [id, revision++])) }) })
+  t.after(() => view.dispose())
+  const update = async (key: string | null) => {
+    win.dispatchEvent(Object.assign(new Event('storage'), { key }))
+    view.render()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  view.render()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(opened, ['session-0'])
+  await update('unrelated')
+  assert.deepEqual([follows, reads], [1, 1])
+  await update('codingns4dsh.git.open.w')
+  await update(null)
+  assert.deepEqual([follows, reads], [3, 3])
+  assert.equal(listReads, 1, '旧宿主在同一恢复批次和短时间内复用列表')
+})
+
 test('Git responsive styles keep a stable scrollport and preserve the two-column breakpoint', (t) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
   let css = ''
@@ -144,6 +233,7 @@ test('Git responsive styles keep a stable scrollport and preserve the two-column
   })
   const dispose = installGitPanelStyles()
   t.after(dispose)
+  assert.ok(css.includes(':not(:hover):not(:focus-within) > .' + gitPanelClass.rowActions))
   assert.match(css, /container-type:inline-size;container-name:codingns4dsh-git;scrollbar-gutter:stable/u)
   assert.match(css, /@container codingns4dsh-git \(min-width:612px\)/u)
   assert.match(css, /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/u)

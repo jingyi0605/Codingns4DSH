@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FitAddon } from '@xterm/addon-fit'
@@ -13,12 +13,14 @@ import {
 } from '../../shared/contracts/config.js'
 import { resolveCodingNsTranslator, type CodingNsTranslator } from '../locale.js'
 import { stripTerminalDeviceAttributeResponses } from '../../shared/terminal-input.js'
-import { debugInfo } from '../../shared/debug.js'
+import { createDebugInfoCheck } from '../../shared/debug.js'
 import type { CodingNsTerminalView, TerminalViewState } from './model.js'
 import { terminalClass } from './styles.js'
 import type { TerminalSharing } from './sharing.js'
 import { installTerminalSelectionActions, TerminalSelectionActions, type TerminalSelectionActionsState } from './selection-actions.js'
 import { TerminalSurfaceCache } from './surface-cache.js'
+
+const terminalDebugEnabled = createDebugInfoCheck()
 
 interface TerminalSurface {
   readonly host: HTMLDivElement
@@ -98,7 +100,26 @@ export function CodingNsXtermView({
   const [engineAttempt, setEngineAttempt] = useState(0)
   const [surfaceRevision, setSurfaceRevision] = useState(0)
   const dismissSelection = useCallback(() => setSelectionActions(undefined), [])
-  const state = useSyncExternalStore(view.state.subscribe.bind(view.state), view.state.getSnapshot.bind(view.state))
+  const ui = useMemo(() => {
+    let previous: TerminalViewState | undefined
+    return {
+      subscribe: view.state.subscribe.bind(view.state),
+      read: () => {
+        const next = view.state.getSnapshot()
+        if (previous && previous.phase === next.phase && previous.writable === next.writable
+          && previous.error === next.error && previous.title === next.title
+          && previous.environment?.scrollback === next.environment?.scrollback
+          && previous.info?.state === next.info?.state && previous.info?.exitCode === next.info?.exitCode
+          && previous.info?.cols === next.info?.cols && previous.info?.rows === next.info?.rows
+          && previous.info?.id === next.info?.id && previous.info?.title === next.info?.title) return previous
+        // 输出由 TerminalSurface 独立消费；React 快照也不持有上一帧的大块屏幕数据。
+        const { render: _frame, ...snapshot } = next
+        previous = snapshot
+        return snapshot
+      },
+    }
+  }, [view])
+  const state = useSyncExternalStore(ui.subscribe, ui.read)
   const settingsSnapshot = useSyncExternalStore(settings.subscribe.bind(settings), settings.getSnapshot.bind(settings))
   const appearance = settingsSnapshot.value?.terminalEnhancement.appearance
     ?? DEFAULT_TERMINAL_ENHANCEMENT_SETTINGS.appearance
@@ -427,14 +448,14 @@ function createTerminalSurface(
       window.clearTimeout(scrollbarHideTimer)
       scrollbarHideTimer = undefined
     }
-    xtermRoot.dataset.codingnsScrollbar = 'hidden'
+    if (xtermRoot.dataset.codingnsScrollbar !== 'hidden') xtermRoot.dataset.codingnsScrollbar = 'hidden'
   }
   const revealScrollbar = (): void => {
     if (terminal.buffer.active.baseY <= 0) {
       hideScrollbar()
       return
     }
-    xtermRoot.dataset.codingnsScrollbar = 'visible'
+    if (xtermRoot.dataset.codingnsScrollbar !== 'visible') xtermRoot.dataset.codingnsScrollbar = 'visible'
     if (scrollbarHideTimer !== undefined) window.clearTimeout(scrollbarHideTimer)
     scrollbarHideTimer = window.setTimeout(() => {
       scrollbarHideTimer = undefined
@@ -443,10 +464,10 @@ function createTerminalSurface(
   }
   const syncScrollbarState = (): void => {
     const hasScrollback = terminal.buffer.active.baseY > 0
-    xtermRoot.dataset.codingnsScrollback = hasScrollback ? 'true' : 'false'
+    if (xtermRoot.dataset.codingnsScrollback !== String(hasScrollback)) xtermRoot.dataset.codingnsScrollback = String(hasScrollback)
     if (!hasScrollback) hideScrollbar()
     else if (xtermRoot.dataset.codingnsScrollbar === undefined) xtermRoot.dataset.codingnsScrollbar = 'hidden'
-    debugInfo('codingns4dsh: client terminal scrollbar state', {
+    if (terminalDebugEnabled()) console.info('codingns4dsh: client terminal scrollbar state', {
       terminalId: view.id,
       hasScrollback,
       baseY: terminal.buffer.active.baseY,
@@ -468,7 +489,7 @@ function createTerminalSurface(
     lastViewportY = viewportY
     syncScrollbarState()
     if (didScroll) revealScrollbar()
-    debugInfo('codingns4dsh: client terminal viewport scroll', {
+    if (terminalDebugEnabled()) console.info('codingns4dsh: client terminal viewport scroll', {
       terminalId: view.id,
       viewportY,
       baseY: terminal.buffer.active.baseY,
@@ -492,7 +513,7 @@ function createTerminalSurface(
   }
   let measureFrame: number | undefined
   const scheduleMeasure = (): void => {
-    if (measureFrame !== undefined) return
+    if (measureFrame !== undefined || !host.isConnected) return
     measureFrame = window.requestAnimationFrame(() => {
       measureFrame = undefined
       measure()
@@ -520,12 +541,22 @@ function createTerminalSurface(
   resize.observe(host)
   resize.observe(container)
   const visualViewport = window.visualViewport
-  const handleViewportChange = (): void => schedulePostAttachReflow()
+  // 桌面/iframe 的 visualViewport 会跟随窗口同步缩放。只有软键盘或缩放导致视口分离时才需要补测。
+  const viewportShifted = (): boolean => visualViewport != null && (visualViewport.scale !== 1
+    || visualViewport.offsetTop !== 0 || Math.abs(visualViewport.height - window.innerHeight) > 1)
+  let wasShifted = viewportShifted()
+  const handleViewportChange = (): void => {
+    const shifted = viewportShifted()
+    if (!host.isConnected) return
+    if (shifted || wasShifted) schedulePostAttachReflow()
+    else scheduleMeasure()
+    wasShifted = shifted
+  }
   visualViewport?.addEventListener('resize', handleViewportChange)
   // iOS 在弹出键盘时可能先滚动 visual viewport，再触发 resize；两个事件都要处理，
   // 否则页面被浏览器上移后，光标仍可能被键盘边缘遮住。
   visualViewport?.addEventListener('scroll', handleViewportChange)
-  window.addEventListener('resize', handleViewportChange)
+  window.addEventListener('resize', scheduleMeasure)
   schedulePostAttachReflow()
 
   const retained: TerminalSurface = { host, terminal, fit, scheduleReflow: schedulePostAttachReflow, lastRevision: 0, dispose: () => {
@@ -536,7 +567,7 @@ function createTerminalSurface(
     resize.disconnect()
     visualViewport?.removeEventListener('resize', handleViewportChange)
     visualViewport?.removeEventListener('scroll', handleViewportChange)
-    window.removeEventListener('resize', handleViewportChange)
+    window.removeEventListener('resize', scheduleMeasure)
     if (measureFrame !== undefined) window.cancelAnimationFrame(measureFrame)
     if (reflowFrame !== undefined) window.cancelAnimationFrame(reflowFrame)
     if (reflowTimer !== undefined) window.clearTimeout(reflowTimer)
@@ -584,21 +615,24 @@ function renderTerminalSurface(surface: TerminalSurface, view: CodingNsTerminalV
     }
     if (terminal.element !== undefined) {
       const hasScrollback = terminal.buffer.active.baseY > 0
-      terminal.element.dataset.codingnsScrollback = hasScrollback ? 'true' : 'false'
-      if (!hasScrollback) terminal.element.dataset.codingnsScrollbar = 'hidden'
+      const dataset = terminal.element.dataset
+      if (dataset.codingnsScrollback !== String(hasScrollback)) dataset.codingnsScrollback = String(hasScrollback)
+      if (!hasScrollback && dataset.codingnsScrollbar !== 'hidden') dataset.codingnsScrollbar = 'hidden'
     }
-    const viewport = terminal.element?.querySelector<HTMLElement>('.xterm-scrollable-element')
-    debugInfo('codingns4dsh: client terminal frame rendered', {
-      terminalId: view.id,
-      frameType: render.frame.type,
-      characters: data.length,
-      rows: terminal.rows,
-      bufferLength: terminal.buffer.active.length,
-      baseY: terminal.buffer.active.baseY,
-      viewportY: terminal.buffer.active.viewportY,
-      viewportScrollHeight: viewport?.scrollHeight ?? null,
-      viewportClientHeight: viewport?.clientHeight ?? null,
-    })
+    if (terminalDebugEnabled()) {
+      const viewport = terminal.element?.querySelector<HTMLElement>('.xterm-scrollable-element')
+      console.info('codingns4dsh: client terminal frame rendered', {
+        terminalId: view.id,
+        frameType: render.frame.type,
+        characters: data.length,
+        rows: terminal.rows,
+        bufferLength: terminal.buffer.active.length,
+        baseY: terminal.buffer.active.baseY,
+        viewportY: terminal.buffer.active.viewportY,
+        viewportScrollHeight: viewport?.scrollHeight ?? null,
+        viewportClientHeight: viewport?.clientHeight ?? null,
+      })
+    }
     view.acknowledge(render.revision)
   })
 }

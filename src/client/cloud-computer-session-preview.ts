@@ -801,6 +801,7 @@ export function startCloudComputerSessionPreview(
     }
   }
 
+  let clampOnResize = false
   const scheduleSync = (): void => {
     if (disposed || syncingDom || scheduledSync) return
     scheduledSync = true
@@ -808,6 +809,10 @@ export function startCloudComputerSessionPreview(
       scheduledSync = false
       rafId = undefined
       syncTimeoutId = undefined
+      if (clampOnResize) {
+        clampOnResize = false
+        clampFloatingPosition()
+      }
       syncMount()
     }
     const requestFrame = dom.defaultView?.requestAnimationFrame
@@ -1049,8 +1054,7 @@ export function startCloudComputerSessionPreview(
     syncFrameStream(true)
   }
 
-  const onWindowResize = (): void => {
-    if (disposed) return
+  const clampFloatingPosition = (): void => {
     if (floatingPos !== null && cardEl !== null) {
       const win = dom.defaultView
       const viewW = win?.innerWidth || dom.documentElement?.clientWidth || 390
@@ -1063,6 +1067,13 @@ export function startCloudComputerSessionPreview(
         top: Math.round(Math.min(Math.max(8, viewH - cardH - 8), Math.max(8, floatingPos.top))),
       }
     }
+  }
+  let mobileViewport = isCloudComputerMobileViewport(dom)
+  const onWindowResize = (): void => {
+    const nextMobile = isCloudComputerMobileViewport(dom)
+    if (nextMobile === mobileViewport && (currentSurface !== 'floating' || floatingPos === null)) return
+    mobileViewport = nextMobile
+    clampOnResize = true
     scheduleSync()
   }
 
@@ -1149,6 +1160,7 @@ export function startCloudComputerSessionPreview(
 
 export const environmentAttributes = ['data-conversation-session', 'data-sidebar-right-session', 'data-session-panel', 'data-session-panel-section', 'data-codingns-cc-env-anchor', 'hidden']
 const environmentRoots = '[data-conversation-session], [data-sidebar-right-session], [data-session-panel], [data-session-panel-section="environment"], [data-codingns-cc-env-anchor]'
+const nonEnvironmentContent = '[data-git-management-panel], [data-document-preview], [data-files-state="tree"], .xterm, pre, code'
 export const workspaceTree = '[data-sidebar-list-area], [role="tree"], [role="treeitem"]'
 
 export function mutationElement(node: Node): Element | null {
@@ -1172,9 +1184,10 @@ export function affectsEnvironment(record: MutationRecord, target: Element, dom:
   for (const node of record.removedNodes ?? []) {
     if (touchesEnvironment(node)) return true
   }
+  const scanLegacy = checkLegacy && anchor === null && target.closest?.(nonEnvironmentContent) == null
   for (const node of record.addedNodes ?? []) {
     if (touchesEnvironment(node)) return true
-    if (!checkLegacy || anchor !== null) continue
+    if (!scanLegacy) continue
     const element = node.nodeType === 3 ? target : node as Element
     if (!element.tagName || element.matches?.(workspaceTree) || element.classList?.contains('codingns-env-quota-popover')) continue
     if (target === dom.body && element.tagName === 'SPAN' && typeof element.className === 'string' && /portal/i.test(element.className)) continue
@@ -1183,7 +1196,7 @@ export function affectsEnvironment(record: MutationRecord, target: Element, dom:
   }
   // 旧版卡片的标题和内容可能分两次提交。
   const first = target.firstElementChild
-  return checkLegacy && anchor === null && target !== dom.body && first != null
+  return scanLegacy && target !== dom.body && first != null
     && !first.children?.length && hasEnvironmentHeading(first)
 }
 
@@ -1388,7 +1401,7 @@ function* environmentHeadings(root: Element, skip: Element | null): Generator<El
   const stack = [root]
   while (stack.length > 0) {
     const el = stack.pop()!
-    if (el === skip || IGNORED_TEXT_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute('role') === 'tooltip' || isPluginOverlayRoot(el)
+    if (el === skip || el.matches?.(nonEnvironmentContent) || IGNORED_TEXT_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute('role') === 'tooltip' || isPluginOverlayRoot(el)
       || el.getAttribute('data-sidebar-list-area') !== null || el.getAttribute('role') === 'tree') continue
     const children = el.children ?? []
     if (children.length === 0 && ENV_HEADING_PATTERN.test(el.textContent?.trim() ?? '')) yield el

@@ -584,6 +584,7 @@ test('关闭开关或缺少端口时不注册监听，并给出可解释诊断',
 test('桌面视口不注册全局触摸监听，缩放到窄屏后自动启用', () => {
   const window = new FakeWindow()
   window.innerWidth = 1440
+  const diagnostics: string[] = []
   let expanded = false
   const controller = startMobileSidebarGestures({
     ports: {
@@ -592,8 +593,11 @@ test('桌面视口不注册全局触摸监听，缩放到窄屏后自动启用',
     },
     settings: () => SETTINGS,
     window,
+    onDiagnostic: code => diagnostics.push(code),
   })
   assert.equal(window.listenerCount('touchstart'), 0)
+  for (let i = 0; i < 50; i++) window.emit('resize', {})
+  assert.equal(diagnostics.length, 1)
   window.innerWidth = 390
   window.emit('resize', {})
   assert.equal(window.listenerCount('touchstart'), 1)

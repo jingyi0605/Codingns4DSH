@@ -69,6 +69,58 @@ function createProbe(adapterId = 'dsh', options: {
   return { registered, rpc, calls, sessionId, dispose }
 }
 
+test('模型名称首次同步测量，连续尺寸通知只测量一次，卸载取消下一帧', async (t) => {
+  const probe = createProbe('codex')
+  const slot = probe.registered.get('codingns4dsh-model')!
+  const model = createHookRenderer(slot.component, slot.props)
+  t.after(() => { model.dispose(); probe.dispose() })
+  model.render()
+  await flush()
+  const name = elementWhere(model.render(), element => typeof element.type === 'function' && element.type.name === 'ModelName')!
+  assert.ok(name)
+  const frames = new Map<number, () => void>()
+  let id = 0
+  let reads = 0
+  let notify: () => void
+  const globals = {
+    window: {
+      requestAnimationFrame(callback: () => void) { frames.set(++id, callback); return id },
+      cancelAnimationFrame(frame: number) { frames.delete(frame) },
+    },
+    ResizeObserver: class {
+      constructor(callback: () => void) { notify = callback }
+      observe() {}
+      disconnect() {}
+    },
+  }
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  const view = createHookRenderer(() => {
+    const tree = name.type(name.props)
+    tree.props.ref.current = { clientWidth: 120 }
+    tree.props.children.props.ref.current = { getBoundingClientRect() { reads++; return { width: 150 } } }
+    return tree
+  }, {})
+  view.render()
+  assert.equal(reads, 1)
+  for (let i = 0; i < 50; i++) notify!()
+  assert.equal(reads, 1)
+  assert.equal(frames.size, 1)
+  const [run] = frames.values()
+  frames.clear()
+  run!()
+  assert.equal(reads, 2)
+  notify!()
+  view.dispose()
+  assert.equal(frames.size, 0)
+})
+
 let nextSessionId = 0
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 

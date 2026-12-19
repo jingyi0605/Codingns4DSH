@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -39,7 +39,24 @@ interface DebugProfile {
 
 interface DebugConfig { readonly profiles: readonly DebugProfile[] }
 interface DebugInstance { readonly id: string; readonly profileId: string; readonly state: string; readonly terminalId: string }
-interface DebugPortCheck { readonly id: string; readonly listening: boolean; readonly process: { readonly pid: number; readonly command: string | null } | null }
+interface DebugPortCheck {
+  readonly id: string
+  readonly port: number
+  readonly listening: boolean
+  readonly process: { readonly pid: number; readonly command: string | null; readonly startToken: string } | null
+}
+type PortChecks = Readonly<Record<string, DebugPortCheck>>
+
+function samePortStatus(a: DebugPortCheck | undefined, b: DebugPortCheck): boolean {
+  return a !== undefined && a.port === b.port && a.listening === b.listening && a.process?.pid === b.process?.pid
+    && a.process?.command === b.process?.command && a.process?.startToken === b.process?.startToken
+}
+
+export function mergePortChecks(current: PortChecks, next: PortChecks): PortChecks {
+  if (Object.keys(current).length !== Object.keys(next).length) return next
+  return Object.entries(next).every(([id, check]) => samePortStatus(current[id], check)) ? current : next
+}
+
 interface DebugProxyBinding { readonly id: string; readonly profileId: string; readonly instanceId: string; readonly url: string }
 interface HostTerminalStatus {
   readonly platform: 'darwin' | 'linux' | 'win32' | 'unsupported'
@@ -97,7 +114,13 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
   const [config, setConfig] = useState<DebugConfig | null>(null)
   const [instances, setInstances] = useState<readonly DebugInstance[]>([])
   const [bindings, setBindings] = useState<readonly DebugProxyBinding[]>([])
-  const [portChecks, setPortChecks] = useState<Readonly<Record<string, DebugPortCheck>>>({})
+  const [portChecks, setPortChecks] = useState<PortChecks>({})
+  // 检查 ID 每次刷新都变化且只有一分钟有效。操作使用最新 ID，界面只在端口状态或进程身份变化时更新。
+  const latestChecks = useRef<PortChecks>({})
+  const publishChecks = (next: PortChecks): void => {
+    latestChecks.current = next
+    setPortChecks(current => mergePortChecks(current, next))
+  }
   const [terminalStatus, setTerminalStatus] = useState<HostTerminalStatus | null>(null)
   const [draft, setDraft] = useState<DebugProfileDraft | null>(null)
   const [message, setMessage] = useState<StatusMessage>({ text: t('debug.readingWorkspace'), tone: 'info' })
@@ -121,7 +144,7 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
     setConfig(null)
     setInstances([])
     setBindings([])
-    setPortChecks({})
+    publishChecks({})
     setDraft(null)
     setTerminalStatus(null)
     setMessage({ text: t('debug.readingWorkspace'), tone: 'info' })
@@ -151,37 +174,36 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
     let disposed = false
     let checking = false
     const checkPorts = async (): Promise<void> => {
-      if (checking) return
+      if (disposed || checking || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
       checking = true
       try {
         const portProfiles = config.profiles.filter((profile) => profile.port !== null)
         const results = await Promise.all(portProfiles.map(async (profile) => {
           try {
-            return { profileId: profile.id, result: await requestPortCheck(profile) }
+            return await requestPortCheck(profile)
           } catch {
             return null
           }
         }))
         if (disposed) return
-        setPortChecks((current) => {
-          const next: Record<string, DebugPortCheck> = {}
-          for (const profile of portProfiles) {
-            const result = results.find((item) => item?.profileId === profile.id)?.result
-            if (result !== undefined) next[profile.id] = result
-            else {
-              const previous = current[profile.id]
-              if (previous !== undefined) next[profile.id] = previous
-            }
-          }
-          return next
-        })
+        const next: Record<string, DebugPortCheck> = {}
+        for (const [index, profile] of portProfiles.entries()) {
+          const result = results[index] ?? latestChecks.current[profile.id]
+          if (result !== undefined && result.port === profile.port) next[profile.id] = result
+        }
+        publishChecks(next)
       } finally {
         checking = false
       }
     }
     void checkPorts()
     const timer = setInterval(() => { void checkPorts() }, PORT_CHECK_INTERVAL_MS)
-    return () => { disposed = true; clearInterval(timer) }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', checkPorts)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', checkPorts)
+    }
   }, [workspaceId, config, sessionId])
 
   if (workspaceId === null) return createElement('section', { style: panelStyle }, createElement('div', { style: loadingStyle }, createElement('span', { style: loadingDotStyle }), message.text))
@@ -350,7 +372,8 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
     await withBusy(async () => {
       const next = await call<DebugConfig>(rpc, 'debug/config/delete', { sessionId: String(sessionId), workspaceId, generation: 0, profileId: profile.id })
       setConfig(next)
-      setPortChecks((current) => { const { [profile.id]: _removed, ...rest } = current; return rest })
+      const { [profile.id]: _removed, ...rest } = latestChecks.current
+      publishChecks(rest)
       setBindings((current) => current.filter((item) => item.profileId !== profile.id))
       setMessage({ text: t('debug.deleted'), tone: 'success' })
     })
@@ -359,7 +382,7 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
   async function inspect(profile: DebugProfile): Promise<void> {
     await withBusy(async () => {
       const result = await requestPortCheck(profile)
-      setPortChecks((current) => ({ ...current, [profile.id]: result }))
+      publishChecks({ ...latestChecks.current, [profile.id]: result })
       setMessage(result.listening
         ? { text: t('debug.portListening', { port: profile.port ?? '' }), tone: 'info' }
         : { text: t('debug.portStopped', { port: profile.port ?? '' }), tone: 'info' })
@@ -371,10 +394,12 @@ function DebugBody({ sessionId, rpc, remote, terminalRemote, sidebarRight, local
   }
 
   async function terminatePort(profile: DebugProfile, check: DebugPortCheck): Promise<void> {
+    const latest = latestChecks.current[profile.id]
+    if (!latest || latest.port !== profile.port || !samePortStatus(latest, check)) return
     if (!check.listening || check.process === null || !window.confirm(t('debug.confirmKillPort', { port: profile.port ?? '' }))) return
     await withBusy(async () => {
-      await call(rpc, 'debug/port/kill', { sessionId: String(sessionId), workspaceId, generation: 0, checkId: check.id })
-      setPortChecks((current) => ({ ...current, [profile.id]: { ...check, listening: false, process: null } }))
+      await call(rpc, 'debug/port/kill', { sessionId: String(sessionId), workspaceId, generation: 0, checkId: latest.id })
+      publishChecks({ ...latestChecks.current, [profile.id]: { ...latest, listening: false, process: null } })
       setMessage({ text: t('debug.portKilled'), tone: 'success' })
     })
   }
