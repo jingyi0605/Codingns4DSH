@@ -81,6 +81,27 @@ export async function removeCliSessionRecordFromFile(filePath: string, sessionId
   }
 }
 
+/** 从独立索引文件中只读读取全部外部会话记录。 */
+export async function readCliSessionRecordsFromFile(filePath: string): Promise<readonly CodingNsCliSessionRecord[]> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    return parsePersistedSessionRecords(JSON.parse(raw) as unknown)
+  } catch {
+    return []
+  }
+}
+
+/** 将已恢复会话的外部适配器记录写回独立索引文件。 */
+export async function upsertCliSessionRecordToFile(
+  filePath: string,
+  record: CodingNsCliSessionRecord,
+): Promise<void> {
+  const existing = await readCliSessionRecordsFromFile(filePath)
+  const next = existing.filter((item) => item.dshSessionId !== record.dshSessionId)
+  next.unshift(record)
+  await writeCliSessionsAtomically(filePath, next)
+}
+
 function parsePersistedSessionRecords(value: unknown): readonly CodingNsCliSessionRecord[] {
   if (Array.isArray(value)) return value as readonly CodingNsCliSessionRecord[]
   if (isRecord(value) && Array.isArray(value.records)) return value.records as readonly CodingNsCliSessionRecord[]

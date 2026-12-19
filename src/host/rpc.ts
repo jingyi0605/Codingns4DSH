@@ -319,6 +319,7 @@ const CODINGNS_RPC_ENDPOINTS = [
   'magpie/context', 'magpie/usage/dashboard', 'magpie/usage/dashboard/stream', 'magpie/usage/requests', 'magpie/usage/account/update', 'magpie/usage/reset',
   'magpie/management/snapshot', 'magpie/management/provider/update', 'magpie/management/group/update', 'magpie/management/account/update', 'magpie/management/detection',
   'sessionDeletion/prepare', 'sessionDeletion/commit', 'sessionDeletion/status', 'sessionDeletion/cancel', 'sessionDeletion/list',
+  'sessionCleanup/list', 'sessionCleanup/previewTrash', 'sessionCleanup/trash', 'sessionCleanup/listTrash', 'sessionCleanup/restore', 'sessionCleanup/purge',
   'cloudComputer/list', 'cloudComputer/pair', 'cloudComputer/update', 'cloudComputer/remove', 'cloudComputer/setDefault', 'cloudComputer/check', 'cloudComputer/restart',
   'cloudComputer/sessions/list', 'cloudComputer/sessions/create', 'cloudComputer/sessions/close', 'cloudComputer/session/binding',
   'cloudComputer/lock/acquire', 'cloudComputer/lock/takeover', 'cloudComputer/lock/release', 'cloudComputer/lock/heartbeat',
@@ -539,7 +540,7 @@ async function handleFetchRpc(
   })
   // 旧的精确路由没有 Connection Peer；探测会执行本机命令，只在 Connection 通道开放，
   // 否则任何能访问该路由的调用方都能触发进程启动。
-  if (endpoint === 'magpie/management/detection' || endpoint.startsWith('sessionDeletion/')) return new Response('not found', { status: 404 })
+  if (endpoint === 'magpie/management/detection' || endpoint.startsWith('sessionDeletion/') || endpoint.startsWith('sessionCleanup/')) return new Response('not found', { status: 404 })
   let body: unknown
   try {
     body = await request.json()

@@ -24,6 +24,7 @@ import {
   type SessionDeletionStatusResult,
 } from '../../shared/contracts/session-deletion.js'
 import { SessionAdmissionGuard, type SessionAdmissionReservation } from './admission-guard.js'
+import { acquireSharedSessionCoordinator, type AcquiredSessionCoordinator } from './shared-guard.js'
 import { inspectSessionActivityAndLineage } from './activity-inspector.js'
 import { executeDerivedCleanup, inspectAvailableCleanupPlan } from './cleanup.js'
 import {
@@ -55,7 +56,11 @@ export interface SessionDeletionServiceOptions {
 
 export class SessionDeletionService {
   readonly instanceId = Symbol('sessionDeletionService')
-  readonly admissionGuard = new SessionAdmissionGuard()
+  private coordinator: AcquiredSessionCoordinator | undefined
+  private readonly fallbackGuard = new SessionAdmissionGuard()
+  get admissionGuard(): SessionAdmissionGuard {
+    return this.coordinator?.guard ?? this.fallbackGuard
+  }
   private readonly store: FileSessionDeletionStore
   private readonly tokens = new PrepareTokenRegistry()
   private readonly sessionQueues = new Map<string, Promise<unknown>>()
@@ -65,7 +70,6 @@ export class SessionDeletionService {
   private readonly now: () => number
   private readonly reservationTimeoutMs: number
   private readonly tokenTtlMs: number
-  private uninstallGuard: (() => void) | undefined
   private initialized = false
   private disposed = false
 
@@ -81,7 +85,7 @@ export class SessionDeletionService {
     this.initialized = true
     const location = readPersistenceLocationAdapter(this.options.dshContext)
     if (location !== undefined) {
-      this.uninstallGuard = this.admissionGuard.install(location.persistence)
+      this.coordinator = acquireSharedSessionCoordinator(location.persistence)
     }
     if (options.replayOnStartup !== false) {
       await this.replayOnStartup()
@@ -92,8 +96,8 @@ export class SessionDeletionService {
     if (this.disposed) return
     this.disposed = true
     this.disposeAbort.abort()
-    this.uninstallGuard?.()
-    this.uninstallGuard = undefined
+    this.coordinator?.release()
+    this.coordinator = undefined
   }
 
   async prepare(
@@ -1658,6 +1662,9 @@ export class SessionDeletionService {
   }
 
   private serializeSession<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    if (this.coordinator !== undefined) {
+      return this.coordinator.serialize(sessionId, operation)
+    }
     const prior = this.sessionQueues.get(sessionId) ?? Promise.resolve()
     const next = prior.then(operation, operation)
     const settled = next.then(() => undefined, () => undefined)
