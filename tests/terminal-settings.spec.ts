@@ -11,6 +11,7 @@ test('终端增强默认继承 DSH 主题并使用系统推荐 profile', () => {
   assert.equal(CODINGNS_TERMINAL_ENHANCEMENT_FIELD, 'terminalEnhancement')
   assert.deepEqual(DEFAULT_TERMINAL_ENHANCEMENT_SETTINGS, {
     bindingScope: 'workspace',
+    agentAccess: 'read',
     defaultProfile: 'system',
     appearance: {
       theme: 'inherit',
@@ -85,4 +86,11 @@ test('终端设置 schema 拒绝非法颜色、控制字符和越界数值', () 
       bindingScope: 'invalid',
     },
   } as never), /bindingScope/u)
+})
+
+test('Agent 终端权限缺省为只读，只接受 none / read / write', () => {
+  const parse = (terminalEnhancement) => CodingNsSettingsSchema({ ...DEFAULT_CODINGNS_SETTINGS, terminalEnhancement }).terminalEnhancement.agentAccess
+  assert.equal(parse({ defaultProfile: 'system' }), 'read')
+  for (const access of ['none', 'read', 'write']) assert.equal(parse({ defaultProfile: 'system', agentAccess: access }), access)
+  assert.throws(() => parse({ defaultProfile: 'system', agentAccess: 'admin' }))
 })

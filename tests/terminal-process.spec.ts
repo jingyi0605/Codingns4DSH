@@ -195,3 +195,71 @@ test('terminalProcess RPC 只转发启动意图并返回 Host 生成的实例', 
   assert.equal(result.instance.state, 'running')
   await resources.dispose()
 })
+
+async function createManualTerminal(terminalService, terminalId, dshSessionId) {
+  return terminalService.create({
+    scope: { hostId: 'host-a', workspaceId: 'workspace-a', dshSessionId },
+    terminalId,
+    runtimeType: 'local-pty',
+    shell: profile().shell,
+    cwd: '/workspace/a',
+    cols: 80,
+    rows: 24,
+  })
+}
+
+test('Agent 能看到并读写用户手动打开的侧栏终端，且区分来源', async () => {
+  const { adapter, terminalService, processService } = await setup()
+  adapter.captureHistory = async () => 'manual output'
+  await createManualTerminal(terminalService, 'manual-1', 'session-a')
+  await processService.createProfile(profile())
+  const launched = await processService.launch({ workspaceId: 'workspace-a', profileId: 'dev', dshSessionId: 'session-a', cols: 80, rows: 24 })
+
+  const visible = processService.listWorkspaceTerminalsForSession('workspace-a', 'session-a')
+  assert.deepEqual(visible.map((terminal) => [terminal.id, terminal.origin]).sort(), [
+    [launched.terminal.id, 'launch'],
+    ['manual-1', 'manual'],
+  ].sort())
+  // 手动终端按工作区共享：同工作区的其他会话也能看到，与侧栏一致。
+  assert.deepEqual(processService.listWorkspaceTerminalsForSession('workspace-a', 'session-b').map((terminal) => terminal.id), ['manual-1'])
+
+  assert.deepEqual(await processService.readSessionTerminalOutput('workspace-a', 'session-b', 'manual-1', 1024), { text: 'manual output', truncated: false })
+  await processService.writeSessionTerminalInput('workspace-a', 'session-b', 'manual-1', 'ls\r')
+  assert.deepEqual(adapter.writes, ['ls\r'])
+})
+
+test('其他会话的调试启动实例不会被当成手动终端泄露', async () => {
+  const { processService } = await setup()
+  await processService.createProfile(profile())
+  const launched = await processService.launch({ workspaceId: 'workspace-a', profileId: 'dev', dshSessionId: 'session-a', cols: 80, rows: 24 })
+
+  assert.deepEqual(processService.listWorkspaceTerminalsForSession('workspace-a', 'session-b'), [])
+  await assert.rejects(processService.readSessionTerminalOutput('workspace-a', 'session-b', launched.terminal.id, 1024), /不属于该会话/u)
+  await assert.rejects(processService.writeSessionTerminalInput('workspace-a', 'session-b', launched.terminal.id, 'x'), /不属于该会话/u)
+})
+
+test('已关闭的手动终端和其他工作区的终端不会出现在 Agent 列表里', async () => {
+  const { terminalService, processService } = await setup()
+  await createManualTerminal(terminalService, 'manual-1', 'session-a')
+  await terminalService.close({ hostId: 'host-a', workspaceId: 'workspace-a', dshSessionId: 'session-a', terminalId: 'manual-1' })
+
+  assert.deepEqual(processService.listWorkspaceTerminalsForSession('workspace-a', 'session-a'), [])
+  await assert.rejects(processService.writeSessionTerminalInput('workspace-a', 'session-a', 'manual-1', 'x'), /不属于该会话/u)
+})
+
+test('按会话绑定的终端只对自己的会话可见，且不需要工作区根目录', async () => {
+  const { terminalService, processService } = await setup()
+  await terminalService.create({
+    scope: { hostId: 'host-a', workspaceId: 'session:session-a', dshSessionId: 'session-a' },
+    terminalId: 'own-1',
+    runtimeType: 'local-pty',
+    shell: profile().shell,
+    cwd: '/workspace/a',
+    cols: 80,
+    rows: 24,
+  })
+
+  assert.deepEqual(processService.listWorkspaceTerminalsForSession('session:session-a', 'session-a').map((terminal) => terminal.id), ['own-1'])
+  // 别的会话不能借用 `session:session-a` 这个范围，也不能把它当成普通工作区去查。
+  assert.throws(() => processService.listWorkspaceTerminalsForSession('session:session-a', 'session-b'), /工作区不可用/u)
+})

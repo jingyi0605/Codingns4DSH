@@ -518,19 +518,67 @@ test('Workspace MCP control RPC persists a key, enables the listener and returns
   for (const dispose of resources.reverse()) await dispose()
 })
 
+function terminalAccessHarness(access: string | undefined, calls: unknown[] = []) {
+  return harness({
+    workspaces: [{ id: 'workspace-a', sessionIds: ['session-a'] }],
+    context: { sessions: { get: (id: string) => ({ id }) } },
+    ...(access === undefined ? {} : { settings: { get: () => ({ terminalEnhancement: { agentAccess: access } }) } }),
+    terminalProcesses: {
+      listWorkspaceTerminalsForSession: () => [{ id: 'term-1', title: 'Shell', state: 'running', origin: 'manual' }],
+      async readSessionTerminalOutput() { calls.push('read'); return { text: 'out', truncated: false } },
+      async writeSessionTerminalInput() { calls.push('write') },
+    },
+  })
+}
+
+test('terminal agent access: none refuses list, read and write', async () => {
+  const calls: unknown[] = []
+  const handlers = terminalAccessHarness('none', calls)
+  const base = { workspaceId: 'workspace-a', sessionId: 'session-a' }
+  for (const [tool, extra] of [['terminal_list', {}], ['terminal_read', { terminalId: 'term-1' }], ['terminal_write', { terminalId: 'term-1', data: 'x' }]] as const) {
+    assert.equal(response(await handlers.callTool(tool, { ...base, ...extra }, signal())).structuredContent.error.code, 'WORKSPACE_MCP_TERMINAL_ACCESS_DISABLED', tool)
+  }
+  assert.deepEqual(calls, [])
+  await handlers.dispose()
+})
+
+test('terminal agent access: read allows list and read but refuses write, including when the setting is absent', async () => {
+  for (const access of ['read', undefined]) {
+    const calls: unknown[] = []
+    const handlers = terminalAccessHarness(access, calls)
+    const base = { workspaceId: 'workspace-a', sessionId: 'session-a' }
+    const listed = response(await handlers.callTool('terminal_list', base, signal())).structuredContent
+    assert.deepEqual(listed.terminals, [{ terminalId: 'term-1', dshSessionId: 'session-a', state: 'running', title: 'Shell', origin: 'manual' }])
+    assert.equal(response(await handlers.callTool('terminal_read', { ...base, terminalId: 'term-1' }, signal())).structuredContent.data, 'out')
+    assert.equal(response(await handlers.callTool('terminal_write', { ...base, terminalId: 'term-1', data: 'x' }, signal())).structuredContent.error.code, 'WORKSPACE_MCP_TERMINAL_READ_ONLY')
+    assert.deepEqual(calls, ['read'])
+    await handlers.dispose()
+  }
+})
+
+test('terminal agent access: write allows writing', async () => {
+  const calls: unknown[] = []
+  const handlers = terminalAccessHarness('write', calls)
+  const written = response(await handlers.callTool('terminal_write', { workspaceId: 'workspace-a', sessionId: 'session-a', terminalId: 'term-1', data: 'x' }, signal())).structuredContent
+  assert.deepEqual(written, { accepted: true, workspaceId: 'workspace-a', terminalId: 'term-1' })
+  assert.deepEqual(calls, ['write'])
+  await handlers.dispose()
+})
+
 test('terminal listing, snapshot read and write are scoped to managed workspace instances', async () => {
   const calls: unknown[] = []
   const handlers = harness({
+    settings: { get: () => ({ terminalEnhancement: { agentAccess: 'write' } }) },
     workspaces: [{ id: 'workspace-a', sessionIds: ['session-a'] }, { id: 'workspace-b', sessionIds: ['session-b'] }],
     context: { sessions: { get: (id: string) => ({ id }) } },
     terminalProcesses: {
-      listWorkspaceTerminalsForSession: (workspaceId: string, sessionId: string) => workspaceId === 'workspace-a' && sessionId === 'session-a' ? [{ id: 'term-1', dshSessionId: 'session-a', title: 'Shell', state: 'running' }] : [],
+      listWorkspaceTerminalsForSession: (workspaceId: string, sessionId: string) => workspaceId === 'workspace-a' && sessionId === 'session-a' ? [{ id: 'term-1', dshSessionId: 'session-a', title: 'Shell', state: 'running', origin: 'launch' }] : [],
       async readSessionTerminalOutput(workspaceId: string, sessionId: string, terminalId: string, limit: number) { calls.push(['read', workspaceId, sessionId, terminalId, limit]); return { text: 'x'.repeat(limit - 1), truncated: true } },
       async writeSessionTerminalInput(workspaceId: string, sessionId: string, terminalId: string, data: string) { calls.push(['write', workspaceId, sessionId, terminalId, data]) },
     },
   })
   const listed = response(await handlers.callTool('terminal_list', { workspaceId: 'workspace-a', sessionId: 'session-a' }, signal())).structuredContent
-  assert.deepEqual(listed.terminals, [{ terminalId: 'term-1', dshSessionId: 'session-a', state: 'running', title: 'Shell' }], JSON.stringify(listed))
+  assert.deepEqual(listed.terminals, [{ terminalId: 'term-1', dshSessionId: 'session-a', state: 'running', title: 'Shell', origin: 'launch' }], JSON.stringify(listed))
   const read = response(await handlers.callTool('terminal_read', { workspaceId: 'workspace-a', sessionId: 'session-a', terminalId: 'term-1', limitBytes: 20 }, signal())).structuredContent
   assert.deepEqual(read, { workspaceId: 'workspace-a', terminalId: 'term-1', data: 'x'.repeat(19), truncated: true })
   const written = response(await handlers.callTool('terminal_write', { workspaceId: 'workspace-a', sessionId: 'session-a', terminalId: 'term-1', data: 'echo test' }, signal())).structuredContent
