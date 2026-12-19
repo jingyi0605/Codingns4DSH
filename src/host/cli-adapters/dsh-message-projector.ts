@@ -529,11 +529,21 @@ export class CodingNsDshMessageProjector {
         status: 'running',
       })
     }
-    const response = await this.options.nativeSessions?.askQuestions?.(this.options.sessionId, {
-      requestId: event.requestId,
-      questions: event.questions,
-      ...(this.options.signal === undefined ? {} : { signal: this.options.signal }),
-    }) ?? null
+    const releaseRequest = async (): Promise<void> => {
+      try { await responder({ requestId: event.requestId, answers: [] }) } catch { /* Provider 可能已经取消该请求 */ }
+    }
+    let response: CodingNsAgentQuestionResponse | null
+    try {
+      response = await this.options.nativeSessions?.askQuestions?.(this.options.sessionId, {
+        requestId: event.requestId,
+        questions: event.questions,
+        ...(this.options.signal === undefined ? {} : { signal: this.options.signal }),
+      }) ?? null
+    } catch (error) {
+      await releaseRequest()
+      this.options.signal?.throwIfAborted()
+      throw error
+    }
     // 提问被取消（用户关闭问题卡 / 中止回合）时，Provider 仍挂在自己的
     // 反向请求上等待回包。必须先回一个“取消”形状的响应，再结束本次投影；
     // 否则 Provider 的 prompt 永远不返回，进程内会话被永久占住，后续回合
@@ -541,7 +551,7 @@ export class CodingNsDshMessageProjector {
     // 这里区分两种 null：signal 已中止是取消，回包后可继续抛 AbortError；
     // 否则是原生问题组件不可用，仍需回包避免 Provider 悬空等待。
     if (response === null) {
-      try { await responder({ requestId: event.requestId, answers: [] }) } catch { /* Provider 可能已经取消该请求 */ }
+      await releaseRequest()
       // A submitted answer can race with cancellation or adapter reload.
       this.options.signal?.throwIfAborted()
       throw new Error('DSH 原生问题组件不可用或问题已取消')
