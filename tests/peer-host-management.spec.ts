@@ -187,6 +187,37 @@ test('PeerHost 管理面板居中显示列表，并隐藏中转实现字段', as
   controller.dispose()
 })
 
+test('PeerHost 管理面板先显示记录，再异步读取远端资源采样', async () => {
+  const dom = new FakeDocument()
+  const record = {
+    id: 'peer-1', ownerUserId: 'user-1', displayName: '开发机',
+    route: { kind: 'lan' as const, baseUrl: 'http://192.168.1.20:13080' },
+    status: 'ready' as const, pluginId: null, pluginVersion: null, dshVersion: '0.2.0-rc.2',
+    hostname: 'dev.local', configProfile: null, apiCompatibility: 'peer-host-v1', fingerprint: null,
+    lastCheckedAt: 1, lastErrorCode: null, color: null, visibleWorkspaceIds: [], createdAt: 1, updatedAt: 1,
+  }
+  let resolveStatus!: (value: { cpuPercent: number; memoryPercent: number; memoryUsedBytes: number; memoryTotalBytes: number; sampledAt: number }) => void
+  let statusStarted = false
+  const api = {
+    list: async () => [record],
+    status: async () => {
+      statusStarted = true
+      return new Promise<{ cpuPercent: number; memoryPercent: number; memoryUsedBytes: number; memoryTotalBytes: number; sampledAt: number }>((resolve) => { resolveStatus = resolve })
+    },
+  }
+  const controller = startPeerHostManagementPanel({ document: dom as never, rpc: {} as never, api: api as never })
+  dom.defaultView.dispatchEvent(new Event('codingns4dsh:peer-host-open'))
+  await settle()
+  await settle()
+  const panel = dom.body.children[0]!
+  const list = panel.querySelector('[data-codingns-peer-host-list]')
+  assert.equal(list?.children.length, 1)
+  assert.equal(statusStarted, true)
+  resolveStatus({ cpuPercent: 12, memoryPercent: 34, memoryUsedBytes: 1, memoryTotalBytes: 2, sampledAt: 3 })
+  await settle()
+  controller.dispose()
+})
+
 test('编辑 Host 默认回填局域网地址，清空地址时沿用原记录', async () => {
   const dom = new FakeDocument()
   const record = {

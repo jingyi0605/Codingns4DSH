@@ -274,18 +274,30 @@ async function refreshList(overlay: HTMLElement, api: PeerHostManagementApi, t: 
       list.append(empty)
       return
     }
-    const cards = await Promise.all(records.map(async (record) => ({
+    // 先展示配置和连接状态，再异步补充资源采样。资源采样经过远端代理，
+    // 一个慢或不可达的 PeerHost 不能阻塞整个管理面板的首次渲染。
+    const cards = records.map((record) => ({
       record,
-      // 未握手或未登录的记录不能通过代理读取远端资源，避免把业务错误当成 RPC 格式错误。
-      status: record.status === 'ready' ? await api.status(record.id).catch(() => null) : null,
-    })))
-    for (const card of cards) list.append(renderRecord(overlay.ownerDocument, api, card.record, list, card.status, overlay, t))
+      view: renderRecord(overlay.ownerDocument, api, record, overlay, t),
+    }))
+    for (const card of cards) list.append(card.view.row)
+    for (const card of cards) {
+      if (card.record.status !== 'ready') continue
+      void api.status(card.record.id)
+        .then((status) => card.view.updateStatus(status))
+        .catch(() => { /* 资源采样失败不影响已显示的 PeerHost 记录。 */ })
+    }
   } catch (error) {
     list.textContent = error instanceof Error ? error.message : String(error)
   }
 }
 
-function renderRecord(dom: Document, api: PeerHostManagementApi, record: PeerHostClientRecord, list: HTMLElement, hostStatus: DshHostStatus | null, panel: HTMLElement, t: CodingNsTranslator): HTMLElement {
+interface PeerHostRecordView {
+  readonly row: HTMLElement
+  readonly updateStatus: (status: DshHostStatus) => void
+}
+
+function renderRecord(dom: Document, api: PeerHostManagementApi, record: PeerHostClientRecord, panel: HTMLElement, t: CodingNsTranslator): PeerHostRecordView {
   const row = dom.createElement('article')
   row.setAttribute('data-peer-host-id', record.id)
   Object.assign(row.style, {
@@ -331,8 +343,9 @@ function renderRecord(dom: Document, api: PeerHostManagementApi, record: PeerHos
   )
   const resources = dom.createElement('div')
   Object.assign(resources.style, { display: 'flex', flexDirection: 'column', gap: '4px' })
-  resources.append(resourceMeter(dom, 'CPU', hostStatus === null ? null : hostStatus.cpuPercent, hostStatus === null ? null : `${Math.round(hostStatus.cpuPercent)}%`, t('peerHost.noSample')))
-  resources.append(resourceMeter(dom, t('peerHost.memory'), hostStatus === null ? null : hostStatus.memoryPercent, hostStatus === null ? null : `${formatBytes(hostStatus.memoryUsedBytes)} / ${formatBytes(hostStatus.memoryTotalBytes)}`, t('peerHost.noSample')))
+  const cpuMeter = resourceMeter(dom, 'CPU', null, null, t('peerHost.noSample'))
+  const memoryMeter = resourceMeter(dom, t('peerHost.memory'), null, null, t('peerHost.noSample'))
+  resources.append(cpuMeter, memoryMeter)
   const actions = dom.createElement('div')
   // 只保留四个动作：登录/退出登录已并入"编辑"的一次性保存，不再是独立步骤。
   Object.assign(actions.style, { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '4px', marginTop: 'auto' })
@@ -349,10 +362,26 @@ function renderRecord(dom: Document, api: PeerHostManagementApi, record: PeerHos
     Object.assign(button.style, { width: '100%', minWidth: '0', minHeight: '26px', padding: '0 4px', fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
   }
   row.append(titleRow, hostname, metadata, resources, actions)
-  return row
+  return {
+    row,
+    updateStatus(status) {
+      updateResourceMeter(cpuMeter, status.cpuPercent, `${Math.round(status.cpuPercent)}%`)
+      updateResourceMeter(memoryMeter, status.memoryPercent, `${formatBytes(status.memoryUsedBytes)} / ${formatBytes(status.memoryTotalBytes)}`)
+    },
+  }
 
   function run(operation: () => Promise<unknown>): void {
     void operation().then(() => refreshList(panel, api, t)).catch((error) => { hostname.textContent = error instanceof Error ? error.message : String(error) })
+  }
+}
+
+function updateResourceMeter(item: HTMLElement, percent: number, value: string): void {
+  const amount = item.querySelector<HTMLElement>('[data-codingns-peer-host-meter-value]')
+  const fill = item.querySelector<HTMLElement>('[data-codingns-peer-host-meter-fill]')
+  if (amount !== null) amount.textContent = value
+  if (fill !== null) {
+    fill.style.width = `${Math.min(100, Math.max(0, percent))}%`
+    fill.style.background = dshThemeColor.accent
   }
 }
 
@@ -376,11 +405,13 @@ function resourceMeter(dom: Document, label: string, percent: number | null, val
   const name = dom.createElement('span')
   name.textContent = label
   const amount = dom.createElement('span')
+  amount.setAttribute('data-codingns-peer-host-meter-value', '')
   amount.textContent = value ?? emptyText
   header.append(name, amount)
   const track = dom.createElement('div')
   Object.assign(track.style, { height: '4px', marginTop: '2px', overflow: 'hidden', borderRadius: '999px', background: dshThemeColor.surfaceSubtle })
   const fill = dom.createElement('div')
+  fill.setAttribute('data-codingns-peer-host-meter-fill', '')
   Object.assign(fill.style, { width: `${Math.min(100, Math.max(0, percent ?? 0))}%`, height: '100%', borderRadius: 'inherit', background: percent === null ? dshThemeColor.labelTertiary : dshThemeColor.accent })
   track.append(fill)
   item.append(header, track)
