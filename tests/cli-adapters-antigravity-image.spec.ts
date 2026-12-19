@@ -516,11 +516,13 @@ test('Antigravity 图片回合：全放行用进程参数，普通文件保留 @
   })
 })
 
-test('Antigravity 图片回合：Claude 不下发思考档位，provider-default 读取设置里的模型和档位', async () => {
+test('Antigravity 图片回合：Claude 5.5 下发支持的思考档位，provider-default 读取设置里的模型和档位', async () => {
   await withAttachments(async ({ image }) => {
     const claude = acpDriver()
     await collect(claude.driver, { modelId: 'claude-sonnet-5-5', effortId: 'high', attachments: [{ kind: 'image', path: image }] })
-    assert.deepEqual(claude.requests.filter((request) => request.method === 'session/set_config_option').map((request) => request.params.configId), ['model'])
+    assert.deepEqual(claude.requests.filter((request) => request.method === 'session/set_config_option').map(({ params }) => [params.configId, params.value]), [
+      ['model', 'claude-sonnet-5-5'], ['thought_level', 'high'],
+    ])
 
     const defaults = acpDriver({}, { resolveModelId: () => 'gemini-4-hydrogen', resolveEffort: () => 'high' })
     await collect(defaults.driver, { modelId: 'provider-default', attachments: [{ kind: 'image', path: image }] })

@@ -15,7 +15,7 @@ import { startMagpieSessionProxy } from './magpie-session-proxy.js'
 import { commandEnvironment, runAsyncCommand, terminateChildProcess, withCommandSignal, type CodingNsChildProcess } from './process-utils.js'
 import { isRecord, usageChunk } from './rpc-driver-utils.js'
 import { advanceCodingNsSegment, createCodingNsSegmentState, decorateCodingNsSegmentEvent } from './stream-normalizer.js'
-import { normalizeToolStatus, serializeToolValue } from './tool-observation.js'
+import { firstToolText, normalizeToolStatus, serializeToolValue } from './tool-observation.js'
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
@@ -179,7 +179,12 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     this.diagnostics.set(input, `${this.diagnostics.get(input) ?? ''}${chunk}`.slice(-16_384))
   }
   /** step_index is unique only within one CLI execution; resumed and concurrent turns need separate scopes. */
-  private readonly toolCallScopes = new WeakMap<object, { readonly id: string; readonly settledSteps: Set<number>; readonly pendingInputs: Map<number, CodingNsAgentToolEvent> }>()
+  private readonly toolCallScopes = new WeakMap<object, {
+    readonly id: string
+    readonly settledSteps: Set<number>
+    readonly callIds: Map<number, string>
+    readonly pendingInputs: Map<number, CodingNsAgentToolEvent>
+  }>()
   /** 本轮各次模型调用的用量；result 到达时汇总成单轮用量。 */
   private readonly turnUsages = new WeakMap<object, AntigravityTurnState>()
   /** 会话级累计用量基线；AGY 的 result.usage 是整个会话的累计值。 */
@@ -362,7 +367,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
         }
         return
       }
-      const scope = { id: randomUUID(), settledSteps: new Set<number>(), pendingInputs: new Map<number, CodingNsAgentToolEvent>() }
+      const scope = { id: randomUUID(), settledSteps: new Set<number>(), callIds: new Map<number, string>(), pendingInputs: new Map<number, CodingNsAgentToolEvent>() }
       this.toolCallScopes.set(prepared, scope)
       try {
         for await (const event of super.executeTurn(prepared)) {
@@ -544,8 +549,8 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     }
     const requested = explicit ? input.effortId?.trim() : this.resolveEffort() ?? undefined
     const effort = requested !== undefined && requested !== '' && requested !== 'default' ? requested : undefined
-    // 与 buildArgs 一致：Claude 系列不支持思考档位，旧会话残留的档位不能下发。
-    if (effort !== undefined && antigravitySupportsEffort(model) && !isAntigravityOrchestratorModel(model ?? undefined)) {
+    // 与 buildArgs 一致：旧版 Claude 不支持思考档位，旧会话残留的档位不能下发。
+    if (effort !== undefined && antigravitySupportsEffort(model, effort) && !isAntigravityOrchestratorModel(model ?? undefined)) {
       await rpc.request('session/set_config_option', { sessionId, configId: 'thought_level', value: effort }, { signal: input.signal, killOnAbort: false })
     }
     const mode = antigravityPermissionMode(input.permission)
@@ -762,10 +767,13 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const index = step.step_index
     const stepIndex = typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? index : undefined
     if (stepIndex !== undefined && scope?.settledSteps.has(stepIndex)) return []
-    const callId = scope === undefined || stepIndex === undefined
-      ? undefined
-      : `antigravity-${scope.id}-step-${stepIndex}`
-    const wireParameters = readRecord(info.parameters)
+    const nativeCallId = firstToolText(info.callId, info.call_id, info.toolCallId, info.tool_call_id, info.toolUseId, info.tool_use_id, info.id, step.tool_call_id, step.tool_use_id)
+    let callId = nativeCallId
+    if (scope !== undefined && stepIndex !== undefined) {
+      callId = scope.callIds.get(stepIndex) ?? nativeCallId ?? `antigravity-${scope.id}-step-${stepIndex}`
+      scope.callIds.set(stepIndex, callId)
+    }
+    const wireParameters = readRecord(info.parameters) ?? readRecord(info.arguments) ?? readRecord(info.input)
     const native = stepIndex === undefined ? null : this.readToolDetail({
       providerSessionId: readConversationId(step, input), stepIndex, toolName,
       ...(wireParameters === null ? {} : { parameters: wireParameters }),
@@ -986,11 +994,10 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     for (const attachment of input.attachments ?? []) directories.add(dirname(attachment.path))
     for (const directory of directories) args.push('--add-dir', directory)
     if (!isProviderDefaultModel(input.modelId)) args.push('--model', input.modelId!)
-    // AGY 按模型校验 --effort 并把它当成 invalid model selection 处理；Claude 系列
-    // 完全不支持，旧会话残留的档位不能让整轮失败，这里直接不下发。
+    // AGY 按模型校验 --effort 并把它当成 invalid model selection 处理；旧会话残留的档位不能让整轮失败，这里直接不下发。
     if (input.effortId !== undefined && input.effortId.trim() !== '' && input.effortId !== 'default'
       && !isAntigravityOrchestratorModel(input.modelId)
-      && antigravitySupportsEffort(this.resolveModelId(input.modelId))) {
+      && antigravitySupportsEffort(this.resolveModelId(input.modelId), input.effortId)) {
       args.push('--effort', input.effortId)
     }
     return args

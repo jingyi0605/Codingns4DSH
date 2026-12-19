@@ -10,6 +10,31 @@ const catalog = (id: string): CodingNsCliModelCatalog => ({ groups: [{ id: 'defa
 const firstModel = (value: CodingNsCliModelCatalog) => value.groups[0]?.models[0]?.id
 const finish = async function* () { yield { type: 'finish' as const, reason: 'stop' as const } }
 
+test('agy 探测异常不锁死目录，主动刷新合并请求并保留上次成功的模型', async (t) => {
+  let calls = 0
+  const driver = {
+    descriptor: { id: 'antigravity', name: 'Antigravity' },
+    async detect() { return { installed: true, version: null, command: null } },
+    async listModels() {
+      calls++
+      if (calls === 1 || calls === 4) throw Error('offline')
+      return catalog(calls === 3 ? 'provider-default' : 'model-' + calls)
+    }, executeTurn: finish,
+  }
+  const registry = new CodingNsCliAdapterRegistry([driver], {})
+  t.after(() => registry.dispose())
+  const read = (refresh = false) => registry.models('antigravity', refresh)
+  await assert.rejects(read(), /offline/)
+  const good = await read()
+  assert.equal(firstModel(good), 'model-2')
+  const results = await Promise.all([read(true), read(true)])
+  assert.ok(results.every(result => result.fallback))
+  assert.equal(await read(), good)
+  await assert.rejects(read(true), /offline/)
+  assert.equal(await read(), good)
+  assert.equal(firstModel(await read(true)), 'model-5')
+})
+
 test('native DSH model requests share in-flight work and a short-lived snapshot', async () => {
   let now = 0
   let calls = 0

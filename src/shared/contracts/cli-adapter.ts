@@ -152,13 +152,13 @@ export interface CodingNsCliModelCatalog {
   readonly defaultServiceTier?: string | null
 }
 
-/** ZCode 探测失败时可能只返回默认占位项。兼容未标记 fallback 的旧宿主。 */
+/** agy 和 ZCode 探测失败时可能只返回默认占位项。兼容未标记 fallback 的旧宿主。 */
 export function hasConcreteModels(catalog: CodingNsCliModelCatalog): boolean {
   return catalog.groups.some(group => group.models.some(model => model.id !== 'provider-default'))
 }
 
 export function supportsModelRetry(adapterId: string): boolean {
-  return adapterId === 'zcode'
+  return adapterId === 'antigravity' || adapterId === 'zcode'
 }
 
 /** 读取适配器模型目录时使用的当前工作目录。OpenCode V2 按目录加载 Provider。 */
