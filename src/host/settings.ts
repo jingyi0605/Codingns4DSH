@@ -101,6 +101,8 @@ export const CodingNsSettingsSchema = z.object({
   terminalEnhancement: z.object({
     bindingScope: z.union([z.const('workspace'), z.const('session')])
       .default(DEFAULT_CODINGNS_SETTINGS.terminalEnhancement.bindingScope ?? 'workspace'),
+    agentAccess: z.union([z.const('none'), z.const('read'), z.const('write')])
+      .default(DEFAULT_CODINGNS_SETTINGS.terminalEnhancement.agentAccess ?? 'read'),
     defaultProfile: z.union([
       z.const('system'), z.const('zsh'), z.const('bash'),
       z.const('powershell'), z.const('cmd'), z.const('git-bash'),
@@ -126,6 +128,7 @@ export const CodingNsSettingsSchema = z.object({
   }).default({
     ...DEFAULT_CODINGNS_SETTINGS.terminalEnhancement,
     bindingScope: DEFAULT_CODINGNS_SETTINGS.terminalEnhancement.bindingScope ?? 'workspace',
+    agentAccess: DEFAULT_CODINGNS_SETTINGS.terminalEnhancement.agentAccess ?? 'read',
   }),
   workspaceSessionEnhancement: z.object({
     showAdapterLogo: z.boolean().default(DEFAULT_CODINGNS_SETTINGS.workspaceSessionEnhancement.showAdapterLogo),

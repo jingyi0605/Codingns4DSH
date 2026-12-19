@@ -186,9 +186,14 @@ export interface TerminalAppearanceSettings {
   scrollback: number | null
 }
 
+/** Agent（原生与外部共用）对终端的权限：禁止 / 只读 / 写入。 */
+export type TerminalAgentAccess = 'none' | 'read' | 'write'
+
 export interface TerminalEnhancementSettings {
   /** 缺省按工作区归属；旧设置缺少此字段时由 schema 回填。 */
   bindingScope?: TerminalBindingScope
+  /** Agent 对终端的权限；缺省只读，旧设置缺少此字段时由 schema 回填。 */
+  agentAccess?: TerminalAgentAccess
   defaultProfile: TerminalProfileId
   appearance: TerminalAppearanceSettings
 }
@@ -509,6 +514,7 @@ export const CODINGNS_CONTROL_STATION_URL = 'https://channel.codingns.com:1443'
 export const CODINGNS_H5_LOGIN_URL = 'https://dsh.codingns.com'
 export const DEFAULT_TERMINAL_ENHANCEMENT_SETTINGS: TerminalEnhancementSettings = {
   bindingScope: 'workspace',
+  agentAccess: 'read',
   defaultProfile: 'system',
   appearance: {
     theme: 'inherit',
