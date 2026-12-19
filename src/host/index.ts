@@ -16,6 +16,9 @@ import { cleanupLegacyAssistantSettings, registerCodingNsSettings } from './sett
 import { createCodingNsNativeSessionBridge } from './native-session-bridge.js'
 import { createSessionTranslationService } from './features/session-translation-service.js'
 import { installTerminalController } from './terminal/startup.js'
+import { TerminalBridgeExecutor } from './terminal/terminal-bridge-executor.js'
+import { resolveTerminalAgentAccess } from './terminal/terminal-agent-access.js'
+import { setTerminalBridge } from './cli-bridge/terminal-bridge-holder.js'
 import type { DshTerminalAgent } from './terminal/terminal-controller.js'
 import { DebugWorkspaceService } from './debug.js'
 import { detectRuntimeDshVersion, DSH_VERSION_INJECTION_NAME } from './dsh-runtime-version.js'
@@ -224,6 +227,13 @@ export async function apply(ctx?: Context): Promise<void> {
       }),
     })
     debugInfo('codingns4dsh: host terminal controller ready', { mode: terminal.mode })
+    // 外部 Agent 通过 CLI bridge 读写侧栏终端；权限每次调用都重新读设置，用户改设置后立即生效。
+    setTerminalBridge(new TerminalBridgeExecutor({
+      processes: terminal.processService,
+      resolveWorkspaceId: (sessionId) => terminal.controller.resolveSessionWorkspaceId(sessionId),
+      access: () => resolveTerminalAgentAccess(settings),
+    }))
+    hostCtx.effect(() => () => setTerminalBridge(undefined), 'codingns4dsh: 外部 Agent 终端桥接')
     const sessionTranslation = createSessionTranslationService(hostCtx, dshVersion)
     const credentialService = new CredentialService()
     const credentialBroker = new CredentialBroker({ service: credentialService })

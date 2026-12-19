@@ -10,6 +10,12 @@ import type { BridgeFetchResult } from './fetch-dispatch.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
 import { getAgentRoleBridge } from './agent-role-bridge-holder.js'
+import { getTerminalBridge } from './terminal-bridge-holder.js'
+import {
+  isTerminalBridgeToolName,
+  type TerminalBridgeToolName,
+  type TerminalBridgeToolResult,
+} from '../../shared/contracts/terminal-bridge.js'
 import {
   isAgentRoleToolName,
   type AgentRoleToolName,
@@ -101,6 +107,13 @@ export async function startSubagentBridgeServer(options: {
     readonly args: Record<string, unknown>
     readonly signal?: AbortSignal
   }) => Promise<AgentRoleToolResult>
+  readonly terminal?: (request: {
+    readonly sessionId: string
+    readonly adapterId?: string
+    readonly toolName: TerminalBridgeToolName
+    readonly args: Record<string, unknown>
+    readonly signal?: AbortSignal
+  }) => Promise<TerminalBridgeToolResult>
 }): Promise<SubagentBridgeServer> {
   const token = randomBytes(24).toString('hex')
   const lifetime = new AbortController()
@@ -172,6 +185,13 @@ async function handleRequest(
       readonly args: Record<string, unknown>
       readonly signal?: AbortSignal
     }) => Promise<AgentRoleToolResult>
+    readonly terminal?: (request: {
+      readonly sessionId: string
+      readonly adapterId?: string
+      readonly toolName: TerminalBridgeToolName
+      readonly args: Record<string, unknown>
+      readonly signal?: AbortSignal
+    }) => Promise<TerminalBridgeToolResult>
   },
   lifetime: AbortSignal,
 ): Promise<void> {
@@ -184,13 +204,14 @@ async function handleRequest(
   const cloudComputerRoute = url === '/v1/cloud-computer'
   const peerWorkspaceRoute = url === '/v1/peer-workspace'
   const agentRolesRoute = url === '/v1/roles'
+  const terminalRoute = url === '/v1/terminal'
   const connectorRoute = url === '/v1/connectors'
   const cuaRoute = url === '/v1/cua'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute && !connectorRoute && !cuaRoute)) {
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute && !terminalRoute && !connectorRoute && !cuaRoute)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
-  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
+  const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute || terminalRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
   const connector = connectorRoute ? runtime.connectors?.authorize(bearerToken(request)) : undefined
   const cua = cuaRoute ? runtime.cua?.authorize(bearerToken(request)) : undefined
   if (connectorRoute) {
@@ -203,7 +224,7 @@ async function handleRequest(
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
     }
-  } else if (webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute) {
+  } else if (webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute || terminalRoute) {
     if (!authorize(request, runtime.token) && teamSession === undefined) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
@@ -267,6 +288,51 @@ async function handleRequest(
       : {}
     if (!isAgentRoleToolName(toolName)) {
       respondJson(response, 400, { ok: false, errorCode: 'ROLE_TOOL_UNKNOWN', message: 'Valid agent_role_* toolName is required.' })
+      return
+    }
+    const cancellation = new AbortController()
+    const disconnect = (): void => { if (!response.writableEnded) cancellation.abort() }
+    response.once('close', disconnect)
+    try {
+      const result = await handler({
+        sessionId,
+        ...(adapterId !== undefined ? { adapterId } : {}),
+        toolName,
+        args,
+        signal: AbortSignal.any([lifetime, cancellation.signal]),
+      })
+      respondJson(response, 200, result)
+    } finally {
+      response.off('close', disconnect)
+    }
+    return
+  }
+  if (terminalRoute) {
+    const bridgeAccess = getTerminalBridge()
+    const handler = options.terminal ?? (bridgeAccess === undefined ? undefined : bridgeAccess.execute.bind(bridgeAccess))
+    if (handler === undefined) {
+      respondJson(response, 503, {
+        ok: false,
+        errorCode: 'TERMINAL_BRIDGE_UNAVAILABLE',
+        message: 'The terminal bridge is unavailable.',
+      })
+      return
+    }
+    if (teamSession !== undefined && runtime.authorizeTeam?.(bearerToken(request)) !== teamSession) {
+      respondJson(response, 401, { ok: false, error: 'unauthorized' })
+      return
+    }
+    const payload = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+    const sessionId = teamSession ?? (typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '')
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : ''
+    const adapterId = typeof payload.adapterId === 'string' && payload.adapterId.trim() !== '' ? payload.adapterId.trim() : undefined
+    const args = typeof payload.args === 'object' && payload.args !== null && !Array.isArray(payload.args)
+      ? (payload.args as Record<string, unknown>)
+      : {}
+    if (sessionId === '' || !isTerminalBridgeToolName(toolName)) {
+      respondJson(response, 400, { ok: false, errorCode: 'TERMINAL_TOOL_UNKNOWN', message: 'sessionId and a valid terminal_* toolName are required.' })
       return
     }
     const cancellation = new AbortController()

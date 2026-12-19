@@ -103,6 +103,7 @@ import { attachmentFileNotice } from '../../shared/attachment-prompts.js'
 import { getPeerWorkspaceBridge, subscribePeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
 import { externalPeerWorkspacePromptReminder } from '../cli-bridge/injections.js'
 import { getAgentRoleBridge, subscribeAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
+import { getTerminalBridge, subscribeTerminalBridge } from '../cli-bridge/terminal-bridge-holder.js'
 import { CROSS_HOST_ERROR_CODES, supportsCrossHostAdapter } from '../../shared/contracts/cross-host-agent.js'
 import { sessionPromptScope, type SessionPromptAdapter } from '../../dsh-capabilities/host/session-prompt-adapter.js'
 import { createSessionPromptTranslation } from '../features/session-prompt-translation.js'
@@ -938,6 +939,7 @@ export function createCliAdaptersFeature(options: {
           || getCloudComputerBridge() !== undefined
           || getPeerWorkspaceBridge() !== undefined
           || getAgentRoleBridge() !== undefined
+          || getTerminalBridge() !== undefined
           || connectors !== undefined
           || computerUse !== undefined
         )
@@ -996,6 +998,10 @@ export function createCliAdaptersFeature(options: {
         scheduleBridgeSync()
       })
       context.resources.add(unsubscribeAgentRoleBridge)
+      const unsubscribeTerminalBridge = subscribeTerminalBridge(() => {
+        scheduleBridgeSync()
+      })
+      context.resources.add(unsubscribeTerminalBridge)
       if (dshContext?.inject && context.services.dshVersion) {
         const scope = dshContext.inject(['agents', 'tools', 'mcpManager'], scoped => {
           const capability = createDshCapabilityRegistry(context.services.dshVersion!, 'host', scoped)

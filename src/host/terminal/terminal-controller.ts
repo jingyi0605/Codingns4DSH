@@ -106,6 +106,11 @@ export class CodingNsTerminalController extends Service {
     this.bindingScope = options.settings().bindingScope ?? 'workspace'
   }
 
+  /** 外部 Agent 桥接用：把 DSH 会话解析到它的终端所属工作区（按当前绑定范围）。 */
+  resolveSessionWorkspaceId(sessionId: string): string | undefined {
+    return this.workspaceForSession(sessionId)
+  }
+
   @Remote
   environment(agent: DshTerminalAgent, signal: AbortSignal): CodingNsTerminalEnvironment {
     signal.throwIfAborted()
