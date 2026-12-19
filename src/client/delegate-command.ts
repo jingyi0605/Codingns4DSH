@@ -17,6 +17,7 @@ import { encodeDelegationCarrier, encodeRoleDelegationCarrier } from '../shared/
 import { refreshAgentRoles } from './roles/store.js'
 import { createMagpieModelTagNode } from './magpie-model-tag.js'
 import { ensureDelegatePopupStyle } from './delegate-popup-styles.js'
+import { shouldAutoFocusSearchInput } from './touch-input-focus.js'
 import { agentHostIdForSession } from './agent-host-catalog.js'
 import { bareSlashSpanAtCaret } from './command-token.js'
 
@@ -31,6 +32,22 @@ interface ModelRow {
   readonly detail?: string
   readonly magpie?: boolean
   readonly magpieProviderId?: string
+}
+
+interface DelegateNavChoice {
+  readonly key: string
+  readonly element: HTMLElement
+  readonly activate: () => void
+}
+
+interface DelegateNavItem {
+  readonly key: string
+  readonly searchText?: string
+  readonly container: HTMLElement
+  readonly element: HTMLElement
+  readonly activate?: () => void
+  readonly choices?: readonly DelegateNavChoice[]
+  choiceIndex: number
 }
 
 function lastSelectionKey(sessionId: string, adapterId: string): string {
@@ -143,6 +160,7 @@ interface SessionInputFace {
   caretSpan?(): { readonly start: number; readonly end: number; readonly draftRev?: number }
   insertReference?(reference: ReferenceInsert, span: TokenSpan): boolean
   setDraft?(text: string): void
+  focus?(): void
   notify(level: 'info' | 'error', text: string): void
 }
 
@@ -419,6 +437,17 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   let adapterLoad: { readonly sessionId: string; readonly requestId: number } | undefined
   let adapterShownFor: string | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  let searchFocusTimer: ReturnType<typeof setTimeout> | undefined
+  let navItems: DelegateNavItem[] = []
+  let activeNavKey: string | undefined
+  let activeChoiceKey: string | undefined
+  let modelSearchQuery = ''
+  let modelSearchEmpty: HTMLElement | undefined
+  let modelSearchInput: HTMLInputElement | undefined
+  let modelBackButton: HTMLButtonElement | undefined
+  let needsModelSearchFocus = false
+  let suppressFocusRefresh = false
+  let lastPointer: { readonly x: number; readonly y: number } | undefined
 
   const cancelRefresh = (): void => {
     if (refreshTimer === undefined) return
@@ -426,7 +455,66 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     refreshTimer = undefined
   }
 
-  const close = (): void => {
+  const cancelSearchFocus = (): void => {
+    if (searchFocusTimer === undefined) return
+    clearTimeout(searchFocusTimer)
+    searchFocusTimer = undefined
+  }
+
+  const restoreEditorFocus = (input: SessionInputFace | undefined, editor: HTMLElement | undefined): void => {
+    const applyFocus = (): void => {
+      if (typeof input?.focus === 'function') {
+        suppressFocusRefresh = true
+        try {
+          input.focus()
+        } finally {
+          queueMicrotask(() => { suppressFocusRefresh = false })
+        }
+        return
+      }
+      if (editor === undefined || editor.isConnected === false || typeof editor.focus !== 'function') return
+      suppressFocusRefresh = true
+      try {
+        editor.focus()
+      } finally {
+        queueMicrotask(() => { suppressFocusRefresh = false })
+      }
+    }
+    applyFocus()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (popup !== undefined || editor === undefined || editor.isConnected === false) return
+        const selection = window.getSelection?.()
+        const hasCaret = document.activeElement === editor
+          && selection !== null && selection !== undefined && selection.rangeCount > 0 && nodeContains(editor, selection.anchorNode)
+        if (!hasCaret && (document.activeElement === null || document.activeElement === document.body || document.activeElement === editor)) {
+          applyFocus()
+        }
+      })
+    }
+  }
+
+  const focusModelSearch = (search: HTMLInputElement): void => {
+    if (!shouldAutoFocusSearchInput(window)) return
+    search.focus?.()
+    if (slashDraft === undefined) return
+    // `/委派` 原生 popupSelect 在 onSelect 返回后会调用 focusComposer()；
+    // 当模型目录命中缓存时本轮 render 先于它运行，下一宏任务确认一次焦点归属。
+    cancelSearchFocus()
+    searchFocusTimer = setTimeout(() => {
+      searchFocusTimer = undefined
+      if (popup !== undefined && popupMode === 'model' && modelSearchInput === search
+        && (document.activeElement === popupEditor || document.activeElement === document.body || document.activeElement === null)) {
+        search.focus?.()
+      }
+    }, 0)
+  }
+
+  const close = (restoreFocus = false): void => {
+    const editorToRestore = restoreFocus ? popupEditor : undefined
+    const inputToRestore = restoreFocus && popupSessionId !== '' ? readSessionInput(ctx, popupSessionId) : undefined
+    cancelRefresh()
+    cancelSearchFocus()
     popupRequestId += 1
     popupCatalogRequest?.abort()
     popupCatalogRequest = undefined
@@ -442,6 +530,111 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     popupQuery = ''
     adapterLoad = undefined
     adapterShownFor = undefined
+    navItems = []
+    activeNavKey = undefined
+    activeChoiceKey = undefined
+    modelSearchQuery = ''
+    modelSearchEmpty = undefined
+    modelSearchInput = undefined
+    modelBackButton = undefined
+    needsModelSearchFocus = false
+    lastPointer = undefined
+    if (restoreFocus) restoreEditorFocus(inputToRestore, editorToRestore)
+  }
+
+  const visibleNavItems = (): DelegateNavItem[] => navItems.filter((item) => !item.container.hidden)
+
+  const currentActiveNavItem = (): DelegateNavItem | undefined => {
+    if (activeNavKey === undefined) return undefined
+    return visibleNavItems().find((item) => item.key === activeNavKey)
+  }
+
+  const scrollNavIntoView = (element: HTMLElement): void => {
+    if (popup === undefined) return
+    const clientHeight = popup.clientHeight
+    if (typeof clientHeight === 'number' && clientHeight > 0 && typeof element.getBoundingClientRect === 'function') {
+      const popupRect = popup.getBoundingClientRect()
+      const itemRect = element.getBoundingClientRect()
+      const sticky = popup.querySelector<HTMLElement>('.codingns-dlg-top')
+      const stickyBottom = sticky === null ? popupRect.top : sticky.getBoundingClientRect().bottom
+      const topBound = Math.max(popupRect.top + 4, stickyBottom + 4)
+      const bottomBound = popupRect.bottom - 4
+      if (itemRect.top < topBound) popup.scrollTop -= topBound - itemRect.top
+      else if (itemRect.bottom > bottomBound) popup.scrollTop += itemRect.bottom - bottomBound
+      return
+    }
+    element.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  const syncActiveAttributes = (): void => {
+    const active = currentActiveNavItem()
+    for (const item of navItems) {
+      const isRowActive = item === active
+      if (isRowActive) item.element.setAttribute('data-active', 'true')
+      else item.element.removeAttribute('data-active')
+      if (item.choices !== undefined) {
+        for (const [index, choice] of item.choices.entries()) {
+          if (isRowActive && index === item.choiceIndex) choice.element.setAttribute('data-active', 'true')
+          else choice.element.removeAttribute('data-active')
+        }
+      }
+    }
+  }
+
+  const setActiveNavItem = (item: DelegateNavItem | undefined, scroll: boolean): void => {
+    activeNavKey = item?.key
+    activeChoiceKey = item?.choices?.[item.choiceIndex]?.key
+    syncActiveAttributes()
+    if (scroll && item !== undefined) scrollNavIntoView(item.element)
+  }
+
+  const ensureVisibleActive = (): void => {
+    if (navItems.length === 0) {
+      syncActiveAttributes()
+      return
+    }
+    const visible = visibleNavItems()
+    const matched = activeNavKey === undefined ? undefined : visible.find((item) => item.key === activeNavKey)
+    if (matched !== undefined) {
+      if (matched.choices !== undefined && activeChoiceKey !== undefined) {
+        const index = matched.choices.findIndex((choice) => choice.key === activeChoiceKey)
+        if (index >= 0) matched.choiceIndex = index
+      }
+      setActiveNavItem(matched, false)
+      return
+    }
+    setActiveNavItem(visible[0], false)
+  }
+
+  const pointerMoved = (event: Event): boolean => {
+    const mouse = event as { clientX?: number; clientY?: number }
+    if (typeof mouse.clientX !== 'number' || typeof mouse.clientY !== 'number') return true
+    if (lastPointer !== undefined && lastPointer.x === mouse.clientX && lastPointer.y === mouse.clientY) return false
+    lastPointer = { x: mouse.clientX, y: mouse.clientY }
+    return true
+  }
+
+  const bindRowHover = (target: HTMLElement, item: DelegateNavItem): void => {
+    target.addEventListener('mousemove', (event) => {
+      if (!pointerMoved(event)) return
+      if (activeNavKey !== item.key) setActiveNavItem(item, false)
+    })
+  }
+
+  const applyModelSearch = (rawQuery: string, resetActive: boolean): void => {
+    modelSearchQuery = rawQuery
+    const query = rawQuery.trim().toLowerCase()
+    let matches = 0
+    for (const item of navItems) {
+      if (item.searchText === undefined) continue
+      const visible = query === '' || item.searchText.includes(query)
+      item.container.hidden = !visible
+      if (visible) matches += 1
+    }
+    if (modelSearchEmpty !== undefined) modelSearchEmpty.hidden = matches > 0
+    if (resetActive) setActiveNavItem(visibleNavItems()[0], false)
+    else ensureVisibleActive()
+    position()
   }
 
   const position = (): void => {
@@ -496,6 +689,13 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
 
   const render = (title: string, rows: readonly { id: string; label: string; detail?: string; description?: string; iconId?: string; iconUrl?: string; magpie?: boolean; magpieProviderId?: string; efforts?: ModelRow['efforts']; onClick?: () => void }[], showEmpty = true): void => {
     if (popup === undefined) return
+    const hadSearchFocus = modelSearchInput !== undefined && document.activeElement === modelSearchInput
+    const prevSelectionStart = hadSearchFocus ? modelSearchInput?.selectionStart : null
+    const prevSelectionEnd = hadSearchFocus ? modelSearchInput?.selectionEnd : null
+    navItems = []
+    modelSearchEmpty = undefined
+    modelSearchInput = undefined
+    modelBackButton = undefined
     popup.replaceChildren()
     const top = document.createElement('div')
     top.className = 'codingns-dlg-top'
@@ -523,21 +723,34 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       heading.setAttribute('data-back', 'true')
       heading.insertBefore(back, caption)
       back.addEventListener('click', () => {
-        if (popup) showAdapters(popup, popupSessionId, '')
+        if (popup) showAdapters(popup, popupSessionId, '', true, popupAdapter?.id)
       })
+      modelBackButton = back
       if (recent && rows.includes(recent.model)) {
         const shortcut = document.createElement('button')
         shortcut.type = 'button'
         shortcut.className = 'codingns-dlg-recent'
         shortcut.setAttribute('data-codingns-delegate-recent', '')
-        shortcut.dataset.modelSearch = `${recent.model.id} ${recent.model.label}`.toLowerCase()
+        const recentSearch = `${recent.model.id} ${recent.model.label}`.toLowerCase()
+        shortcut.dataset.modelSearch = recentSearch
         const prefix = document.createElement('span')
         prefix.className = 'codingns-dlg-recent-label'
         prefix.textContent = t('delegate.lastSelection')
         const value = document.createElement('strong')
         value.textContent = [recent.model.label, recent.effort?.label].filter(Boolean).join(' · ')
         shortcut.append(prefix, value)
-        shortcut.addEventListener('click', () => selectModel(recent.model, recent.effort))
+        const activateRecent = (): void => selectModel(recent.model, recent.effort)
+        shortcut.addEventListener('click', activateRecent)
+        const recentItem: DelegateNavItem = {
+          key: '__recent__',
+          searchText: recentSearch,
+          container: shortcut,
+          element: shortcut,
+          activate: activateRecent,
+          choiceIndex: 0,
+        }
+        bindRowHover(shortcut, recentItem)
+        navItems.push(recentItem)
         popup.append(shortcut)
       }
       if (popupModels.length > 5) {
@@ -550,16 +763,9 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         empty.className = 'codingns-dlg-empty'
         empty.textContent = t('cli.modelSearchEmpty')
         empty.hidden = true
-        search.addEventListener('input', () => {
-          const query = search.value.trim().toLowerCase()
-          let matches = 0
-          for (const item of popup?.querySelectorAll<HTMLElement>('[data-model-search]') ?? []) {
-            item.hidden = !item.dataset.modelSearch?.includes(query)
-            if (!item.hidden) matches++
-          }
-          empty.hidden = matches > 0
-          position()
-        })
+        search.addEventListener('input', () => applyModelSearch(search.value, true))
+        modelSearchInput = search
+        modelSearchEmpty = empty
         top.append(search)
         popup.append(empty)
       }
@@ -569,6 +775,8 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       empty.className = 'codingns-dlg-empty'
       empty.textContent = t('delegate.popupNoResults')
       popup.append(empty)
+      activeNavKey = undefined
+      activeChoiceKey = undefined
       position()
       return
     }
@@ -626,9 +834,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         button.append(detail)
       }
       const container: HTMLElement = row.efforts ? document.createElement('div') : popup
+      const searchText = container !== popup ? `${row.id} ${row.label}`.toLowerCase() : undefined
       if (container !== popup) {
         container.className = 'codingns-dlg-model'
-        container.dataset.modelSearch = `${row.id} ${row.label}`.toLowerCase()
+        if (row.efforts?.length === 0) container.setAttribute('data-simple', 'true')
+        container.dataset.modelSearch = searchText
         popup.append(container)
       }
       container.append(button)
@@ -637,20 +847,73 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         levels.className = 'codingns-dlg-levels'
         levels.setAttribute('role', 'group')
         levels.setAttribute('aria-label', row.label)
-        for (const effort of row.efforts) {
+        const choices: DelegateNavChoice[] = []
+        const recentIndex = recent?.model.id === row.id
+          ? row.efforts.findIndex((effort) => effort.id === recent.effort?.id)
+          : -1
+        const navItem: DelegateNavItem = {
+          key: row.id,
+          ...(searchText === undefined ? {} : { searchText }),
+          container,
+          element: container,
+          choices,
+          choiceIndex: recentIndex >= 0 ? recentIndex : 0,
+        }
+        for (const [choiceIndex, effort] of row.efforts.entries()) {
           const choice = document.createElement('button')
           choice.type = 'button'
           choice.className = 'codingns-dlg-level'
           choice.textContent = effort.label
           choice.setAttribute('aria-label', `${row.label} · ${effort.label}`)
           if (recent?.model.id === row.id && recent.effort?.id === effort.id) choice.setAttribute('data-selected', 'true')
-          choice.addEventListener('click', () => selectModel(row, effort))
+          const activate = (): void => selectModel(row, effort)
+          choice.addEventListener('click', activate)
+          choice.addEventListener('mousemove', (event) => {
+            if (!pointerMoved(event)) return
+            if (activeNavKey !== navItem.key || navItem.choiceIndex !== choiceIndex) {
+              navItem.choiceIndex = choiceIndex
+              setActiveNavItem(navItem, false)
+            }
+          })
+          choices.push({ key: effort.id, element: choice, activate })
           levels.append(choice)
         }
+        bindRowHover(container, navItem)
+        navItems.push(navItem)
         container.append(levels)
+      } else if (onClick) {
+        const navItem: DelegateNavItem = {
+          key: row.id,
+          ...(searchText === undefined ? {} : { searchText }),
+          container: container !== popup ? container : button,
+          element: button,
+          activate: onClick,
+          choiceIndex: 0,
+        }
+        bindRowHover(button, navItem)
+        navItems.push(navItem)
       }
     }
-    position()
+    if (modelSearchInput !== undefined && modelSearchQuery !== '') {
+      modelSearchInput.value = modelSearchQuery
+      applyModelSearch(modelSearchQuery, false)
+    } else {
+      ensureVisibleActive()
+      position()
+    }
+    if (modelSearchInput !== undefined) {
+      if (hadSearchFocus) {
+        modelSearchInput.focus?.()
+        if (typeof prevSelectionStart === 'number' && typeof prevSelectionEnd === 'number') {
+          modelSearchInput.setSelectionRange?.(prevSelectionStart, prevSelectionEnd)
+        }
+      } else if (needsModelSearchFocus) {
+        needsModelSearchFocus = false
+        focusModelSearch(modelSearchInput)
+      }
+    } else if (popupMode === 'model' && popupModels.length > 0) {
+      needsModelSearchFocus = false
+    }
   }
 
   // DSH may remove the slash command after onSelect, leaving whitespace at the insertion point.
@@ -675,7 +938,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     if (!token) return
     if (snapshot.draftRev !== undefined && snapshot.draftRev !== token.draftRev) {
       input.notify('info', t('delegate.draftChanged'))
-      close()
+      close(true)
       return
     }
     const ref = [adapter.id, model.id, effort?.id].filter(Boolean).join('\u0000')
@@ -697,7 +960,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     } catch {
       // The draft remains usable when browser storage is unavailable.
     }
-    close()
+    close(true)
   }
 
   const renderModelCatalog = (catalog: CodingNsCliModelCatalog, query = popupQuery): void => {
@@ -722,11 +985,16 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     // 选择适配器后进入模型目录，取消触发 `#` 时为确保快照发布而安排的旧重试，
     // 避免它把已加载的模型列表重新按旧 token 过滤为空。
     cancelRefresh()
+    cancelSearchFocus()
     popupAdapter = adapter
     if (popup) popup.scrollTop = 0
     popupModels = []
     popupMode = 'model'
     popupQuery = ''
+    activeNavKey = undefined
+    activeChoiceKey = undefined
+    modelSearchQuery = ''
+    needsModelSearchFocus = true
     const requestId = ++popupRequestId
     const sessionId = popupSessionId
     render(t('delegate.selectModel', { name: adapter.label }), [{ id: 'loading', label: t('delegate.loadingModels') }])
@@ -845,8 +1113,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     setDelegatePopupOptions(popupOptions)
     const selectRole = (item: DelegateAdapterOption): void => {
       const input = readSessionInput(ctx, popupSessionId)
+      if (input === undefined || item.roleSlug === undefined) return
+      const snapshot = input.state.getSnapshot()
+      syncSlashToken(snapshot)
       const token = popupToken
-      if (input === undefined || token === undefined || item.roleSlug === undefined) return
+      if (token === undefined) return
       delegateReferenceLabels.set(item.id, item.label)
       const inserted = input.insertReference?.({
         source: DELEGATE_REFERENCE_SOURCE,
@@ -856,12 +1127,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
         clipboardText: `@${item.label}`,
       }, token) === true
       if (!inserted) {
-        const snapshot = input.state.getSnapshot()
         const draft = snapshot.draft ?? ''
         const replacement = encodeRoleDelegationCarrier(item.roleSlug, item.label)
         input.setDraft?.(`${draft.slice(0, token.start)}${replacement}${draft.slice(token.end)}`)
       }
-      close()
+      close(true)
     }
     const rows = popupOptions
       .filter((item) => query === '' || item.id.toLowerCase().includes(query) || item.label.toLowerCase().includes(query) || (item.detail?.toLowerCase().includes(query) ?? false))
@@ -890,12 +1160,20 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
    * `revalidate` 为 true 表示刚打开或从模型页返回，需要在后台重新拉一次；输入过滤词只在本地筛选，
    * 不再重发请求。同一轮加载还在进行时直接复用，不再中止重来。
    */
-  const showAdapters = (root: HTMLElement, sessionId: string, query: string, revalidate = true): void => {
+  const showAdapters = (root: HTMLElement, sessionId: string, query: string, revalidate = true, preferredKey?: string): void => {
+    const leavingModel = popupMode !== 'adapter'
+    cancelSearchFocus()
     popupModels = []
     popupQuery = query
     root.scrollTop = 0
     popupMode = 'adapter'
     popupAdapter = undefined
+    modelSearchQuery = ''
+    needsModelSearchFocus = false
+    if (leavingModel) {
+      activeNavKey = preferredKey
+      activeChoiceKey = undefined
+    }
     adapterShownFor = sessionId
     const cached = adapterListCache.get(sessionId)
     if (cached !== undefined) renderAdapterList(cached.data)
@@ -911,11 +1189,10 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const current = (): boolean => !signal.aborted && popup === root && popupMode === 'adapter' && popupRequestId === requestId
     void loadAdapterList(sessionId, signal).then((data) => {
       if (!current()) return
-      const previous = adapterListCache.get(sessionId)
       if (data.capability.supported) adapterListCache.set(sessionId, { data, at: Date.now() })
       else adapterListCache.delete(sessionId)
-      // 内容没变就不重绘，避免已经在看的列表闪一下。
-      if (previous !== undefined && JSON.stringify(previous.data) === JSON.stringify(data)) return
+      // 本次确实已渲染缓存且内容没变时才跳过重绘；若刚打开时显示的是加载态（哪怕预热随后写入了缓存），必须渲染列表。
+      if (cached !== undefined && JSON.stringify(cached.data) === JSON.stringify(data)) return
       renderAdapterList(data)
     }).catch((error: unknown) => {
       // 已有缓存时保留旧列表，只有从空白加载失败才显示错误。
@@ -947,6 +1224,7 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   }
 
   const scheduleRefresh = (target: EventTarget | null): void => {
+    if (target instanceof Element && target.closest('[data-codingns-delegate-hash-popup]') !== null) return
     queueMicrotask(() => refresh(target))
     cancelRefresh()
     refreshTimer = setTimeout(() => {
@@ -956,7 +1234,10 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
   }
   const onInput = (event: Event): void => { scheduleRefresh(event.target) }
   const onCompositionEnd = (event: Event): void => { scheduleRefresh(event.target) }
-  const onFocus = (event: FocusEvent): void => { scheduleRefresh(event.target); prefetchAdapterList(event.target) }
+  const onFocus = (event: FocusEvent): void => {
+    if (!suppressFocusRefresh) scheduleRefresh(event.target)
+    prefetchAdapterList(event.target)
+  }
   const onKeyup = (event: KeyboardEvent): void => {
     if (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete') scheduleRefresh(event.target)
   }
@@ -967,7 +1248,72 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
       if (!element?.closest('[contenteditable="true"], textarea, input, [role="textbox"], [data-composer-input="true"]')) close()
     }
   }
-  const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') close() }
+  const isPopupKeyTarget = (target: EventTarget | null): boolean => {
+    if (target === null || target === undefined) return true
+    if (nodeContains(popup, target) || nodeContains(popupEditor, target)) return true
+    if (!(target instanceof Element)) return true
+    return target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], [role="dialog"], [aria-modal="true"]') === null
+  }
+  const onKey = (event: KeyboardEvent): void => {
+    if (popup === undefined || event.defaultPrevented) return
+    if (event.isComposing || event.keyCode === 229) return
+    if (event.key === 'Escape') {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (popupMode === 'model') {
+        showAdapters(popup, popupSessionId, '', true, popupAdapter?.id)
+        return
+      }
+      close(true)
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (!isPopupKeyTarget(event.target)) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      const visible = visibleNavItems()
+      if (visible.length === 0) return
+      const current = currentActiveNavItem()
+      const index = current === undefined ? -1 : visible.indexOf(current)
+      const nextIndex = index < 0
+        ? (event.key === 'ArrowDown' ? 0 : visible.length - 1)
+        : (index + (event.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length
+      setActiveNavItem(visible[nextIndex], true)
+      return
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (popupMode !== 'model') return
+      const active = currentActiveNavItem()
+      if (active?.choices === undefined || active.choices.length <= 1) return
+      event.preventDefault()
+      event.stopPropagation()
+      const step = event.key === 'ArrowRight' ? 1 : -1
+      active.choiceIndex = (active.choiceIndex + step + active.choices.length) % active.choices.length
+      setActiveNavItem(active, true)
+      return
+    }
+    if (event.key === 'Enter') {
+      if (modelBackButton !== undefined && event.target === modelBackButton) return
+      const active = currentActiveNavItem()
+      if (active === undefined) {
+        if (nodeContains(popup, event.target)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+      if (active.choices !== undefined && active.choices.length > 0) {
+        active.choices[active.choiceIndex]?.activate()
+      } else {
+        active.activate?.()
+      }
+    }
+  }
   const onResize = (): void => position()
   const unsubscribeCatalog = subscribeAdapterCatalogChanged(options.rpc, (change) => {
     if (change.kind !== 'models' || popup === undefined || popupMode !== 'model' || popupAdapter === undefined || popupAdapter.id !== change.adapterId) return
@@ -998,6 +1344,21 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     window.visualViewport?.removeEventListener('scroll', onResize)
   }
   return { openModels, dispose }
+}
+
+/** 判断节点是否位于指定容器内；兼容真实 DOM 与单测里的轻量桩节点。 */
+function nodeContains(container: HTMLElement | undefined, target: EventTarget | null): boolean {
+  if (container === undefined || target === null || target === undefined) return false
+  if (container === target) return true
+  if (typeof container.contains === 'function' && typeof Node !== 'undefined' && target instanceof Node) {
+    return container.contains(target)
+  }
+  let current = (target as { parentNode?: unknown }).parentNode
+  while (current !== null && current !== undefined) {
+    if (current === container) return true
+    current = (current as { parentNode?: unknown }).parentNode
+  }
+  return false
 }
 
 /** 读取编辑器当前文本；状态快照发布前先用 DOM 文本识别本轮输入。 */

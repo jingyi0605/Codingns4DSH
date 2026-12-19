@@ -46,7 +46,7 @@ export const DELEGATE_POPUP_CSS = [
   `.codingns-dlg-search::-webkit-search-cancel-button{display:none}`,
 
   // ── 菜单行：Agent、角色、不能调思考强度的模型 ──────────────────
-  `.codingns-dlg-item{box-sizing:border-box;min-height:34px;padding:6px 8px;border:0;border-radius:${radiusMd};background:transparent;color:${labelPrimary};font:inherit;text-align:left;transition:background 120ms ease}`,
+  `.codingns-dlg-item{box-sizing:border-box;min-height:34px;padding:6px 8px;border:0;border-radius:${radiusMd};background:transparent;color:${labelPrimary};font:inherit;text-align:left;scroll-margin-top:84px;scroll-margin-bottom:8px;transition:background 120ms ease}`,
   `button.codingns-dlg-item{cursor:pointer}`,
   `.codingns-dlg-item:focus-visible,.codingns-dlg-back:focus-visible,.codingns-dlg-level:focus-visible,.codingns-dlg-recent:focus-visible{outline:${focusRing};outline-offset:-2px}`,
   `.codingns-dlg-item[data-static=true]{cursor:default}`,
@@ -55,24 +55,30 @@ export const DELEGATE_POPUP_CSS = [
   `.codingns-dlg-empty{padding:8px;color:${labelSecondary}}`,
 
   // ── 上次选择的快捷入口 ───────────────────────────────────
-  `.codingns-dlg-recent{box-sizing:border-box;display:flex;align-items:baseline;gap:8px;width:100%;margin:0 0 4px;padding:8px 10px;border:0;border-radius:${radiusMd};background:${moduleFill};color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer;transition:background 120ms ease}`,
+  `.codingns-dlg-recent{box-sizing:border-box;display:flex;align-items:baseline;gap:8px;width:100%;margin:0 0 4px;padding:8px 10px;border:0;border-radius:${radiusMd};background:${moduleFill};color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer;scroll-margin-top:84px;scroll-margin-bottom:8px;transition:background 120ms ease}`,
   `.codingns-dlg-recent-label{flex:none;color:${labelSecondary};font-size:12px;line-height:18px}`,
   `.codingns-dlg-recent strong{min-width:0;font-weight:500}`,
 
   // ── 模型 + 思考强度：模型名一行，下面是一条分段控件，点哪一档就选哪一档 ──
-  `.codingns-dlg-model{box-sizing:border-box;padding:6px 4px 8px}`,
+  `.codingns-dlg-model{box-sizing:border-box;padding:6px 4px 8px;border-radius:${radiusMd};scroll-margin-top:84px;scroll-margin-bottom:8px;transition:background 120ms ease}`,
+  `.codingns-dlg-model[data-simple=true]{padding:0}`,
   `.codingns-dlg-model+.codingns-dlg-model{margin-top:2px}`,
-  `.codingns-dlg-model>.codingns-dlg-item{min-height:0;padding:2px 4px 6px;font-weight:500}`,
+  `.codingns-dlg-model>.codingns-dlg-item[data-static=true]{min-height:0;padding:2px 4px 6px;font-weight:500}`,
   `.codingns-dlg-levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(52px,1fr));gap:2px;padding:2px;border-radius:${radiusMd};background:${hover}}`,
   `.codingns-dlg-level{box-sizing:border-box;min-width:0;height:28px;margin:0;padding:0 8px;border:0;border-radius:calc(${radiusMd} - 2px);background:transparent;color:${labelSecondary};font:inherit;font-size:12px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;transition:background 120ms ease,color 120ms ease}`,
   `.codingns-dlg-level[data-selected=true]{background:${layer1};color:${labelPrimary};font-weight:500}`,
 
-  // ── 悬停 / 按下 ─────────────────────────────────────────
+  // ── 悬停 / 键盘高亮 / 按下 ──────────────────────────────
   `@media (hover:hover){`
     + `button.codingns-dlg-item:hover,.codingns-dlg-back:hover{background:${hover};color:${labelPrimary}}`
     + `.codingns-dlg-recent:hover{background:${hover}}`
     + `.codingns-dlg-level:hover{background:${layer1};color:${labelPrimary}}`
     + `}`,
+  `button.codingns-dlg-item[data-active=true]{background:${hover};color:${labelPrimary}}`,
+  `.codingns-dlg-model>button.codingns-dlg-item[data-active=true]{box-shadow:inset 0 0 0 1.5px ${business}}`,
+  `.codingns-dlg-recent[data-active=true]{background:${hover};box-shadow:inset 0 0 0 1.5px ${business}}`,
+  `.codingns-dlg-model[data-active=true]{background:${hover}}`,
+  `.codingns-dlg-level[data-active=true]{background:${layer1};color:${labelPrimary};font-weight:500;box-shadow:inset 0 0 0 1.5px ${business}}`,
   `button.codingns-dlg-item:active,.codingns-dlg-back:active,.codingns-dlg-recent:active{background:${active}}`,
   `.codingns-dlg-level:active{background:${layer1};color:${labelPrimary}}`,
 ].join('\n')
