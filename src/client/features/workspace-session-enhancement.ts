@@ -22,6 +22,7 @@ import { resolveCodingNsTranslator } from '../locale.js'
 import { registerSkillCommand } from '../skill-command.js'
 import { startSkillReferenceDom, type SkillReferenceDomController } from '../skill-reference-dom.js'
 import { startDesktopRefreshButton, type DesktopRefreshButtonController } from '../desktop-refresh-button.js'
+import { startWorkspaceSessionCleanupDom, type WorkspaceSessionCleanupDomController } from '../workspace-session-cleanup-dom.js'
 
 /** descriptor 的 label/description 只是词典缺失时的兜底，取内置中文词典。 */
 const fallbackT = resolveCodingNsTranslator()
@@ -66,6 +67,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     let skillReferenceDom: SkillReferenceDomController | undefined
     let sessionDeletionHandle: SessionDeletionControllerHandle | undefined
     let desktopRefreshButton: DesktopRefreshButtonController | undefined
+    let sessionCleanupDom: WorkspaceSessionCleanupDomController | undefined
     let lastSubscriptionUsageSignature: string | null = null
 
     const disableLogo = (): void => {
@@ -193,6 +195,21 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       desktopRefreshButton?.dispose()
       desktopRefreshButton = undefined
     }
+    const enableSessionCleanupToolbar = (): void => {
+      if (sessionCleanupDom !== undefined) return
+      sessionCleanupDom = startWorkspaceSessionCleanupDom({
+        services: context.services,
+        onSessionsChanged: (removedIds) => {
+          for (const id of removedIds) removeSessionAdapter(id)
+          logoDom?.refresh()
+          archiveDom?.refresh()
+        },
+      })
+    }
+    const disableSessionCleanupToolbar = (): void => {
+      sessionCleanupDom?.dispose()
+      sessionCleanupDom = undefined
+    }
     const disposeAll = (): void => {
       disableLogo()
       archiveDom?.dispose()
@@ -204,6 +221,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       disableSkillQuickReference()
       disableSessionDeletion()
       disableDesktopRefreshButton()
+      disableSessionCleanupToolbar()
     }
     const enableLogo = (): void => {
       if (logoDom !== undefined) return
@@ -305,6 +323,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
         ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.showDesktopRefreshButton
       if (showDesktopRefreshButton) enableDesktopRefreshButton()
       else disableDesktopRefreshButton()
+      enableSessionCleanupToolbar()
       // 用量查询间隔变更后立即重挂 slot，让新间隔马上生效，而不是等下一次开关切换。
       const subscriptionUsageSignature = JSON.stringify(context.services.settings.getSnapshot().value?.subscriptionUsage ?? null)
       if (lastSubscriptionUsageSignature === null) {

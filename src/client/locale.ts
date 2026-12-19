@@ -18,6 +18,7 @@ import * as magpieDictionary from './locales/magpie.js'
 import * as pluginUpdateDictionary from './locales/pluginUpdate.js'
 import * as credentialsDictionary from './locales/credentials.js'
 import * as sessionDeletionDictionary from './locales/sessionDeletion.js'
+import * as sessionCleanupDictionary from './locales/sessionCleanup.js'
 import * as cloudComputerDictionary from './locales/cloudComputer.js'
 import * as agentRolesDictionary from './locales/agentRoles.js'
 import * as desktopRefreshDictionary from './locales/desktopRefresh.js'
@@ -1312,6 +1313,7 @@ const en: Record<string, string> = {
   ...pluginUpdateDictionary.en,
   ...credentialsDictionary.en,
   ...sessionDeletionDictionary.en,
+  ...sessionCleanupDictionary.en,
   ...cloudComputerDictionary.en,
   ...agentRolesDictionary.en,
   ...desktopRefreshDictionary.en,
@@ -1336,6 +1338,7 @@ const zh: Record<string, string> = {
   ...pluginUpdateDictionary.zh,
   ...credentialsDictionary.zh,
   ...sessionDeletionDictionary.zh,
+  ...sessionCleanupDictionary.zh,
   ...cloudComputerDictionary.zh,
   ...agentRolesDictionary.zh,
   ...desktopRefreshDictionary.zh,

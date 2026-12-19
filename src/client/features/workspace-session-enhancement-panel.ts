@@ -6,10 +6,14 @@ import {
 } from '../../shared/contracts/config.js'
 import type { FeaturePanelProps } from './types.js'
 import { SubscriptionUsageSettingsDialog } from './subscription-usage-panel.js'
+import { SessionCleanupDialog } from '../session-cleanup-dialog.js'
 import {
   dshFormRootStyle,
+  dshSettingsButtonStyle,
+  dshSettingsHelpStyle,
   dshThemeColor,
 } from '../theme.js'
+import { uiFontSize } from '../font-scale.js'
 import { useCodingNsTranslator } from '../locale.js'
 import { SettingsToggleRow, settingsControlClass, settingsIconButtonStyle } from '../settings-controls.js'
 
@@ -19,6 +23,7 @@ type WorkspaceToggleField = 'showAdapterLogo' | 'showArchivedSessions' | 'showWo
 export function WorkspaceSessionEnhancementPanel({ services, enabled, snapshot, notify }: FeaturePanelProps): ReactElement {
   const t = useCodingNsTranslator(services.locale)
   const [usageSettingsOpen, setUsageSettingsOpen] = useState(false)
+  const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false)
   const value = snapshot.value?.workspaceSessionEnhancement
     ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS
   const disabled = !enabled || snapshot.status === 'loading' || !snapshot.writable
@@ -114,11 +119,38 @@ export function WorkspaceSessionEnhancementPanel({ services, enabled, snapshot, 
       disabled: disabled || services.contextMenus === undefined,
       onChange: (checked) => updateSetting('enableSessionDeletion', checked),
     }),
+    createElement('div', {
+      style: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        paddingTop: 4,
+      },
+    },
+      createElement('div', { style: { display: 'grid', gap: 2, minWidth: 0, flex: 1 } },
+        createElement('span', { style: { fontSize: uiFontSize(13), fontWeight: 500, lineHeight: 1.4 } }, t('workspace.sessionCleanup')),
+        createElement('span', { style: dshSettingsHelpStyle }, t('workspace.sessionCleanupDescription')),
+      ),
+      createElement('button', {
+        type: 'button',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': cleanupDialogOpen,
+        disabled,
+        onClick: () => setCleanupDialogOpen(true),
+        style: { ...dshSettingsButtonStyle, flex: 'none' },
+      }, t('workspace.sessionCleanupOpen')),
+    ),
     usageSettingsOpen && createElement(SubscriptionUsageSettingsDialog, {
       services,
       snapshot,
       notify,
       onClose: () => setUsageSettingsOpen(false),
+    }),
+    cleanupDialogOpen && createElement(SessionCleanupDialog, {
+      services,
+      notify,
+      onClose: () => setCleanupDialogOpen(false),
     }),
   )
 }
