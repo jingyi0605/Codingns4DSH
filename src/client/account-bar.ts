@@ -12,6 +12,7 @@ import { PEER_HOST_OPEN_EVENT } from './peer-host-connection-button.js'
 import {
   SETTINGS_BUTTON_SELECTOR,
   SETTINGS_LAUNCHER_SLOT_SELECTOR,
+  isValidSettingsButtonAnchor,
   resolveSettingsAnchor,
   settingsAnchorContainer,
   type SettingsAnchorKind,
@@ -562,9 +563,10 @@ function resourceRow(dom: Document, label: string, value: number): HTMLElement {
 }
 function isWide(parent: HTMLElement, settings: HTMLElement): boolean { return parent.clientWidth > 96 || getComputedStyle(settings).display !== 'none' && settings.getBoundingClientRect().width > 70 }
 function matchForAccountContainer(container: HTMLElement): SettingsAnchorMatch | null {
+  if (typeof container.closest === 'function' && container.closest('[role="dialog"], [aria-modal="true"]') !== null) return null
   if (container.matches(SETTINGS_LAUNCHER_SLOT_SELECTOR)) return { kind: 'launcher-slot', node: container }
   const settings = container.querySelector<HTMLElement>(SETTINGS_BUTTON_SELECTOR)
-  return settings === null || settings.parentElement !== container ? null : { kind: 'settings-button', node: settings }
+  return !isValidSettingsButtonAnchor(settings) || settings.parentElement !== container ? null : { kind: 'settings-button', node: settings }
 }
 function formatPercent(value: number): string { return `${Math.round(value)}%` }
 function formatBytes(value: number): string { if (value < 1024 ** 3) return `${Math.round(value / 1024 ** 2)} MB`; return `${(value / 1024 ** 3).toFixed(1)} GB` }

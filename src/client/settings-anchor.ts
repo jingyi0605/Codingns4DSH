@@ -55,6 +55,17 @@ export interface SettingsAnchorMatch {
 }
 
 /**
+ * 排除绝对不可能是侧栏设置触发器的按钮（例如设置弹窗内部、或插件自身的子设置图标按钮）。
+ * 防止打开设置弹窗时 `querySelector('button[aria-label="设置"]')` 误命中设置行里的齿轮按钮。
+ */
+export function isValidSettingsButtonAnchor(node: HTMLElement | null): node is HTMLElement {
+  if (node === null) return false
+  if (typeof node.matches === 'function' && node.matches('.codingns4dsh-settings-icon-button')) return false
+  if (typeof node.closest === 'function' && node.closest('[role="dialog"], [aria-modal="true"]') !== null) return false
+  return true
+}
+
+/**
  * 按优先级挑选设置区锚点。
  *
  * 注入 `query` 而不是直接读 `document`：调用方各自持有 `Document`（测试替身、
@@ -67,7 +78,22 @@ export function resolveSettingsAnchor(query: (selector: string) => HTMLElement |
   for (const selector of SETTINGS_ANCHOR_SELECTORS) {
     const node = query(selector)
     if (node === null) continue
-    return { kind: selector === SETTINGS_BUTTON_SELECTOR ? 'settings-button' : 'launcher-slot', node }
+    if (selector === SETTINGS_BUTTON_SELECTOR) {
+      if (!isValidSettingsButtonAnchor(node)) continue
+      return { kind: 'settings-button', node }
+    }
+    if (typeof node.closest === 'function' && node.closest('[role="dialog"], [aria-modal="true"]') !== null) {
+      continue
+    }
+    // 当全局按钮查询被弹窗内同名按钮干扰而回退到槽位时，若槽位内本身挂着 Web 侧栏
+    // fallback 齿轮，仍按 settings-button 返回以保持 Web 侧栏布局逻辑一致。
+    const slotGear = typeof node.querySelector === 'function'
+      ? node.querySelector<HTMLElement>(SETTINGS_BUTTON_SELECTOR)
+      : null
+    if (isValidSettingsButtonAnchor(slotGear)) {
+      return { kind: 'settings-button', node: slotGear }
+    }
+    return { kind: 'launcher-slot', node }
   }
   return null
 }

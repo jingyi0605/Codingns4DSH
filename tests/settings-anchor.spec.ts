@@ -55,6 +55,43 @@ test('两种锚点都缺失时返回 null，让调用方继续等待 DOM 变化'
   assert.equal(resolveSettingsAnchor(() => null), null)
 })
 
+test('弹窗内同名按钮与插件自身图标按钮不得被误判为侧栏设置锚点', () => {
+  const dialogGear = {
+    id: 'dialog-gear',
+    matches: (sel: string) => sel === '.codingns4dsh-settings-icon-button',
+    closest: (sel: string) => (sel.includes('dialog') ? ({ id: 'settings-modal' } as unknown as Element) : null),
+  } as unknown as HTMLElement
+  const sidebarSlot = {
+    id: 'sidebar-slot',
+    closest: () => null,
+    querySelector: () => null,
+  } as unknown as HTMLElement
+
+  const desktopMatch = resolveSettingsAnchor((selector) => (
+    selector === SETTINGS_BUTTON_SELECTOR ? dialogGear : sidebarSlot
+  ))
+  assert.equal(desktopMatch?.kind, 'launcher-slot')
+  assert.equal(desktopMatch?.node, sidebarSlot)
+
+  // Web 侧栏槽位内含真正齿轮时，被弹窗内按钮干扰后回退槽位仍能准确命中侧栏齿轮。
+  const realSidebarGear = {
+    id: 'real-sidebar-gear',
+    matches: () => false,
+    closest: () => null,
+  } as unknown as HTMLElement
+  const webSlot = {
+    id: 'web-slot',
+    closest: () => null,
+    querySelector: (sel: string) => (sel === SETTINGS_BUTTON_SELECTOR ? realSidebarGear : null),
+  } as unknown as HTMLElement
+
+  const webMatch = resolveSettingsAnchor((selector) => (
+    selector === SETTINGS_BUTTON_SELECTOR ? dialogGear : webSlot
+  ))
+  assert.equal(webMatch?.kind, 'settings-button')
+  assert.equal(webMatch?.node, realSidebarGear)
+})
+
 test('槽位出口容器：齿轮取父节点，出口本身直接用', () => {
   const outlet = { id: 'outlet' } as unknown as HTMLElement
   const gear = { id: 'gear', parentElement: outlet } as unknown as HTMLElement
