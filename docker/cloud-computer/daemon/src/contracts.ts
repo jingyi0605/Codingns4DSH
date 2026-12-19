@@ -1,5 +1,5 @@
 export const CLOUD_COMPUTER_PROTOCOL_VERSION = 1 as const
-export const CLOUD_COMPUTER_DAEMON_VERSION = '0.1.0' as const
+export const CLOUD_COMPUTER_DAEMON_VERSION = '0.1.1' as const
 
 /** Resolve runtime container/daemon version injected at image build time, falling back to the compiled constant. */
 export function resolveCloudComputerDaemonVersion(): string {

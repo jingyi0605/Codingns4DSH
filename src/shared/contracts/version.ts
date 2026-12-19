@@ -34,10 +34,10 @@ export function isLegacyDshVersion(version: string): boolean {
 }
 
 /** Codingns4DSH 插件自身的 npm 版本。 */
-export const CODINGNS_VERSION = '0.3.0-rc.3' as const
+export const CODINGNS_VERSION = '0.3.0-rc.4' as const
 
 /** Independent Cloud Computer container/daemon semantic version. */
-export const CLOUD_COMPUTER_VERSION = '0.1.0' as const
+export const CLOUD_COMPUTER_VERSION = '0.1.1' as const
 
 interface ParsedVersion {
   readonly major: number
