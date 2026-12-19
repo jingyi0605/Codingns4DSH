@@ -55,7 +55,6 @@ test('功能模块不读写页面级 Transport 全局', async () => {
     'src/client/settings-section.ts',
     'src/client/features/reverse-proxy.ts',
     'src/dsh-capabilities/client/config-forms-adapter.ts',
-    'src/dsh-capabilities/client/settings-scope-adapter.ts',
   ]) {
     const source = await readFile(join(root, path), 'utf8')
     assert.doesNotMatch(source, /__DSH_TRANSPORT__/u, `${path} 不得读写页面级 Transport`)

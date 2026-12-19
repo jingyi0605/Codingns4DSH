@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createConfigSettingsStore } from '../data/build/dist/dsh-capabilities/host/config-forms-adapter.js'
 import { createConfigFormSettingsStore, resolveServedConfigFormNamespace } from '../data/build/dist/dsh-capabilities/client/config-forms-adapter.js'
-import { createLegacyClientSettingsStore } from '../data/build/dist/dsh-capabilities/client/settings-scope-adapter.js'
 import { dispatchCodingNsRpc } from '../data/build/dist/dsh-capabilities/host/connection-rpc-adapter.js'
 import { CodingNsRpcTable } from '../data/build/dist/host/rpc-table.js'
 
@@ -76,36 +75,6 @@ test('mirror 不可用、缺失或未列出本插件命名空间时不猜测表�
     }, ['codingns']),
     undefined,
   )
-})
-
-test('旧版 SettingsScope 适配器内容不变时保持快照引用且不通知', () => {
-  const value = { controlBaseUrl: 'https://example.test', modules: {}, cliSessions: [] }
-  let notify: (() => void) | undefined
-  const scope = {
-    // SettingsScope 会在每次读取时构造新对象；内容相同的快照必须被规范化。
-    getSnapshot: () => ({
-      status: 'ready' as const,
-      value: { ...value, modules: { ...value.modules } },
-      base: undefined,
-      user: undefined,
-      revision: 3,
-      writable: true,
-      mode: 'host' as const,
-    }),
-    subscribe: (listener: () => void) => { notify = listener; return () => undefined },
-    mutate: async () => undefined,
-    set: async () => undefined,
-    unset: async () => undefined,
-  }
-  const store = createLegacyClientSettingsStore(scope)
-  const first = store.getSnapshot()
-  let calls = 0
-  store.subscribe(() => { calls += 1 })
-
-  notify?.()
-
-  assert.equal(store.getSnapshot(), first)
-  assert.equal(calls, 0)
 })
 
 test('0.1.7 Client ConfigForm 内容未变化时不重复通知', async () => {

@@ -146,7 +146,7 @@
   - 对应设计：`design.md` §3.3.2、§6.3
 
 - [x] 2.2 接入 0.1.5/0.1.6 SettingsScope 路由
-  - 状态：DONE；Host/Client legacy adapter 已实现并保持旧入口不删除。
+  - 状态：DONE；旧 SettingsScope adapter 已在兼容下界提升后移除，现行设置能力使用 ConfigForms 路由。
   - 这一步到底做什么：把现有 SettingsProvider、SettingsScope 和 `settingsScope` 注入封装成 legacy adapter，并注册到 `settings.store` 能力。
   - 做完你能看到什么：现有 DSH 0.1.5/0.1.6 行为不变，但业务代码不再直接使用旧类型。
   - 先依赖什么：2.1
@@ -155,11 +155,9 @@
     - `src/client/settings-bridge.ts`
     - `design.md` §2.3.1、§3.3.2
   - 主要改哪里：
-    - `src/dsh-capabilities/host/settings-scope-adapter.ts`
-    - `src/dsh-capabilities/client/settings-scope-adapter.ts`
     - `src/host/settings.ts`
     - `src/client/settings-bridge.ts`
-  - 这一步先不做什么：不改变旧 DSH 的 manifest 范围，不删除旧 bridge。
+  - 这一步先不做什么：不改变旧 DSH 的 manifest 范围，不删除仍被使用的旧 bridge。
   - 怎么算完成：
     1. 旧设置读、写、订阅、revision 冲突行为保持一致。
     2. Host-only `cliSessions` 不进入 Client 快照。
