@@ -252,6 +252,25 @@ test('远端 DSH 模型选择与发送保持资源作用域，前台切回本机
   })
 })
 
+test('页面刷新时聚合尚未恢复，虚拟远端会话仍按自身 Host 读取适配器和模型目录', async () => {
+  await withDesktopNavigation(async page => {
+    // Simulate the reload window in which native navigation has restored the
+    // virtual session but PeerHost aggregate hydration has not completed yet.
+    page.transport.setAggregate([] as never)
+    const sessionId = peerSession('mac')
+    page.selection.set({ sessionId })
+
+    await page.cli('catalog', { sessionId })
+    assert.equal(page.calls.at(-1)?.host, 'mac')
+    assert.deepEqual(page.calls.at(-1)?.payload, { sessionId: 'session-1' })
+
+    const models = await page.models('codex', sessionId)
+    assert.deepEqual(models.groups.map(group => group.id), ['mac'])
+    assert.equal(page.calls.at(-1)?.host, 'mac')
+    assert.deepEqual(page.calls.at(-1)?.payload, { sessionId: 'session-1', adapterId: 'codex', stage: 'base' })
+  }, { sessionId: peerSession('mac') })
+})
+
 test('右栏文件和终端请求始终访问资源所属 Host，不跟随前台目录或后台请求切换', async () => {
   await withDesktopNavigation(async page => {
     const sessionId = peerSession('mac')

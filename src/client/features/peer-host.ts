@@ -584,6 +584,48 @@ export function createPeerHostPageTransport(
     for (const item of Object.values(object)) { const found = findScope(item); if (found !== undefined) return found }
     return undefined
   }
+  /**
+   * Recover an Agent-plane scope directly from a virtual session ID.
+   *
+   * On a browser reload the native navigation store can restore a virtual
+   * session before the first PeerHost aggregate has populated `scopes`. CLI
+   * catalog/model requests still carry the authoritative Host ID in that
+   * virtual session, so they can be routed safely without waiting for the
+   * aggregate poll.
+   */
+  const virtualAgentScope = (value: unknown): HostScope | undefined => {
+    const visit = (item: unknown, key = ''): string | undefined => {
+      if (typeof item === 'string') {
+        if (key !== 'sessionId' && key !== 'parentSessionId' && key !== 'agentId') return undefined
+        return parseVirtualSessionId(item) === null ? undefined : item
+      }
+      if (Array.isArray(item)) {
+        for (const child of item) {
+          const found = visit(child, key)
+          if (found !== undefined) return found
+        }
+        return undefined
+      }
+      const record = asRecord(item)
+      if (record === null) return undefined
+      for (const [childKey, child] of Object.entries(record)) {
+        const found = visit(child, childKey)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    const virtualSessionId = visit(value)
+    if (virtualSessionId === undefined) return undefined
+    const parsed = parseVirtualSessionId(virtualSessionId)
+    if (parsed === null) return undefined
+    return {
+      hostId: resolveLocalHostId(),
+      targetHostId: parsed.hostId,
+      workspaceId: '__aggregate__',
+      sessionId: parsed.sessionId,
+      scopeGeneration: 0,
+    }
+  }
   const sessionCreateWorkspaceId = (value: unknown): string | undefined => {
     const input = asRecord(value)
     const request = asRecord(asRecord(input?.args)?.request ?? input?.request ?? input?.args ?? input)
@@ -640,6 +682,8 @@ export function createPeerHostPageTransport(
     }
     const direct = findScope(value)
     if (direct !== undefined) return direct
+    const virtual = virtualAgentScope(value)
+    if (virtual !== undefined) return virtual
     // 显式指定本机 Session 的目录请求保持本机；只有无资源 ID 的工具栏目录
     // 才跟随前台导航，不能被其他会话的 CLI 请求带到错误 Host。
     if ((endpoint !== 'cli/catalog' && endpoint !== 'cli/models') || containsResourceId(value)) return undefined
