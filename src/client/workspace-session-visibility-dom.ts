@@ -7,6 +7,7 @@ import {
 } from './workspace-session-archive-dom.js'
 import { resolveCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator } from './locale.js'
 import type { NativeWorkspaceSnapshot } from './native-workspace-store.js'
+import { isWorkspaceDecorationMutation } from './workspace-row-decoration.js'
 import type { DshContextMenuAdapter } from '../dsh-capabilities/client/context-menu-adapter.js'
 
 /** 工作区隐藏注入节点的标记，便于重复扫描和停用时完整清理。 */
@@ -78,6 +79,7 @@ export function startWorkspaceSessionVisibilityDom(
   let menuRescanTimer: ReturnType<typeof globalThis.setTimeout> | undefined
   let knownNativeMenus = new Set<HTMLElement>()
   const boundFilterTriggers = new Map<HTMLElement, () => void>()
+  let findFilterTrigger = true
   const boundWorkspaceMenuTriggers = new Map<HTMLElement, () => void>()
   let changeSequence = 0
   const menuWorkspaceIds = new WeakMap<HTMLElement, string>()
@@ -173,9 +175,11 @@ export function startWorkspaceSessionVisibilityDom(
           trigger.removeEventListener?.('click', listener)
           trigger.removeAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE)
           boundFilterTriggers.delete(trigger)
+          findFilterTrigger = true
         }
       }
-      if (boundFilterTriggers.size === 0) {
+      if (findFilterTrigger) {
+        findFilterTrigger = false
         bindWorkspaceFilterTriggers(dom, boundFilterTriggers, (trigger) => {
           if (suppressFilterTrigger) return
           activeFilterTrigger = trigger
@@ -240,16 +244,22 @@ export function startWorkspaceSessionVisibilityDom(
   }
 
   const scheduleScan = (mutations: readonly MutationRecord[] = []): void => {
-    if (disposed || scanQueued) return
+    if (disposed) return
+    // 工具栏可与树分批提交；即使已排队也要保留这次查找请求。
+    if (!findFilterTrigger) {
+      findFilterTrigger = [...boundFilterTriggers.keys()].some(trigger => !isNodeInDocument(dom, trigger))
+        || (boundFilterTriggers.size === 0 && (mutations.length === 0 || mutations.some(mayAddFilterTrigger)))
+    }
+    if (scanQueued) return
     // 展开恢复列表也使用 aria-expanded；忽略插件自身的属性变化，避免每次
     // 点击列表都被观察器重建成收起状态。
     if (mutations.length > 0 && mutations.every((mutation) => (
       isVisibilityMutation(mutation.target) || isNativeMenuMutation(mutation.target, knownNativeMenus)
     ))) return
-    if (mutations.length > 0 && !hasRelevantVisibilityMutation(
+    if (!findFilterTrigger && mutations.length > 0 && !hasRelevantVisibilityMutation(
       mutations,
       menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0,
-      boundFilterTriggers.size === 0 || [...boundFilterTriggers.keys()].some((trigger) => !isNodeInDocument(dom, trigger)),
+      options.contextMenus === undefined,
     )) return
     scanQueued = true
     queueMicrotask(() => {
@@ -356,10 +366,22 @@ function isWorkspaceMenuTrigger(element: HTMLElement): boolean {
   return WORKSPACE_MENU_PATTERN.test(label)
 }
 
+function mayAddFilterTrigger(record: MutationRecord): boolean {
+  if (record.type !== 'childList' || isWorkspaceDecorationMutation(record)) return false
+  const excluded = '[data-conversation-session], [data-sidebar-right-panel], [role="tree"], [role="treeitem"]'
+  if ((record.target as Element).closest?.(excluded)) return false
+  for (const node of record.addedNodes ?? []) {
+    if (!isElementLike(node) || node.closest?.(excluded)) continue
+    if (node.tagName === 'BUTTON' || node.getAttribute?.('role') === 'button'
+      || node.querySelector?.('button,[role="button"]') != null) return true
+  }
+  return false
+}
+
 function hasRelevantVisibilityMutation(
   mutations: readonly MutationRecord[],
   watchingMenus: boolean,
-  needsFilterTrigger: boolean,
+  bindMenuButtons: boolean,
 ): boolean {
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {
@@ -371,15 +393,16 @@ function hasRelevantVisibilityMutation(
         || target.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null) return true
       continue
     }
-    if (mutation.type !== 'childList') continue
+    if (mutation.type !== 'childList' || isWorkspaceDecorationMutation(mutation)) continue
     const target = isElementLike(mutation.target)
       ? mutation.target
       : (mutation.target as { parentElement?: Element | null } | null)?.parentElement ?? null
     if (target !== null && isInsideNonSidebarPane(target)) continue
     if (watchingMenus) return true
-    if (target !== null && isSidebarOrMenuContext(target)) return true
-    if (hasVisibilityRelevantNodes(mutation.addedNodes, needsFilterTrigger)
-      || hasVisibilityRelevantNodes(mutation.removedNodes, false)) return true
+    const inRow = target?.closest?.('[role="treeitem"]') != null
+    if (!inRow && target !== null && isSidebarOrMenuContext(target)) return true
+    if (hasVisibilityRelevantNodes(mutation.addedNodes, inRow && bindMenuButtons)
+      || hasVisibilityRelevantNodes(mutation.removedNodes, inRow && bindMenuButtons)) return true
   }
   return false
 }
@@ -406,7 +429,7 @@ const VISIBILITY_RELEVANT_NODE_SELECTOR = `[role="tree"], [role="treeitem"], [ro
 
 function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefined, checkButtons: boolean): boolean {
   if (nodes === undefined || nodes.length === 0) return false
-  for (const node of Array.from(nodes)) {
+  for (const node of nodes) {
     if (!isElementLike(node)) continue
     if (typeof node.getAttribute === 'function') {
       const role = node.getAttribute('role')
@@ -420,9 +443,12 @@ function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefine
     if (typeof node.querySelector === 'function') {
       if (node.querySelector(VISIBILITY_RELEVANT_NODE_SELECTOR) !== null) return true
       if (node.querySelector(`[${WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE}]`) !== null) return true
-      if (checkButtons && (node.tagName === 'BUTTON' || node.querySelector('button,[role="button"]') !== null)) return true
-    } else {
-      return true
+    }
+    if (checkButtons) {
+      if ((node.tagName === 'BUTTON' || node.getAttribute('role') === 'button') && isWorkspaceMenuTrigger(node as HTMLElement)) return true
+      for (const button of node.querySelectorAll?.<HTMLElement>('button,[role="button"]') ?? []) {
+        if (isWorkspaceMenuTrigger(button)) return true
+      }
     }
   }
   return false
@@ -434,6 +460,7 @@ function bindWorkspaceFilterTriggers(
   rememberFilter: (trigger: HTMLElement) => void,
 ): void {
   for (const element of dom.querySelectorAll<HTMLElement>('button,[role="button"]')) {
+    if (element.closest?.('[data-conversation-session], [data-sidebar-right-panel]')) continue
     if (!isWorkspaceFilterTrigger(element)) continue
     if (element.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true' && boundTriggers.has(element)) continue
     const previous = boundTriggers.get(element)

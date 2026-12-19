@@ -106,11 +106,10 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
       latency = nextStatus.value.latency
     }
     renderAll()
-    const menu = root.querySelector<HTMLElement>(`[${MENU_ATTRIBUTE}]`)
-    const button = root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
-    if (menu !== null) {
+    const menu = mountedButton && root.querySelector<HTMLElement>(`[${MENU_ATTRIBUTE}]`)
+    if (menu !== null && mountedButton !== null) {
       renderMenu(menu)
-      if (button !== null) positionMenuUpperRight(menu, button)
+      positionMenuUpperRight(menu, mountedButton)
     }
     return nextStatus.status === 'fulfilled' && nextAuth.status === 'fulfilled'
   }
@@ -118,8 +117,12 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
   const scan = (): void => {
     if (disposed) return
     if (!isAccountAuthenticated()) {
-      removeAccountBar()
-      observeDom = true
+      if (mountedButton !== null || (observeDom && root.querySelector(`button[${ACCOUNT_ATTRIBUTE}], [${MENU_ATTRIBUTE}]`) !== null)) {
+        removeAccountBar()
+      }
+      resizeObserver?.disconnect()
+      mountedButton = null
+      observeDom = false
       return
     }
     // 设置弹窗打开后，Desktop 可能同时渲染多个同名槽位。优先复用已经挂载的
@@ -136,6 +139,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
       container = match === null ? null : settingsAnchorContainer(match)
     }
     if (match === null || container === null) {
+      mountedButton = existing
       observeDom = true
       return
     }
@@ -160,6 +164,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
       if (node !== button) node.remove()
     })
     observeDom = false
+    mountedButton = button
     observer?.disconnect()
     container.dataset.codingnsAccountRow = 'true'
     updateAccountLayout(container, match.node, button, match.kind)
@@ -217,9 +222,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
     observer?.disconnect()
     try {
       scan()
-      const button = root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
-      mountedButton = button
-      if (button !== null) renderButton(button)
+      if (mountedButton !== null) renderButton(mountedButton)
     } finally {
       rendering = false
       if (!disposed && observeDom) observer?.observe(root.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] })
@@ -227,7 +230,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
   }
 
   const observerCallback = (): void => {
-    if (disposed || rendering || renderQueued) return
+    if (disposed || rendering || renderQueued || !observeDom) return
     const button = mountedButton !== null && mountedButton.isConnected
       ? mountedButton
       : root.querySelector<HTMLButtonElement>(`button[${ACCOUNT_ATTRIBUTE}]`)
@@ -240,7 +243,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
     })
   }
   observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(observerCallback)
-  observer?.observe(root.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] })
+  renderAll()
   // PeerHost 开关变化会改变账户入口是否存在，因此必须和设置存储订阅同一轮重绘。
   const unsubscribeSettings = settingsStore?.subscribe(() => renderAll())
   const onLoginProtectionSessionChanged = (): void => {

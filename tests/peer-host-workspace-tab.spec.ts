@@ -80,6 +80,55 @@ function readyRecord(id = 'peer-1', displayName = '开发机') {
   }
 }
 
+test('悬停 Portal 不触发全页编辑器查询，真实弹窗挂载与标签脱离仍重新注入', async () => {
+  const { document, dialog } = fakeDialogDocument()
+  dialog.remove()
+  let queries = 0
+  const query = document.querySelector.bind(document)
+  document.querySelector = selector => {
+    if (selector.includes('_editorScope')) queries++
+    return query(selector)
+  }
+  let notify: MutationCallback
+  const controller = startPeerHostWorkspaceTab({
+    api: fakeApi().api, document: document as never,
+    MutationObserver: class {
+      constructor(callback: MutationCallback) { notify = callback }
+      observe() {}
+      disconnect() {}
+    } as never,
+  })
+  const change = (node: FakeElement) => notify([{
+    type: 'childList', target: document.body, addedNodes: [node], removedNodes: [],
+  }] as never, {} as MutationObserver)
+  const portal = new FakeElement('span')
+  const chunk = new FakeElement('div')
+  chunk.querySelector = () => assert.fail('流式节点不应查询编辑器')
+  for (const marker of ['[data-conversation-session]', '[role="tree"]', '[data-sidebar-right-panel]']) {
+    const parent = new FakeElement('div')
+    parent.closest = selector => selector.includes(marker) ? parent : null
+    notify!([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [chunk] }] as never, {} as MutationObserver)
+  }
+  change(portal)
+  await settle()
+  assert.equal(queries, 1)
+  document.body.appendChild(dialog)
+  dialog.isConnected = true
+  change(dialog)
+  await settle()
+  const tab = dialog.querySelector(`[${PEER_HOST_WORKSPACE_TAB_ATTRIBUTE}]`)!
+  assert.ok(tab)
+  change(portal)
+  await settle()
+  assert.equal(queries, 2)
+  tab.remove()
+  change(portal)
+  await settle()
+  assert.equal(queries, 3)
+  assert.ok(dialog.querySelector(`[${PEER_HOST_WORKSPACE_TAB_ATTRIBUTE}]`))
+  controller.dispose()
+})
+
 test('在原生对话框里注入标签页，原生主体结构保持不动', () => {
   const dom = fakeDialogDocument()
   const { api } = fakeApi()

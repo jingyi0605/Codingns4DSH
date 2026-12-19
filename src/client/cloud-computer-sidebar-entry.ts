@@ -299,11 +299,6 @@ export function startCloudComputerSidebarEntry(
 
   const onMutation = (records?: readonly MutationRecord[]): void => {
     if (disposed || syncing || scheduled) return
-    const hasSidebarAttrChange = records?.some((record) => record.type === 'attributes') === true
-    if (hasSidebarAttrChange) {
-      scheduleSync()
-      return
-    }
     // Fast path: once mounted and visible alongside a live visible anchor, ignore unrelated DOM mutations.
     if (
       button !== null &&
@@ -312,9 +307,13 @@ export function startCloudComputerSidebarEntry(
       currentParent !== null &&
       isNodeMounted(button) &&
       isNodeMounted(currentAnchor) &&
-      isElementVisiblyRendered(dom, currentAnchor) &&
+      !currentAnchor.hidden && currentAnchor.style?.display !== 'none' && currentAnchor.style?.visibility !== 'hidden' &&
       button.parentElement === currentParent &&
-      currentAnchor.parentElement === currentParent
+      currentAnchor.parentElement === currentParent &&
+      !records?.some(({ type, attributeName, target }) => type === 'attributes' && (
+        attributeName === 'data-sidebar-collapsed' || attributeName === 'data-sidebar-drawer'
+        || target === currentAnchor || target === button || target === currentParent || target.contains?.(currentAnchor)
+      ))
     ) {
       return
     }

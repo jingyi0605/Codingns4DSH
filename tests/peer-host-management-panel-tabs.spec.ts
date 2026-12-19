@@ -214,6 +214,65 @@ function matches(node: FakeElement, selector: string): boolean {
   return false
 }
 
+test('账户入口无需显示时停止观察，启用 PeerHost 后等待设置锚点并重新挂载', async () => {
+  const dom = new FakeDocument()
+  const slot = dom.body.children[0]!
+  Object.assign(slot, { clientWidth: 160, matches: (selector: string) => matches(slot, selector) })
+  const globals = globalThis as typeof globalThis & { __CODINGNS4DSH_PREBOOT_SHIM__?: unknown }
+  const previousShim = globals.__CODINGNS4DSH_PREBOOT_SHIM__
+  const previousObserver = globalThis.MutationObserver
+  const previousFetch = globalThis.fetch
+  let observing = false
+  let callback: MutationCallback
+  let enabled = false
+  let notify = () => {}
+  let queries = 0
+  const query = dom.querySelector.bind(dom)
+  const queryAll = dom.querySelectorAll.bind(dom)
+  dom.querySelector = selector => { queries++; return query(selector) }
+  dom.querySelectorAll = selector => { queries++; return queryAll(selector) }
+  globals.__CODINGNS4DSH_PREBOOT_SHIM__ = { getState: () => 'active' }
+  globalThis.fetch = async () => new Response(null, { status: 404 })
+  globalThis.MutationObserver = class {
+    constructor(cb: MutationCallback) { callback = cb }
+    observe() { observing = true }
+    disconnect() { observing = false }
+  } as never
+  let bar: ReturnType<typeof startCodingNsAccountBar> | undefined
+  try {
+    bar = startCodingNsAccountBar({ call: async () => ({ ok: true, value: {} }) } as never, dom as never, {
+      getSnapshot: () => ({ value: { modules: { peerHost: enabled } } }),
+      subscribe(listener: () => void) { notify = listener; return () => {} },
+    } as never)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(observing, false)
+    queries = 0
+    const portal = dom.createElement('span')
+    dom.body.append(portal)
+    callback!([{ type: 'childList', target: dom.body, addedNodes: [portal] }] as never, {} as MutationObserver)
+    await Promise.resolve()
+    assert.equal(queries, 0)
+    slot.remove()
+    enabled = true
+    notify()
+    assert.equal(observing, true)
+    dom.body.append(slot)
+    callback!([], {} as MutationObserver)
+    await Promise.resolve()
+    assert.ok(query('[data-codingns-account-button]'))
+    assert.equal(observing, false)
+    enabled = false
+    notify()
+    assert.equal(query('[data-codingns-account-button]'), null)
+    assert.equal(observing, false)
+  } finally {
+    bar?.dispose()
+    globals.__CODINGNS4DSH_PREBOOT_SHIM__ = previousShim
+    globalThis.MutationObserver = previousObserver
+    globalThis.fetch = previousFetch
+  }
+})
+
 test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wrapper and vertical sidebar) and is removed from bottom-left account-bar', async () => {
   const prevGlobalThis = globalThis as { __DSH_CODINGNS_PEER_HOST_SHIM__?: unknown; fetch?: typeof fetch }
   const prevShim = prevGlobalThis.__DSH_CODINGNS_PEER_HOST_SHIM__
@@ -343,6 +402,7 @@ test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wr
     assert.equal(dom.querySelector(`[${CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE}]`), null)
     assert.equal(directNewSession.style.marginRight, '')
     assert.equal(verticalSidebar.style.position, '')
+    verticalSidebar.remove()
 
     // 4. MutationObserver must only observe childList (never style/class attributes),
     // disconnect during DOM writes, and ignore unrelated mutations once mounted.
@@ -375,6 +435,7 @@ test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wr
     try {
       const entryC = startCloudComputerSidebarEntry({ document: dom as unknown as Document })
       try {
+        assert.ok(stableRow.querySelector(`[${CLOUD_COMPUTER_SIDEBAR_BUTTON_ATTRIBUTE}]`))
         assert.equal(observed, true)
         assert.equal(lastObserveOptions?.childList, true)
         assert.equal(lastObserveOptions?.subtree, true)
@@ -388,12 +449,24 @@ test('cloudComputer sidebar entry mounts monitor icon on the New Session row (wr
         ])
         const disconnectBefore = disconnectCalls
         const observeBefore = observeCalls
+        let styleReads = 0
+        Object.assign(dom.defaultView, { getComputedStyle() { styleReads++; return {} } })
+        const portal = dom.createElement('span')
+        for (const attributeName of ['data-state', 'hidden', 'aria-hidden']) {
+          activeCallback?.([{ type: 'attributes', attributeName, target: portal }] as never, {} as MutationObserver)
+        }
+        activeCallback?.([{ type: 'childList', target: dom.body, addedNodes: [portal] }] as never, {} as MutationObserver)
 
         // Unrelated mutation while button is mounted must short-circuit without re-syncing
         activeCallback?.([], {} as MutationObserver)
         await new Promise((resolve) => setTimeout(resolve, 35))
         assert.equal(disconnectCalls, disconnectBefore)
         assert.equal(observeCalls, observeBefore)
+        assert.equal(styleReads, 0)
+        activeCallback?.([{ type: 'attributes', attributeName: 'aria-hidden', target: stableRow }] as never, {} as MutationObserver)
+        assert.equal(styleReads, 0)
+        await new Promise(resolve => setTimeout(resolve, 35))
+        assert.ok(observeCalls > observeBefore)
       } finally {
         entryC.dispose()
       }

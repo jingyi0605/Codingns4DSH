@@ -98,6 +98,63 @@ test('找不到宿主收起按钮时不放按钮，按钮出现后随观察者�
   })
 })
 
+test('流式变更跳过刷新按钮同步，工具栏、折叠态和标题栏切换后恢复挂载', async t => {
+  const { dom, strip, toggle } = hostPage({ strip: true })
+  toggle.remove()
+  let notify!: MutationCallback
+  let scans = 0
+  let titleChecks = 0
+  const query = dom.querySelectorAll.bind(dom)
+  dom.querySelectorAll = selector => { scans++; return query(selector) }
+  const has = dom.documentElement.hasAttribute.bind(dom.documentElement)
+  dom.documentElement.hasAttribute = name => {
+    if (name === 'data-windows-titlebar') titleChecks++
+    return has(name)
+  }
+  const controller = startDesktopRefreshButton({ document: dom, isDesktop: () => true, MutationObserver: class {
+    constructor(callback: MutationCallback) { notify = callback }
+    observe() {}
+    disconnect() {}
+  } as never })
+  t.after(() => controller.dispose())
+  const change = (target: unknown, attributeName?: string) => notify([{
+    type: attributeName ? 'attributes' : 'childList', target, attributeName,
+  }] as never, {} as MutationObserver)
+  const stream = async () => {
+    const before = scans
+    for (const marker of ['[data-conversation-session]', '[role="tree"]', '[data-sidebar-right-panel]']) {
+      change({ nodeType: 3, parentElement: { closest: (selector: string) => selector.includes(marker) ? strip : null } })
+      const checks = titleChecks
+      await Promise.resolve()
+      assert.equal(titleChecks, checks, '不应在微任务中再次同步')
+      assert.equal(scans, before)
+    }
+  }
+  await stream()
+  strip.appendChild(toggle)
+  change(strip)
+  await Promise.resolve()
+  assert.ok(strip.children[0].hasAttribute(DESKTOP_REFRESH_BUTTON_ATTRIBUTE))
+  await stream()
+  toggle.remove()
+  change(strip)
+  await Promise.resolve()
+  assert.equal(strip.children.length, 0)
+  strip.appendChild(button('hHd-Xa_iconButton hHd-Xa_toggle'))
+  change(strip, 'data-sidebar-collapsed')
+  await Promise.resolve()
+  assert.ok(strip.children[0].hasAttribute(DESKTOP_REFRESH_BUTTON_ATTRIBUTE))
+  dom.documentElement.setAttribute('data-windows-titlebar', '')
+  change(dom.documentElement, 'data-windows-titlebar')
+  await Promise.resolve()
+  assert.equal(strip.children.length, 1)
+  await stream()
+  dom.documentElement.attributes.delete('data-windows-titlebar')
+  change(dom.documentElement, 'data-windows-titlebar')
+  await Promise.resolve()
+  assert.ok(strip.children[0].hasAttribute(DESKTOP_REFRESH_BUTTON_ATTRIBUTE))
+})
+
 test('刷新按钮是“工作区会话增强”的子选项，默认开启，不再是独立模块', () => {
   assert.equal(DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.showDesktopRefreshButton, true)
   assert.equal(CLIENT_FEATURES.some(({ descriptor }) => descriptor.name === 'desktopRefresh'), false)

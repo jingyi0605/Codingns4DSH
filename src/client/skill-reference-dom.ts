@@ -114,8 +114,10 @@ export function startSkillReferenceDom(options: SkillReferenceDomOptions = {}): 
     if (records.length === 0) { scheduleFullScan(); return }
     if (getNames().size === 0) return
     for (const record of records) {
-      const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement
-      const row = target?.closest(SKILL_ROW_SELECTOR)
+      const node = record.target
+      const target = node.nodeType != null && node.nodeType !== 1 ? node.parentElement : node as Element
+      if (target?.closest?.('[data-chat-flow-kind="assistant"], [class*="assistantRow"], [data-sidebar-list-area], [role="tree"], [data-sidebar-right-panel]') != null) continue
+      const row = target?.closest?.(SKILL_ROW_SELECTOR)
       if (row != null) pendingRows.add(row)
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue

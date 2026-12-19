@@ -13,6 +13,7 @@ export const CREDENTIAL_MENU_PROXY_ATTRIBUTE = 'data-codingns-credential-proxy'
 
 const MENU_OPTION_SELECTOR = '[role="option"]'
 const MENU_LISTBOX_SELECTOR = '[role="listbox"]'
+const EXCLUDED = '[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
 const MENU_OPTION_ID_PREFIX = 'dsh-slash-option-'
 const ITEM_NAME_SELECTOR = '[class*="itemName"]'
 const SECTION_TITLE_SELECTOR = '[class*="sectionTitle"]'
@@ -49,12 +50,20 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
     const target = event.target
     if (target instanceof Element) sanitizeCredentialSearchInput(target, options.popupPlaceholder())
   }
-  const observer = new Observer((records) => {
+  const observer = new Observer((records = []) => {
     if (queued || disposed) return
-    if (records.length > 0 && !records.some((record) =>
-      (record.type === 'attributes' && record.attributeName === 'aria-selected')
-      || credentialMutationTouches(record.target, true)
-      || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => credentialMutationTouches(node, false)))) return
+    if (records.length > 0 && !records.some(record => {
+      const node = record.target
+      const target = node.nodeType != null && node.nodeType !== 1 ? node.parentElement : node as Element
+      if (target?.matches?.(EXCLUDED) || target?.closest?.(EXCLUDED) != null) return false
+      if (record.type === 'attributes') {
+        if (record.attributeName !== 'aria-selected') return false
+        if (typeof target?.matches !== 'function' && typeof target?.closest !== 'function') return true
+        return credentialMutationTouches(target, true)
+      }
+      return (target !== null && credentialMutationTouches(target, true))
+        || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some(node => credentialMutationTouches(node, false))
+    })) return
     queued = true
     queueMicrotask(() => {
       queued = false
@@ -82,6 +91,7 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
 }
 
 function credentialMutationTouches(node: Node, ancestors: boolean): boolean {
+  if (node.nodeType != null && node.nodeType !== 1) return false
   const selectors = ['input', MENU_LISTBOX_SELECTOR, MENU_OPTION_SELECTOR]
   let element = node as Element | null
   while (element !== null) {

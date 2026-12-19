@@ -1,6 +1,8 @@
 import { composerSlotSelector } from '../dsh-capabilities/client/composer-slot-selectors.js'
 import { createMagpieModelTagNode, MAGPIE_MODEL_TAG_ATTRIBUTE } from './magpie-model-tag.js'
 
+const EXCLUDED = '[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
+
 export interface NativeModelCatalogEntry {
   readonly id: string
   readonly name: string
@@ -67,15 +69,21 @@ export function watchNativeModelMenu(
     }
     onTarget(target)
   }
-  const observer = new Observer((records) => {
+  const observer = new Observer((records = []) => {
     if (disposed || scanQueued) return
     if (records.length > 0) {
       const targetDetached = target !== null && target.isConnected === false
-      const relevant = targetDetached || records.some((record) => (
-        record.type === 'attributes'
-        || touchesNativeModelMenu(record.target, true)
-        || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some((node) => touchesNativeModelMenu(node, false))
-      ))
+      const relevant = targetDetached || records.some(record => {
+        const node = record.target
+        const element = node.nodeType != null && node.nodeType !== 1 ? node.parentElement : node as Element
+        if (element?.matches?.(EXCLUDED) || element?.closest?.(EXCLUDED) != null) return false
+        if (record.type === 'attributes') {
+          if (typeof element?.matches !== 'function' && typeof element?.closest !== 'function') return true
+          return touchesNativeModelMenu(element, true)
+        }
+        return (element !== null && touchesNativeModelMenu(element, true))
+          || [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])].some(node => touchesNativeModelMenu(node, false))
+      })
       if (!relevant) return
     }
     scanQueued = true
@@ -97,6 +105,7 @@ export function watchNativeModelMenu(
 }
 
 function touchesNativeModelMenu(node: Node, ancestors: boolean): boolean {
+  if (node.nodeType != null && node.nodeType !== 1) return false
   const selectors = ['[data-composer-card]', 'button[aria-haspopup="menu"]', '[role="menu"]', '[role="menuitem"]', '[role="menuitemradio"]', '[role="option"]']
   let element = node as Element | null
   while (element !== null) {

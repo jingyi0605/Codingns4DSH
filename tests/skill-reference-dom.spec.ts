@@ -28,6 +28,9 @@ class SkillNode {
     return selector.split(',').some((part) => {
       const item = part.trim()
       if (item === '[class*="userRow"]') return this.kind === 'userRow'
+      if (item === '[class*="assistantRow"]') return this.kind === 'assistantRow'
+      if (item === '[role="tree"]') return this.kind === 'tree'
+      if (item === '[data-chat-flow-kind="assistant"]') return this.kind === 'assistant'
       if (item === '[class*="bubble"]') return this.kind === 'bubble'
       if (item === '[class*="preview"]') return this.kind === 'preview'
       const attribute = /^\[([^\]]+)\]$/u.exec(item)?.[1]
@@ -111,15 +114,21 @@ test('只扫描新建或变动的用户行和提交回显，忽略助手流式�
   assert.equal(fixture.chips(historical).length, 1)
   const queries = fixture.queries()
   const historyWalks = historical.bubbleQueries
-  for (const kind of ['assistantRow', 'tree']) {
+  for (const kind of ['assistantRow', 'assistant', 'tree', 'data-sidebar-list-area', 'data-sidebar-right-panel']) {
     const target = new SkillNode(kind)
+    if (kind.startsWith('data-')) target.setAttribute(kind, '')
     fixture.root.append(target)
     for (let index = 0; index < 8; index++) {
       const chunk = new SkillNode()
       chunk.textContent = '/pdf 助手输出'
+      chunk.append(new SkillNode('span'))
+      const query = chunk.querySelectorAll.bind(chunk)
+      let subtreeQueries = 0
+      chunk.querySelectorAll = selector => { subtreeQueries++; return query(selector) }
       target.append(chunk)
       fixture.mutation([{ type: 'childList', target, addedNodes: [chunk], removedNodes: [] }])
       await Promise.resolve()
+      assert.equal(subtreeQueries, 0, kind)
     }
     assert.equal(fixture.chips(target).length, 0)
   }

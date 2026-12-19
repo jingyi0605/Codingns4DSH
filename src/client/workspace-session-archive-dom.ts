@@ -1,4 +1,5 @@
 import { dshThemeColor } from './theme.js'
+import { isWorkspaceDecorationMutation } from './workspace-row-decoration.js'
 import { providerVisual } from './provider-icons.js'
 import { sessionAdapterId } from './session-adapter-cache.js'
 import type { NativeWorkspaceSnapshot } from './native-workspace-store.js'
@@ -436,7 +437,14 @@ function isPathWithin(candidate: string, parent: string): boolean {
 }
 
 function findMoreSessionButtons(dom: Pick<Document, 'querySelectorAll'>): HTMLElement[] {
-  return [...dom.querySelectorAll<HTMLElement>('button')].filter(isMoreSessionButton)
+  const areas = dom.querySelectorAll<HTMLElement>('[data-sidebar-list-area]')
+  const roots = areas.length > 0 ? areas : dom.querySelectorAll<HTMLElement>('[role="tree"]')
+  if (roots.length === 0) return [...dom.querySelectorAll<HTMLElement>('button')].filter(isMoreSessionButton)
+  const buttons = new Set<HTMLElement>()
+  for (const root of roots) {
+    for (const button of root.querySelectorAll<HTMLElement>('button')) buttons.add(button)
+  }
+  return [...buttons].filter(isMoreSessionButton)
 }
 
 export function findWorkspaceHeaders(dom: Pick<Document, 'querySelectorAll'>): HTMLElement[] {
@@ -558,11 +566,13 @@ function hasRelevantArchiveMutation(mutations: readonly MutationRecord[]): boole
       }
       return true
     }
-    if (mutation.type !== 'childList') continue
+    if (mutation.type !== 'childList' || isWorkspaceDecorationMutation(mutation)) continue
     const target = isElementLike(mutation.target) ? mutation.target : (mutation.target as { parentElement?: Element | null } | null)?.parentElement ?? null
     if (target !== null && isInsideNonWorkspacePane(target)) continue
-    if (target !== null && isWorkspaceTreeContext(target)) return true
-    if (hasArchiveRelevantNodes(mutation.addedNodes) || hasArchiveRelevantNodes(mutation.removedNodes)) return true
+    const inRow = target?.closest?.('[role="treeitem"]') != null
+    if (!inRow && target !== null && isWorkspaceTreeContext(target)) return true
+    if (inRow && target?.tagName === 'BUTTON' && isMoreSessionButton(target)) return true
+    if (hasArchiveRelevantNodes(mutation.addedNodes, inRow) || hasArchiveRelevantNodes(mutation.removedNodes, inRow)) return true
   }
   return false
 }
@@ -585,15 +595,20 @@ function isWorkspaceTreeContext(element: Element): boolean {
   return element.closest('[role="tree"], [role="treeitem"]') !== null
 }
 
-function hasArchiveRelevantNodes(nodes: NodeList | readonly Node[] | undefined): boolean {
+function hasArchiveRelevantNodes(nodes: NodeList | readonly Node[] | undefined, inRow: boolean): boolean {
   if (nodes === undefined || nodes.length === 0) return false
-  for (const node of Array.from(nodes)) {
+  for (const node of nodes) {
     if (!isElementLike(node)) continue
     if (typeof node.getAttribute === 'function') {
       const role = node.getAttribute('role')
       if (role === 'tree' || role === 'treeitem' || node.getAttribute(WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE) !== null) return true
     }
     if (node.tagName === 'BUTTON' && isMoreSessionButton(node)) return true
+    if (inRow) {
+      for (const button of node.querySelectorAll?.('button') ?? []) {
+        if (isMoreSessionButton(button)) return true
+      }
+    }
     if (typeof node.querySelector === 'function'
       && node.querySelector(`[role="tree"], [role="treeitem"], [${WORKSPACE_SESSION_ARCHIVE_ATTRIBUTE}]`) !== null) {
       return true
@@ -617,13 +632,12 @@ export function findWorkspaceContainer(
       continue
     }
     fallback = current
-    const hasMoreButton = [...current.querySelectorAll<HTMLElement>('button')].some((button) => {
-      return isMoreSessionButton(button) && (resolveId(button) === workspaceId || button === anchor)
-    })
-    const hasSessionRow = [...current.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => {
-      return row !== anchor && row.getAttribute('aria-expanded') === null
-    })
-    if (hasMoreButton || hasSessionRow) return current
+    for (const button of current.querySelectorAll<HTMLElement>('button')) {
+      if (isMoreSessionButton(button) && (button === anchor || resolveId(button) === workspaceId)) return current
+    }
+    for (const row of current.querySelectorAll<HTMLElement>('[role="treeitem"]')) {
+      if (row !== anchor && row.getAttribute('aria-expanded') === null) return current
+    }
     current = current.parentElement
   }
   return fallback
@@ -635,12 +649,13 @@ function containsForeignWorkspaceHeader(
   workspaceId: string,
   resolveId: (element: Element) => string | undefined,
 ): boolean {
-  return [...container.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => {
-    if (row === anchor || row.getAttribute('aria-expanded') === null) return false
+  for (const row of container.querySelectorAll<HTMLElement>('[role="treeitem"]')) {
+    if (row === anchor || row.getAttribute('aria-expanded') === null) continue
     const rowWorkspaceId = resolveId(row)
     // 未能解析的另一个工作区也不能被当成当前工作区的容器处理。
-    return rowWorkspaceId === undefined || rowWorkspaceId !== workspaceId
-  })
+    if (rowWorkspaceId === undefined || rowWorkspaceId !== workspaceId) return true
+  }
+  return false
 }
 
 function directChildFor(container: HTMLElement, descendant: HTMLElement): HTMLElement | null {

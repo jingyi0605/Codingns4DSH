@@ -527,6 +527,9 @@ test('归档入口在重复扫描时原地复用节点且忽略对话流无关 D
   conversation.setAttribute('data-conversation-session', 'session-live')
   const streamChunk = new FakeArchiveElement('p')
   conversation.appendChild(streamChunk)
+  const chatButton = new FakeArchiveElement('button')
+  Object.defineProperty(chatButton, 'textContent', { get() { assert.fail('归档扫描读取了对话按钮') } })
+  conversation.appendChild(chatButton)
 
   const root = new FakeArchiveElement('div')
   root.append(group, conversation)
@@ -540,9 +543,12 @@ test('归档入口在重复扫描时原地复用节点且忽略对话流无关 D
   }
 
   let queryButtonsCalls = 0
+  let headerScans = 0
   const originalQueryAll = document.querySelectorAll.bind(document)
   document.querySelectorAll = (selector) => {
     if (selector === 'button') queryButtonsCalls += 1
+    if (selector === '[role="tree"]') return [group]
+    if (selector === '[role="treeitem"][aria-expanded]') headerScans++
     return originalQueryAll(selector)
   }
 
@@ -569,6 +575,24 @@ test('归档入口在重复扫描时原地复用节点且忽略对话流无关 D
   assert.ok(initialEntry)
   const baselineQueryCalls = queryButtonsCalls
   const baselineDisconnects = disconnectCount
+  assert.equal(queryButtonsCalls, 0)
+  const initialScans = headerScans
+  for (const name of ['data-codingns-session-logo', 'data-codingns-peer-host-tag', 'data-codingns-cross-host-agent-tag', 'data-codingns-peer-host-dismiss']) {
+    const badge = new FakeArchiveElement('span')
+    badge.setAttribute(name, '')
+    observerCallback([{ type: 'childList', target: group, addedNodes: [badge], removedNodes: [] }])
+  }
+  for (const role of ['tooltip', 'status']) {
+    const tip = new FakeArchiveElement('span')
+    tip.setAttribute('role', role)
+    observerCallback([{ type: 'childList', target: group, addedNodes: [], removedNodes: [tip] }])
+  }
+  observerCallback([{ type: 'childList', target: header, addedNodes: [new FakeArchiveElement('span')], removedNodes: [] }])
+  await nextArchiveTurn()
+  assert.equal(headerScans, initialScans)
+  observerCallback([{ type: 'childList', target: header, addedNodes: [more], removedNodes: [] }])
+  await nextArchiveTurn()
+  assert.equal(headerScans, initialScans + 1)
 
   // 模拟任务流式输出期间对话区高频追加节点：必须被完全忽略。
   const addedTextContainer = new FakeArchiveElement('span')

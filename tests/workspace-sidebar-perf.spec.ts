@@ -27,6 +27,20 @@ test('resolveDshSessionId 优先读取零成本 data-row-key，不触发 React F
   assert.equal(ownPropertyReads, 0)
 })
 
+test('工作区键跳过 Fiber 枚举，历史会话键仍可回退解析', () => {
+  let key = 'workspace:a'
+  let reads = 0
+  const row = new Proxy({
+    getAttribute: () => key,
+    __reactFiber$legacy: { memoizedProps: { node: { id: 'legacy-session' } } },
+  }, { ownKeys(target) { reads++; return Reflect.ownKeys(target) } })
+  assert.equal(resolveDshSessionId(row), undefined)
+  assert.equal(reads, 0)
+  key = 'legacy:a'
+  assert.equal(resolveDshSessionId(row), 'legacy-session')
+  assert.equal(reads, 1)
+})
+
 test('会话 Logo 观察器忽略对话流变动，且只增量扫描新增的会话行', async () => {
   const tree = new PerfElement('div')
   tree.setAttribute('role', 'tree')
@@ -109,6 +123,83 @@ test('会话 Logo 观察器忽略对话流变动，且只增量扫描新增的�
   } as MutationRecord])
   await nextTurn()
   assert.ok(row2.querySelector(`[${WORKSPACE_SESSION_LOGO_ATTRIBUTE}]`), '外部移除 Logo 后必须补回')
+  controller.dispose()
+})
+
+test('可见性忽略行装饰，缺少筛选入口时仅在工具栏出现后重新查找', async () => {
+  const tree = new PerfElement('div')
+  tree.setAttribute('role', 'tree')
+  const row = new PerfElement('div')
+  row.setAttribute('role', 'treeitem')
+  row.setAttribute('aria-expanded', 'true')
+  row.setAttribute('data-row-key', 'workspace:a')
+  tree.append(row)
+  const dom = new PerfDocument(tree)
+  for (const attribute of ['data-conversation-session', 'data-sidebar-right-panel']) {
+    const pane = new PerfElement('div')
+    pane.setAttribute(attribute, 'a')
+    const button = new PerfElement('button')
+    Object.defineProperty(button, 'textContent', { get() { assert.fail('读取了非侧栏按钮') } })
+    pane.append(button)
+    dom.body.append(pane)
+  }
+  let scans = 0
+  let filters = 0
+  const query = dom.querySelectorAll.bind(dom)
+  dom.querySelectorAll = selector => {
+    if (selector === '[role="treeitem"][aria-expanded]') scans++
+    if (selector === 'button,[role="button"]') filters++
+    return query(selector)
+  }
+  let notify: MutationCallback
+  const controller = startWorkspaceSessionVisibilityDom({
+    document: dom as never,
+    readNativeWorkspaceSnapshot: () => ({ items: [], archivedSessionIds: [] }),
+    MutationObserver: class {
+      constructor(callback: MutationCallback) { notify = callback }
+      observe() {}
+      disconnect() {}
+    } as never,
+  })
+  const add = (target: PerfElement, node: PerfElement) => {
+    target.append(node)
+    notify([{ type: 'childList', target, addedNodes: [node], removedNodes: [] }] as never, {} as MutationObserver)
+  }
+  for (const role of ['status', 'tooltip']) {
+    const decoration = new PerfElement('span')
+    decoration.setAttribute('role', role)
+    add(tree, decoration)
+  }
+  for (const name of ['data-codingns-session-logo', 'data-codingns-peer-host-tag', 'data-codingns-cross-host-agent-tag', 'data-codingns-peer-host-dismiss']) {
+    const decoration = new PerfElement('button')
+    decoration.setAttribute(name, '')
+    add(tree, decoration)
+  }
+  add(row, new PerfElement('span'))
+  add(row, new PerfElement('button'))
+  await nextTurn()
+  assert.equal(scans, 1)
+  const menu = new PerfElement('button')
+  menu.setAttribute('aria-haspopup', 'menu')
+  add(row, menu)
+  await nextTurn()
+  assert.equal(menu.listenerCount('click'), 1)
+  assert.equal(filters, 1)
+  const session = new PerfElement('div')
+  session.setAttribute('role', 'treeitem')
+  add(row, session)
+  await nextTurn()
+  assert.equal(scans, 3)
+  assert.equal(filters, 1)
+  const toolbar = new PerfElement('div')
+  const filter = new PerfElement('button')
+  filter.setAttribute('aria-label', '视图选项')
+  toolbar.append(filter)
+  add(tree, new PerfElement('div'))
+  add(dom.body, toolbar)
+  await nextTurn()
+  assert.equal(filters, 2)
+  assert.equal(filter.listenerCount('click'), 1)
   controller.dispose()
 })
 

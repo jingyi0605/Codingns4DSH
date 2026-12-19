@@ -48,6 +48,16 @@ test('credential observer ignores streaming and batches input/menu changes with 
   assert.deepEqual(queries, ['input', '[role="listbox"]'], 'initial scan is synchronous')
   queries.length = 0
   const assistant = new FakeElement('DIV')
+  let subtreeQueries = 0
+  const chunk = { nodeType: 1, querySelector: () => { subtreeQueries++; return null } }
+  for (const marker of ['[class*="assistantRow"]', '[class*="userRow"]', '[data-chat-flow-kind]', '[role="tree"]', '[data-sidebar-list-area]']) {
+    const parent = { closest: (selector: string) => selector.includes(marker) ? body : null }
+    callback([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [chunk], removedNodes: [chunk] }])
+  }
+  const treeItem = { matches: (selector: string) => selector.includes('[role="treeitem"]') }
+  callback([{ type: 'attributes', target: treeItem, attributeName: 'aria-selected' }])
+  await Promise.resolve()
+  assert.deepEqual([subtreeQueries, queries.length], [0, 0])
   const stream = [{ type: 'childList', target: assistant, addedNodes: [new FakeElement('SPAN')], removedNodes: [] }]
   callback(stream)
   callback([{ type: 'childList', target: body, addedNodes: [assistant], removedNodes: [] }])
@@ -74,6 +84,7 @@ test('credential observer ignores streaming and batches input/menu changes with 
     { type: 'childList', target: text, addedNodes: [], removedNodes: [] },
     { type: 'childList', target: body, addedNodes: [], removedNodes: [wrapper] },
     { type: 'attributes', target: {}, attributeName: 'aria-selected' },
+    { type: 'attributes', target: input, attributeName: 'aria-selected' },
   ]) {
     queries.length = 0
     callback([record])

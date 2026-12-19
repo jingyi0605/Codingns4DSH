@@ -489,6 +489,20 @@ test('横向滚动容器优先接收右滑，不收起右栏', () => {
   assert.equal(harness.isExpanded(), false)
 })
 
+test('同一次触摸中 composedPath 和目标共享祖先只测量一次', () => {
+  const harness = createHarness()
+  let reads = 0
+  const ownerDocument = { defaultView: { getComputedStyle() { reads++; return { overflowX: 'visible' } } } }
+  const parent = { ownerDocument, scrollWidth: 320, clientWidth: 320, parentElement: null }
+  const target = { parentElement: parent }
+  const options = { target, path: [target, parent] }
+  harness.window.emit('touchstart', touchEvent(120, 300, options))
+  assert.equal(reads, 1)
+  harness.window.emit('touchmove', touchEvent(124, 310, options))
+  assert.equal(reads, 2)
+  harness.controller.dispose()
+})
+
 test('消息区域的横向滚动祖先优先接收手势，不触发侧栏', () => {
   const harness = createHarness()
   const chatScroller = {

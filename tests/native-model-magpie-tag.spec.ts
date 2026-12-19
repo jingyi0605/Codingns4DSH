@@ -212,6 +212,18 @@ test('native menu observer ignores closed-menu streaming, batches open-menu scan
     () => [{ id: 'auto/model', name: 'Model', source: 'magpie' }], false)
   assert.equal(scans, 1)
   const assistant = new FakeElement('div')
+  let subtreeQueries = 0
+  const chunk = { nodeType: 1, querySelector: () => { subtreeQueries++; return null } }
+  for (const marker of ['[class*="assistantRow"]', '[class*="userRow"]', '[data-chat-flow-kind]', '[role="tree"]', '[data-sidebar-list-area]']) {
+    const parent = { closest: (selector: string) => selector.includes(marker) ? assistant : null }
+    callback([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [chunk], removedNodes: [chunk] }])
+    callback([{ type: 'attributes', target: parent, attributeName: 'aria-expanded' }])
+  }
+  const treeItem = { matches: (selector: string) => selector.includes('[role="treeitem"]') }
+  callback([{ type: 'attributes', target: treeItem, attributeName: 'aria-expanded' }])
+  callback([{ type: 'attributes', target: new FakeElement('button'), attributeName: 'aria-expanded' }])
+  await Promise.resolve()
+  assert.deepEqual([subtreeQueries, scans], [0, 1])
   const stream = [{ type: 'childList', target: assistant, addedNodes: [new FakeElement('span')], removedNodes: [] }]
   callback(stream)
   callback([{ type: 'childList', target: document.body, addedNodes: [assistant], removedNodes: [] }])

@@ -137,7 +137,14 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
   await Promise.resolve()
   const measurements = handle.measurements
   const queries = document.queries
-  const unrelated = { matches: () => false, closest: () => ({}), querySelector: () => null }
+  let subtreeQueries = 0
+  const unrelated = { matches: () => false, closest: () => ({}), querySelector: () => { subtreeQueries++; return null } }
+  const outside = { closest: () => null }
+  for (const selector of ['[data-conversation-session]', '[role="tree"]']) {
+    const parent = { closest: (value: string) => value.includes(selector) ? parent : null }
+    mutation([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [unrelated], removedNodes: [unrelated] }])
+    await Promise.resolve()
+  }
   for (const type of ['attributes', 'childList']) {
     for (let index = 0; index < 10; index++) {
       mutation([{ type, attributeName: 'style', target: unrelated, addedNodes: [unrelated], removedNodes: [] }])
@@ -145,6 +152,7 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
     }
   }
   assert.equal(document.queries, queries)
+  assert.equal(subtreeQueries, 0)
   assert.equal(handle.measurements, measurements)
   assert.equal(storage.writes, 1)
 
@@ -165,9 +173,9 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
     { type: 'attributes', target: handle, attributeName: 'style' },
     { type: 'attributes', target: unrelated, attributeName: 'data-sidebar-right-open' },
     { type: 'attributes', target: unrelated, attributeName: 'class', oldValue: 'workbench-shell' },
-    { type: 'childList', target: unrelated, addedNodes: [handle], removedNodes: [] },
-    { type: 'childList', target: unrelated, addedNodes: [], removedNodes: [handle] },
-    { type: 'childList', target: unrelated, addedNodes: [{ querySelector: () => handle }], removedNodes: [] },
+    { type: 'childList', target: outside, addedNodes: [handle], removedNodes: [] },
+    { type: 'childList', target: outside, addedNodes: [], removedNodes: [handle] },
+    { type: 'childList', target: outside, addedNodes: [{ querySelector: () => handle }], removedNodes: [] },
   ]) {
     handle.style.left = ''
     handle.left = 800

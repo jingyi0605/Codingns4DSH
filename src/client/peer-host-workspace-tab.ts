@@ -206,7 +206,33 @@ export function startPeerHostWorkspaceTab(options: PeerHostWorkspaceTabOptions):
     })
   }
 
-  const observer = Observer === undefined ? undefined : new Observer(scheduleScan)
+  const touchesEditor = (node: Node): boolean => {
+    if (node.nodeType != null && node.nodeType !== 1) return false
+    const element = node as Element
+    return element.getAttribute?.('role') === 'dialog'
+      || element.getAttribute?.('class')?.includes('_editorScope') === true
+      || element.querySelector?.(DIALOG_SELECTOR) != null || element.querySelector?.(EDITOR_SCOPE_SELECTOR) != null
+  }
+  const observer = Observer === undefined ? undefined : new Observer((records = []) => {
+    if (disposed || scanQueued) return
+    const current = injection
+    if (records.length === 0 || (current && (!current.dialog.isConnected || !current.tabBar.isConnected || !current.panel.isConnected))) {
+      scheduleScan()
+      return
+    }
+    for (const record of records) {
+      if (current === null) {
+        const node = record.target
+        const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
+        if (target?.closest?.('[data-conversation-session], [role="tree"], [data-sidebar-right-panel]') != null) continue
+      }
+      if (Array.from(record.addedNodes ?? []).some(touchesEditor)
+        || (current && (current.dialog.contains?.(record.target) || Array.from(record.removedNodes ?? []).some(touchesEditor)))) {
+        scheduleScan()
+        return
+      }
+    }
+  })
   if (observer !== undefined && dom.documentElement !== null) {
     observer.observe(dom.documentElement, { childList: true, subtree: true })
   }

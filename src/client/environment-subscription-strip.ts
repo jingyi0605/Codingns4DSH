@@ -18,7 +18,9 @@ import {
   type Sub2ApiUsage,
 } from '../shared/contracts/subscription.js'
 import { callCliRpc } from './cli-catalog.js'
-import { detectActiveDshSessionId, findEnvironmentCardAnchor } from './cloud-computer-session-preview.js'
+import {
+  affectsEnvironment, detectActiveDshSessionId, environmentAttributes, findEnvironmentCardAnchor, mutationElement, workspaceTree,
+} from './cloud-computer-session-preview.js'
 import { subscribeAdapterCatalogChanged } from './adapter-catalog-watch.js'
 import type { CodingNsRpcClient } from './features/types.js'
 import { uiFontSize } from './font-scale.js'
@@ -1435,7 +1437,7 @@ function isInsideOverviewPopover(target: Node): boolean {
     ) {
       return true
     }
-    cursor = cursor.parentNode
+    cursor = cursor.parentNode ?? null
   }
   return false
 }
@@ -1467,7 +1469,6 @@ export function startEnvironmentSubscriptionStrip(
   hostEl.style.display = hasInitialCached ? '' : 'none'
 
   let disposed = false
-  let scheduledSync: number | ReturnType<typeof setTimeout> | null = null
   let externalRefresh: ((force?: boolean) => void) | null = null
   let root: Root | null = createRoot(hostEl)
 
@@ -1485,10 +1486,35 @@ export function startEnvironmentSubscriptionStrip(
     }),
   )
 
+  const mount = observeEnvironmentMount(dom, hostEl)
+  return {
+    refresh(force = false) {
+      if (disposed) return
+      mount.refresh()
+      externalRefresh?.(force)
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      mount.dispose()
+      root?.unmount()
+      root = null
+      hostEl.remove()
+    },
+  }
+}
+
+export function observeEnvironmentMount(dom: Document, hostEl: HTMLElement): EnvironmentSubscriptionStripController {
+  let disposed = false
+  let scheduledSync: number | ReturnType<typeof setTimeout> | null = null
+  let mountedAnchor: HTMLElement | null = null
+  let mountedSessionId: string | undefined
+
   const syncMount = (): void => {
     if (disposed) return
-    const activeSessionId = detectActiveDshSessionId(dom)
-    const anchor = findEnvironmentCardAnchor(dom, activeSessionId)
+    mountedSessionId = detectActiveDshSessionId(dom)
+    const anchor = findEnvironmentCardAnchor(dom, mountedSessionId)
+    mountedAnchor = anchor
     if (anchor === null) {
       if (hostEl.parentElement !== null) hostEl.remove()
       return
@@ -1514,20 +1540,20 @@ export function startEnvironmentSubscriptionStrip(
     }
   }
 
-  const observer = typeof MutationObserver === 'undefined'
-    ? undefined
-    : new MutationObserver((records) => {
-        if (disposed) return
-        // Ignore mutations inside our own mounted strip or portal popover to avoid re-sync churn.
-        const relevant = records.some((record) => {
-          const target = record.target as Node | null
-          if (target === null) return true
-          if (hostEl.contains(target)) return false
-          if (isInsideOverviewPopover(target)) return false
-          return true
-        })
-        if (relevant) scheduleSync()
-      })
+  const relevant = (record: MutationRecord): boolean => {
+    const target = mutationElement(record.target)
+    if (!target || hostEl.contains(target) || target.closest?.(workspaceTree) || isInsideOverviewPopover(target)) return false
+    if (record.attributeName === 'data-conversation-session' && target.contains?.(mountedAnchor)) {
+      return target.getAttribute('data-conversation-session') !== mountedSessionId
+    }
+    return affectsEnvironment(record, target, dom, mountedAnchor, true)
+  }
+  const observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver((records = []) => {
+    if (disposed || scheduledSync !== null) return
+    const detached = mountedAnchor !== null && (mountedAnchor.isConnected === false
+      || hostEl.parentElement !== mountedAnchor || mountedAnchor.lastElementChild !== hostEl)
+    if (records.length === 0 || detached || records.some(relevant)) scheduleSync()
+  })
 
   const observeTarget = dom.body ?? dom.documentElement
   if (observer !== undefined && observeTarget !== null) {
@@ -1535,18 +1561,14 @@ export function startEnvironmentSubscriptionStrip(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['data-conversation-session', 'data-session-panel', 'hidden'],
+      attributeFilter: environmentAttributes,
     })
   }
 
   syncMount()
 
   return {
-    refresh(force = false) {
-      if (disposed) return
-      syncMount()
-      externalRefresh?.(force)
-    },
+    refresh: syncMount,
     dispose() {
       if (disposed) return
       disposed = true
@@ -1560,9 +1582,6 @@ export function startEnvironmentSubscriptionStrip(
         scheduledSync = null
       }
       observer?.disconnect()
-      root?.unmount()
-      root = null
-      hostEl.remove()
     },
   }
 }
