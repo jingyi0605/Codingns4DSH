@@ -61,9 +61,10 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const cloudComputerEnabled = process.env.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
   const peerWorkspaceEnabled = process.env.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const agentRolesEnabled = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
+  const terminalEnabled = process.env.CODINGNS_TERMINAL_ENABLED === '1'
   const connector = process.env.CODINGNS_CONNECTOR_TOKEN
   const cua = process.env.CODINGNS_CUA_TOKEN
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !connector && !cua)
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !terminalEnabled && !connector && !cua)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -78,6 +79,9 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   }
   if (agentRolesEnabled && bridgeConfigured) {
     addAgentRoleTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
+  }
+  if (terminalEnabled && bridgeConfigured) {
+    addTerminalTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
   }
   if (connector && bridgeConfigured) {
     // This standalone mod receives the same schemas as the stdio entry.
@@ -904,6 +908,93 @@ async function runAgentRoleTool(
     return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
   } catch (error) {
     return { ok: false, error: `Unable to connect to the DSH agent role bridge: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+const TERMINAL_TOOL_SPECS = [
+  {
+    name: 'terminal_list',
+    description: 'List the terminals open in the side panel of the current DSH workspace: the interactive terminals the user opened themselves (origin=manual) and processes started from debug launch profiles (origin=launch). Use this, not desktop or Computer Use tools, whenever the user asks you to look at, check or continue "the terminal". Read-only.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'terminal_read',
+    description: 'Read the recent output of one DSH side-panel terminal returned by terminal_list. Read-only; does not change the terminal.',
+    parameters: {
+      type: 'object',
+      properties: {
+        terminalId: { type: 'string' },
+        limitBytes: { type: 'integer', minimum: 1, maximum: 65536 },
+      },
+      required: ['terminalId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'terminal_write',
+    description: 'Type input into one DSH side-panel terminal returned by terminal_list. Refused unless the user set terminal agent access to "read and write" in Terminal settings. The text runs in the user\'s visible terminal with the user\'s permissions; end a command with "\\r" to press Enter. Never type passwords.',
+    parameters: {
+      type: 'object',
+      properties: {
+        terminalId: { type: 'string' },
+        data: { type: 'string' },
+      },
+      required: ['terminalId', 'data'],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+function addTerminalTools(
+  cmd: ModApiLike,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const schema of TERMINAL_TOOL_SPECS) {
+    cmd.addTool?.({
+      schema: {
+        name: schema.name,
+        description: schema.description,
+        input_schema: schema.parameters,
+      },
+      run: async ({ input }) => runTerminalTool(baseUrl, token, sessionId, adapterId, schema.name, input),
+    })
+  }
+}
+
+async function runTerminalTool(
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  rawInput: unknown,
+): Promise<{ readonly ok: boolean; readonly content?: readonly { readonly type: 'text'; readonly text: string }[]; readonly error?: string }> {
+  const args = asRecord(rawInput) ?? {}
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return { ok: false, error: 'The DSH terminal bridge is unavailable.' }
+  }
+  try {
+    const response = await fetch(`${baseUrl}/v1/terminal`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    })
+    const result = await response.json() as { readonly ok?: unknown; readonly message?: unknown; readonly error?: unknown }
+    if (!response.ok || result.ok !== true) {
+      const detail = typeof result.message === 'string' && result.message.trim() !== ''
+        ? result.message.trim()
+        : typeof result.error === 'string' && result.error.trim() !== ''
+          ? result.error.trim()
+          : `HTTP ${String(response.status)}`
+      return { ok: false, error: detail }
+    }
+    return { ok: true, content: [{ type: 'text', text: JSON.stringify(result) }] }
+  } catch (error) {
+    return { ok: false, error: `Unable to connect to the DSH terminal bridge: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 

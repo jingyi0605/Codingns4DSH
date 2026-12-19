@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { CONNECTOR_TOOLS, requestConnector } from './connector-tools.js'
 import { CUA_TOOLS, requestCua } from './cua-tools.js'
 import { AGENT_ROLE_TOOL_SCHEMAS } from '../../shared/contracts/agent-role.js'
+import { TERMINAL_BRIDGE_TOOL_SCHEMAS } from '../../shared/contracts/terminal-bridge.js'
 import { PEER_WORKSPACE_TOOL_SCHEMAS } from '../../shared/contracts/cross-host-agent.js'
 
 /** Minimal TypeBox surface used by Pi's custom-tool API. */
@@ -68,6 +69,7 @@ const BRIDGE_ENV_KEYS = [
   'CODINGNS_CLOUD_COMPUTER_ENABLED',
   'CODINGNS_PEER_WORKSPACE_ENABLED',
   'CODINGNS_AGENT_ROLES_ENABLED',
+  'CODINGNS_TERMINAL_ENABLED',
   'CODINGNS_CONNECTOR_TOKEN',
   'CODINGNS_CUA_TOKEN',
   'CODINGNS_BRIDGE_URL',
@@ -107,9 +109,10 @@ export function createPiBridgeExtension(
   const hasCloudComputer = environment.CODINGNS_CLOUD_COMPUTER_ENABLED === '1'
   const hasPeerWorkspace = environment.CODINGNS_PEER_WORKSPACE_ENABLED === '1'
   const hasAgentRoles = environment.CODINGNS_AGENT_ROLES_ENABLED === '1'
+  const hasTerminal = environment.CODINGNS_TERMINAL_ENABLED === '1'
   const connector = environment.CODINGNS_CONNECTOR_TOKEN
   const cua = environment.CODINGNS_CUA_TOKEN
-  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !connector && !cua)
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !hasTerminal && !connector && !cua)
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
@@ -167,6 +170,9 @@ export function createPiBridgeExtension(
   }
   if (hasAgentRoles) {
     registerPiAgentRoleTools(pi, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
+  }
+  if (hasTerminal) {
+    registerPiTerminalTools(pi, fetcher, baseUrl, teamToken || bridgeToken, sessionId, adapterId)
   }
   if (connector) {
     for (const { name, description, inputSchema } of CONNECTOR_TOOLS) {
@@ -693,6 +699,57 @@ async function runAgentRoleTool(
     return toolResult(JSON.stringify(payload), false)
   } catch (error) {
     return toolResult(`Unable to connect to the DSH agent role bridge: ${error instanceof Error ? error.message : String(error)}`, true)
+  }
+}
+
+function registerPiTerminalTools(
+  pi: PiExtensionApi,
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+): void {
+  for (const schema of TERMINAL_BRIDGE_TOOL_SCHEMAS) {
+    pi.registerTool?.({
+      name: schema.name,
+      label: schema.name,
+      description: schema.description,
+      parameters: schema.parameters,
+      exposure: 'direct',
+      execute: async (_toolCallId, input, signal) =>
+        runTerminalTool(fetcher, baseUrl, token, sessionId, adapterId, schema.name, input, signal),
+    })
+  }
+}
+
+async function runTerminalTool(
+  fetcher: typeof fetch,
+  baseUrl: string,
+  token: string,
+  sessionId: string,
+  adapterId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<PiBridgeToolResult> {
+  if (baseUrl === '' || token === '' || sessionId === '') {
+    return toolResult('The DSH terminal bridge is unavailable.', true)
+  }
+  try {
+    const response = await fetcher(`${baseUrl}/v1/terminal`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, adapterId, toolName, args: input }),
+      signal: boundedSignal(signal, TEAM_TIMEOUT_MS),
+    })
+    const payload = await readJsonRecord(response)
+    if (!response.ok || payload?.ok !== true) {
+      return toolResult(JSON.stringify(payload ?? { ok: false, error: `HTTP ${String(response.status)}` }), true)
+    }
+    return toolResult(JSON.stringify(payload), false)
+  } catch (error) {
+    return toolResult(`Unable to connect to the DSH terminal bridge: ${error instanceof Error ? error.message : String(error)}`, true)
   }
 }
 

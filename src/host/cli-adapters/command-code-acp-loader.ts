@@ -57,7 +57,7 @@ export async function load(url: string, context: LoaderContext, nextLoad: NextLo
 function patchCommandCodeAcpMod(source: string): string {
   const entry = 'async function runAcp(){'
   const mod = fileURLToPath(new URL('../cli-bridge/command-code-mod.js', import.meta.url))
-  const initialize = `if(process.env.CODINGNS_DISABLE_NATIVE_AGENT==="1"||process.env.CODINGNS_CLOUD_COMPUTER_ENABLED==="1"||process.env.CODINGNS_PEER_WORKSPACE_ENABLED==="1"||process.env.CODINGNS_AGENT_ROLES_ENABLED==="1")setModPathsOverride([${JSON.stringify(mod)}]);`
+  const initialize = `if(process.env.CODINGNS_DISABLE_NATIVE_AGENT==="1"||process.env.CODINGNS_CLOUD_COMPUTER_ENABLED==="1"||process.env.CODINGNS_PEER_WORKSPACE_ENABLED==="1"||process.env.CODINGNS_AGENT_ROLES_ENABLED==="1"||process.env.CODINGNS_TERMINAL_ENABLED==="1")setModPathsOverride([${JSON.stringify(mod)}]);`
   if (!source.includes('function setModPathsOverride(') || !source.includes(entry) || source.includes(initialize)) return source
   return source.replace(entry, entry + initialize)
 }

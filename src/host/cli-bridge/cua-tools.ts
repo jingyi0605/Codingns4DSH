@@ -8,7 +8,7 @@ export const CUA_TOOLS = [
   },
   {
     name: 'cua_run_code',
-    description: 'Run a TypeScript program in DSH Computer Use to observe and operate local desktop applications via the `cua` object. Call `cua_get_api_reference` first. Use top-level `await` and call `inspect(...)` to return text or screenshots (`window.getScreenshot()`). Program state persists across calls in this session; calls may trigger DSH user approval prompts.',
+    description: 'Run a TypeScript program in DSH Computer Use to observe and operate local desktop applications via the `cua` object. Call `cua_get_api_reference` first. Use top-level `await` and call `inspect(...)` to return text or screenshots (`window.getScreenshot()`). Program state persists across calls in this session; calls may trigger DSH user approval prompts. This is for desktop applications on this machine; it cannot read the DSH side-panel terminals — for "the terminal" in the current workspace use terminal_list and terminal_read when they are available.',
     inputSchema: {
       type: 'object',
       properties: {

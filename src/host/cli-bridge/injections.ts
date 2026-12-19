@@ -11,9 +11,11 @@ import { getSubagentBridge } from './bridge-holder.js'
 import { getCloudComputerBridge } from './cloud-computer-bridge-holder.js'
 import { getPeerWorkspaceBridge } from './peer-workspace-bridge-holder.js'
 import { getAgentRoleBridge } from './agent-role-bridge-holder.js'
+import { getTerminalBridge } from './terminal-bridge-holder.js'
 import { CONNECTOR_GUIDANCE, CONNECTOR_TOOLS } from './connector-tools.js'
 import { CUA_GUIDANCE, CUA_TOOLS } from './cua-tools.js'
 import { ALL_AGENT_ROLE_TOOL_NAMES, AGENT_ROLE_TOOL_NAMES } from '../../shared/contracts/agent-role.js'
+import { ALL_TERMINAL_BRIDGE_TOOL_NAMES } from '../../shared/contracts/terminal-bridge.js'
 import { CLOUD_COMPUTER_TOOL_NAMES } from '../../shared/contracts/cloud-computer.js'
 import {
   ALL_PEER_WORKSPACE_TOOL_NAMES,
@@ -38,6 +40,7 @@ const BRIDGE_MARKER = 'CODINGNS_SUBAGENT_BRIDGE'
 const CLOUD_COMPUTER_MARKER = 'CODINGNS_CLOUD_COMPUTER_ENABLED'
 const PEER_WORKSPACE_MARKER = 'CODINGNS_PEER_WORKSPACE_ENABLED'
 const AGENT_ROLES_MARKER = 'CODINGNS_AGENT_ROLES_ENABLED'
+const TERMINAL_MARKER = 'CODINGNS_TERMINAL_ENABLED'
 const NATIVE_AGENT_BLOCK_MARKER = 'CODINGNS_DISABLE_NATIVE_AGENT'
 const SUBAGENT_CHILD_MARKER = 'CODINGNS_SUBAGENT_CHILD'
 /**
@@ -103,6 +106,11 @@ export function agentRoleBridgeActive(sessionId: string): boolean {
   return getSubagentBridge() !== undefined && getAgentRoleBridge() !== undefined && sessionId.trim() !== ''
 }
 
+/** Whether the workspace terminal CLI bridge is active (the user has not set terminal agent access to "none"). */
+export function terminalBridgeActive(sessionId: string): boolean {
+  return getSubagentBridge() !== undefined && getTerminalBridge()?.available() === true && sessionId.trim() !== ''
+}
+
 export function connectorToken(sessionId: string): string | undefined {
   return getSubagentBridge()?.connectors?.token(sessionId)
 }
@@ -118,7 +126,7 @@ export function teamBridgeToken(sessionId: string): string | undefined {
 
 /** command-code：`--mod` 每次运行加载托管 mod。 */
 export function commandCodeBridgeArgs(sessionId: string): readonly string[] {
-  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId) && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
+  if (!subagentBridgeActive(sessionId) && !cloudComputerBridgeActive(sessionId) && !peerWorkspaceBridgeActive(sessionId) && !agentRoleBridgeActive(sessionId) && !terminalBridgeActive(sessionId) && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
   return ['--mod', COMMAND_CODE_MOD_PATH]
 }
 
@@ -144,7 +152,8 @@ export function piBridgeArgs(sessionId: string): readonly string[] {
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
+  const terminalActive = terminalBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !terminalActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return []
   const guidanceParts: string[] = []
   if (connectorToken(sessionId)) guidanceParts.push(CONNECTOR_GUIDANCE)
   if (cuaToken(sessionId)) guidanceParts.push(CUA_GUIDANCE)
@@ -165,6 +174,9 @@ export function piBridgeArgs(sessionId: string): readonly string[] {
   }
   if (agentRolesActive) {
     guidanceParts.push(agentRolesGuidance())
+  }
+  if (terminalActive) {
+    guidanceParts.push(terminalGuidance())
   }
   return [
     '--extension', PI_EXTENSION_PATH,
@@ -201,6 +213,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
+  const terminalActive = terminalBridgeActive(sessionId)
   const config = JSON.stringify({ mcpServers: { codingns: mcpServerConfig(env) } })
   const guidanceParts: string[] = []
   if (env.CODINGNS_CONNECTOR_TOKEN) guidanceParts.push(CONNECTOR_GUIDANCE)
@@ -218,6 +231,9 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
   if (agentRolesActive) {
     guidanceParts.push(agentRolesGuidance('mcp__codingns__'))
   }
+  if (terminalActive) {
+    guidanceParts.push(terminalGuidance('mcp__codingns__'))
+  }
   const disallowedTools: string[] = []
   if (subagentActive || isSubagentChildSession(sessionId)) {
     disallowedTools.push('Task', 'Agent')
@@ -234,6 +250,7 @@ export function claudeBridgeArgs(sessionId: string, adapterId: string): readonly
       includeCloudComputer: cloudActive,
       includePeerWorkspace: peerWorkspaceActive,
       includeAgentRoles: agentRolesActive,
+      includeTerminal: terminalActive,
       includeConnectors: !!env.CODINGNS_CONNECTOR_TOKEN,
       includeCua: !!env.CODINGNS_CUA_TOKEN,
     }),
@@ -249,6 +266,7 @@ export function claudeAllowedBridgeTools(
     readonly includeCloudComputer?: boolean
     readonly includePeerWorkspace?: boolean
     readonly includeAgentRoles?: boolean
+    readonly includeTerminal?: boolean
     readonly includeConnectors?: boolean
     readonly includeCua?: boolean
   },
@@ -285,6 +303,11 @@ export function claudeAllowedBridgeTools(
       tools.push(`mcp__codingns__${name}`)
     }
   }
+  if (options?.includeTerminal) {
+    for (const name of ALL_TERMINAL_BRIDGE_TOOL_NAMES) {
+      tools.push(`mcp__codingns__${name}`)
+    }
+  }
   return tools.join(',')
 }
 
@@ -297,7 +320,8 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
-  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return undefined
+  const terminalActive = terminalBridgeActive(sessionId)
+  if (!subagentActive && !cloudActive && !peerWorkspaceActive && !agentRolesActive && !terminalActive && !connectorToken(sessionId) && !cuaToken(sessionId)) return undefined
   const parts: string[] = []
   if (connectorToken(sessionId)) parts.push(CONNECTOR_GUIDANCE)
   if (cuaToken(sessionId)) parts.push(CUA_GUIDANCE)
@@ -308,6 +332,7 @@ export function codexBridgeDeveloperInstructions(sessionId: string): string | un
     if (guidance !== undefined) parts.push(guidance)
   }
   if (agentRolesActive) parts.push(agentRolesGuidance('codingns.'))
+  if (terminalActive) parts.push(terminalGuidance('codingns.'))
   return parts.length > 0 ? parts.join(' ') : undefined
 }
 
@@ -570,9 +595,10 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
   const cloudActive = cloudComputerBridgeActive(sessionId)
   const peerWorkspaceActive = peerWorkspaceBridgeActive(sessionId)
   const agentRolesActive = agentRoleBridgeActive(sessionId)
+  const terminalActive = terminalBridgeActive(sessionId)
   const connector = connectorToken(sessionId)
   const cua = cuaToken(sessionId)
-  const sharedBridge = subagentActive || cloudActive || peerWorkspaceActive || agentRolesActive
+  const sharedBridge = subagentActive || cloudActive || peerWorkspaceActive || agentRolesActive || terminalActive
   if (runtime === undefined || (!sharedBridge && !connector && !cua) || sessionId.trim() === '') return undefined
   const child = subagentActive && isSubagentChildSession(sessionId)
   const team = subagentActive ? runtime.teamSession?.(sessionId) : undefined
@@ -581,6 +607,7 @@ function bridgeEnvironment(sessionId: string, adapterId: string): Record<string,
     ...(cloudActive ? { [CLOUD_COMPUTER_MARKER]: '1' } : {}),
     ...(peerWorkspaceActive ? { [PEER_WORKSPACE_MARKER]: '1' } : {}),
     ...(agentRolesActive ? { [AGENT_ROLES_MARKER]: '1' } : {}),
+    ...(terminalActive ? { [TERMINAL_MARKER]: '1' } : {}),
     ...(connector ? { CODINGNS_CONNECTOR_TOKEN: connector } : {}),
     ...(connector && adapterId === 'command-code' ? { CODINGNS_CONNECTOR_SCHEMAS: JSON.stringify(CONNECTOR_TOOLS) } : {}),
     ...(cua ? { CODINGNS_CUA_TOKEN: cua } : {}),
@@ -635,6 +662,14 @@ export function externalPeerWorkspacePromptReminder(sessionId: string, adapterId
     ? 'In this environment, the `peer_workspace_*` tools are exposed by the `codingns` MCP server: invoke them via `call_mcp_tool` with `ServerName: "codingns"` and `ToolName: "peer_workspace_list" | "peer_workspace_read" | "peer_workspace_write" | "peer_workspace_edit" | "peer_workspace_search" | "peer_workspace_git" | "peer_workspace_exec" | "peer_workspace_info"` (for example, to list the current directory, call `call_mcp_tool` with `ServerName: "codingns"`, `ToolName: "peer_workspace_list"`, `Arguments: {}`). NEVER run `run_command`, `read_file`, `write_file`, or `edit_file` against the local `cross-host-cwd` placeholder directory.'
     : 'NEVER run built-in local shell or filesystem tools against the local `cross-host-cwd` placeholder directory.'
   return `<system-reminder>\n${base}\n${extra}\n</system-reminder>`
+}
+
+/**
+ * 告诉外部 Agent：用户说"终端"时指的是 DSH 侧栏里的终端，应该用 terminal_* 而不是
+ * 去操作本机桌面上的 Terminal.app。
+ */
+export function terminalGuidance(prefix = ''): string {
+  return `When the user asks you to look at, check, or continue "the terminal", they mean the terminals open in the side panel of this DSH workspace: use \`${prefix}terminal_list\` to find them and \`${prefix}terminal_read\` to read their output. Do not use desktop or Computer Use tools to look for a Terminal app window. \`${prefix}terminal_write\` types into the user's visible terminal and is refused unless the user allowed writing in Terminal settings; read the terminal before writing, and never type passwords or one-time codes.`
 }
 
 export function agentRolesGuidance(prefix = ''): string {
