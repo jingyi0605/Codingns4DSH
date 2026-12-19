@@ -87,7 +87,7 @@ test('本地历史报告链接通过原生资源地址读取工作区外的真�
   assert.equal(sidebar.openResource, original)
 })
 
-test('通用入口按所属会话的最新真实目录规范，保留 POSIX 和未知会话路径', () => {
+test('通用入口使用最新会话目录，未知时仅规范明确的 Windows 盘符链接', () => {
   const remoteId = createVirtualSessionId('peer', 'remote-session')
   let byId: Record<string, { cwd: string }> = {}
   let remotePath = 'C:/remote'
@@ -106,12 +106,13 @@ test('通用入口按所属会话的最新真实目录规范，保留 POSIX 和�
   }
   const restore = installNativeSessionFileLinkRouting({ get: (name: string) => services[name] } as never)!
   const target = '/D:/develop/report.md'
-  const open = (id: string) => {
-    sidebar.openResource(sessionFileAddress(id as never, target))
+  const open = (id: string, path = target) => {
+    sidebar.openResource(sessionFileAddress(id as never, path))
     return parseFileAddress(opened)?.path
   }
   try {
-    assert.equal(open('local-session'), target, '未知会话不猜平台')
+    assert.equal(open('local-session'), target.slice(1), '会话目录未就绪时仍可打开明确的 Windows 盘符链接')
+    assert.equal(open('local-session', '/repo/report:12'), '/repo/report:12', '未知平台保留普通路径和冒号文件名')
     byId = { 'local-session': { cwd: 'D:/develop' }, posix: { cwd: '/repo' }, [remoteId]: { cwd: 'codingns-peer-host://workspace' } }
     assert.equal(open('local-session'), target.slice(1), '启动后新增的本地会话可以打开')
     assert.equal(open('posix'), target, '本机 Windows 不影响 POSIX 会话')

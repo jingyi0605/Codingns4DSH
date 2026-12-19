@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CodexAppServerDriver } from '../data/build/dist/host/cli-adapters/codex-driver.js'
-import { codexComputerUseLaunchSettings, piBridgeExtensionPath } from '../data/build/dist/host/cli-bridge/injections.js'
+import { codexComputerUseLaunchSettings, piBridgeArgs, piBridgeExtensionPath } from '../data/build/dist/host/cli-bridge/injections.js'
 import { createSubagentBridgeRuntime, setSubagentBridge } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
 import { CodingNsDshMessageProjector } from '../data/build/dist/host/cli-adapters/dsh-message-projector.js'
 import { GrokBuildDriver } from '../data/build/dist/host/cli-adapters/grok-driver.js'
@@ -68,7 +68,7 @@ test('三个 RPC 驱动按各自协议完成握手并转换文本事件', async 
     try {
       const chunks = []
       for await (const chunk of driver.executeTurn({ sessionId: 's1', messages: [], prompt: '你好' })) chunks.push(chunk)
-      const invocation = Driver === CodexAppServerDriver
+      const invocation = Driver === CodexAppServerDriver || Driver === PiAgentDriver
         ? windowsShellInvocation('fake-agent', expectedArgs)
         : { command: 'fake-agent', args: expectedArgs }
       assert.deepEqual(calls[0], [invocation.command, ...invocation.args])
@@ -1576,13 +1576,22 @@ test('Pi 同一 sessionId 跨轮复用 RPC 进程，并在 dispose 时统一回�
 })
 
 test('Pi 桥接参数与环境随会话启动，令牌变化后重启进程并保留恢复参数', async () => {
-  const launches: Array<{ args: string[]; env: Record<string, string | undefined> }> = []
+  const launches: Array<{ command: string; args: string[]; env: Record<string, string | undefined> }> = []
+  const assertLaunch = (index: number, sessionId: string, ...resume: string[]): void => {
+    const bridge = piBridgeArgs(sessionId)
+    assert.deepEqual(bridge.slice(0, 2), ['--extension', piBridgeExtensionPath()])
+    // Pi 在 Windows 上显式经过 cmd.exe，整个命令行是 /c 后的一个参数。
+    const expected = windowsShellInvocation('fake-pi', ['--mode', 'rpc', ...bridge, ...resume])
+    const launch = launches[index]!
+    assert.equal(launch.command, expected.command)
+    assert.deepEqual(launch.args, expected.args)
+  }
   let killed = 0
   const driver = new PiAgentDriver({
     binaries: ['fake-pi'],
     spawnSync: (() => ({ status: 0, stdout: 'pi 1.3.0', stderr: '' })) as never,
-    spawn: ((_command: string, args: string[], options: { env: Record<string, string | undefined> }) => {
-      launches.push({ args, env: options.env })
+    spawn: ((command: string, args: string[], options: { env: Record<string, string | undefined> }) => {
+      launches.push({ command, args, env: options.env })
       const stdout = new PassThrough()
       const stderr = new PassThrough()
       const stdin = { write(data: string): void {
@@ -1609,10 +1618,7 @@ test('Pi 桥接参数与环境随会话启动，令牌变化后重启进程并�
     await execute('pi-bridge', rawStoreRef)
     await execute('pi-bridge', rawStoreRef)
     assert.equal(launches.length, 1)
-    assert.deepEqual(launches[0]?.args.slice(0, 2), ['--mode', 'rpc'])
-    assert.equal(launches[0]?.args.includes('--extension'), true)
-    assert.equal(launches[0]?.args[launches[0]!.args.indexOf('--extension') + 1], piBridgeExtensionPath())
-    assert.equal(launches[0]?.args[launches[0]!.args.indexOf('--session') + 1], rawStoreRef)
+    assertLaunch(0, 'pi-bridge', '--session', rawStoreRef)
     assert.equal(launches[0]?.env.CODINGNS_BRIDGE_TOKEN, 'token-one')
     assert.equal(launches[0]?.env.CODINGNS_DSH_SESSION_ID, 'pi-bridge')
     assert.equal(launches[0]?.env.CODINGNS_ADAPTER_ID, 'pi')
@@ -1622,15 +1628,15 @@ test('Pi 桥接参数与环境随会话启动，令牌变化后重启进程并�
     assert.equal(launches.length, 2)
     assert.equal(killed, 1)
     assert.equal(launches[1]?.env.CODINGNS_BRIDGE_TOKEN, 'token-two')
-    assert.equal(launches[1]?.args[launches[1]!.args.indexOf('--session') + 1], rawStoreRef)
+    assertLaunch(1, 'pi-bridge', '--session', rawStoreRef)
 
     await execute('pi-generated-session')
     assert.equal(launches.length, 3)
-    assert.equal(launches[2]?.args.includes('--session-id'), false)
+    assertLaunch(2, 'pi-generated-session')
     setSubagentBridge(createSubagentBridgeRuntime({ baseUrl: 'http://127.0.0.1:45999', token: 'token-three' }))
     await execute('pi-generated-session')
     assert.equal(launches.length, 4)
-    assert.deepEqual(launches[3]?.args.slice(launches[3]!.args.indexOf('--session-id')), ['--session-id', 'provider-session'])
+    assertLaunch(3, 'pi-generated-session', '--session-id', 'provider-session')
     assert.equal(killed, 2)
   } finally {
     driver.dispose()
