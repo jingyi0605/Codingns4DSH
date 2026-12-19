@@ -11,6 +11,9 @@ import type { CodingNsWebTerminalInfo, TerminalOwnerScope } from '../../shared/c
 import { CodingNsTerminalService } from './terminal-service.js'
 import { TerminalProcessStore, validateProfile } from './terminal-process-store.js'
 
+/** Agent 可见的终端：origin 区分调试启动的受管进程和用户手动打开的侧栏终端。 */
+export type AgentVisibleTerminal = CodingNsWebTerminalInfo & { readonly origin: 'manual' | 'launch' }
+
 export interface TerminalProcessServiceOptions {
   readonly hostId: string
   readonly terminalService: CodingNsTerminalService
@@ -42,28 +45,32 @@ export class TerminalProcessService {
       .filter((terminal) => terminal.state === 'running' && runningIds.has(terminal.id))
   }
 
-  listWorkspaceTerminalsForSession(workspaceId: string, sessionId: string): readonly CodingNsWebTerminalInfo[] {
-    const instances = this.liveInstancesForSession(workspaceId, sessionId, true)
-    const terminals = new Map(this.options.terminalService.listWorkspace(this.options.hostId, workspaceId).map((terminal) => [terminal.id, terminal]))
-    return instances.flatMap((instance) => {
-      const info = terminals.get(instance.terminalId)
-      return info === undefined || info.state !== 'running' ? [] : [info]
+  /**
+   * Agent 在某个会话里能看到的终端：
+   * - launch：调试启动配置创建、且记录的所属会话就是该会话；
+   * - manual：用户在侧栏手动打开的终端（进程表里没有它的实例记录），按工作区共享，
+   *   与侧栏里同工作区各会话看到的终端一致。
+   * 属于其他会话的启动实例不会因为"没有归属"而被当作手动终端泄露出去。
+   */
+  listWorkspaceTerminalsForSession(workspaceId: string, sessionId: string): readonly AgentVisibleTerminal[] {
+    const launched = new Set(this.liveInstancesForSession(workspaceId, sessionId, true).map((instance) => instance.terminalId))
+    const managedIds = new Set(this.store.listInstances(workspaceId).map((instance) => instance.terminalId))
+    return this.options.terminalService.listWorkspace(this.options.hostId, workspaceId).flatMap((info): AgentVisibleTerminal[] => {
+      if (info.state !== 'running') return []
+      if (launched.has(info.id)) return [{ ...info, origin: 'launch' }]
+      return managedIds.has(info.id) ? [] : [{ ...info, origin: 'manual' }]
     })
   }
 
   async readSessionTerminalOutput(workspaceId: string, sessionId: string, terminalId: string, maxBytes = 16 * 1024): Promise<{ readonly text: string; readonly truncated: boolean }> {
-    const instance = this.requireLiveSessionInstance(workspaceId, sessionId, terminalId, true)
-    const identity = { hostId: this.options.hostId, workspaceId, dshSessionId: sessionId, terminalId: instance.terminalId }
-    return this.options.terminalService.readOutput(identity, maxBytes)
+    return this.options.terminalService.readOutput(this.requireSessionTerminalIdentity(workspaceId, sessionId, terminalId), maxBytes)
   }
 
   async writeSessionTerminalInput(workspaceId: string, sessionId: string, terminalId: string, data: string): Promise<void> {
     if (typeof data !== 'string' || data.length === 0 || Buffer.byteLength(data, 'utf8') > 16 * 1024) {
       throw new TypeError('终端输入必须为 1 到 16384 UTF-8 字节')
     }
-    const instance = this.requireLiveSessionInstance(workspaceId, sessionId, terminalId, true)
-    const identity = { hostId: this.options.hostId, workspaceId, dshSessionId: sessionId, terminalId: instance.terminalId }
-    await this.options.terminalService.writeInitialInput(identity, data)
+    await this.options.terminalService.writeInitialInput(this.requireSessionTerminalIdentity(workspaceId, sessionId, terminalId), data)
   }
 
   async readTerminalOutput(workspaceId: string, terminalId: string, maxBytes = 16 * 1024, dshSessionId?: string): Promise<{ readonly text: string; readonly truncated: boolean }> {
@@ -284,7 +291,9 @@ export class TerminalProcessService {
   }
 
   private liveInstancesForSession(workspaceId: string, sessionId: string, requireRecordedOwner = false): readonly TerminalProcessInstance[] {
-    if (this.options.resolveWorkspaceRoot(workspaceId) === null) throw new Error('工作区不可用')
+    // "按会话绑定"模式下终端归属 `session:<id>`，它没有工作区根目录；只允许会话访问自己的那一份。
+    const ownSessionScope = workspaceId === `session:${sessionId}`
+    if (!ownSessionScope && this.options.resolveWorkspaceRoot(workspaceId) === null) throw new Error('工作区不可用')
     return this.store.listInstances(workspaceId).filter((instance) => {
       if (instance.state !== 'running') return false
       const record = this.options.terminalService.getRecord({ hostId: this.options.hostId, workspaceId, terminalId: instance.terminalId })
@@ -293,10 +302,12 @@ export class TerminalProcessService {
     })
   }
 
-  private requireLiveSessionInstance(workspaceId: string, sessionId: string, terminalId: string, requireRecordedOwner = false): TerminalProcessInstance {
-    const matches = this.liveInstancesForSession(workspaceId, sessionId, requireRecordedOwner).filter((instance) => instance.terminalId === terminalId)
-    if (matches.length !== 1) throw new Error('终端实例不存在、未运行或不属于该会话')
-    return matches[0]!
+  private requireSessionTerminalIdentity(workspaceId: string, sessionId: string, terminalId: string): { readonly hostId: string; readonly workspaceId: string; readonly dshSessionId?: string; readonly terminalId: string } {
+    if (!this.listWorkspaceTerminalsForSession(workspaceId, sessionId).some((terminal) => terminal.id === terminalId)) {
+      throw new Error('终端实例不存在、未运行或不属于该会话')
+    }
+    const record = this.options.terminalService.getRecord({ hostId: this.options.hostId, workspaceId, terminalId })
+    return { hostId: this.options.hostId, workspaceId, ...(record?.dshSessionId === undefined ? {} : { dshSessionId: record.dshSessionId }), terminalId }
   }
 }
 

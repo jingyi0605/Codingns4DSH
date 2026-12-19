@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { CodingNsHostServices } from '../features/types.js'
+import { resolveTerminalAgentAccess, terminalAccessRefusal } from '../terminal/terminal-agent-access.js'
 import type { WorkspaceMcpTool } from './transport.js'
 import type { WorkspaceApprovalAdapter } from '../../dsh-capabilities/host/workspace-approval-adapter.js'
 import type { WorkspacePendingQuestionsAdapter } from '../../dsh-capabilities/host/workspace-pending-questions-adapter.js'
@@ -130,7 +131,7 @@ export const WORKSPACE_MCP_TOOL_DEFINITIONS = [
     sessionId: stringField('Existing session identifier.'),
     requestId: stringField('DSH-issued approval request ID from the session event log.'),
   }, ['sessionId', 'requestId']),
-  defineTool('terminal_list', 'List terminal metadata in a managed workspace.', {
+  defineTool('terminal_list', 'List running terminals the agent may see in a managed workspace: terminals the user opened in the side panel (origin=manual) and processes started from debug launch profiles (origin=launch). Access follows the user\'s terminal agent-access setting (none | read | write; default read).', {
     workspaceId: stringField('Managed workspace identifier.'),
     sessionId: stringField('Live session owning the terminal instances.'),
   }, ['workspaceId', 'sessionId']),
@@ -140,7 +141,7 @@ export const WORKSPACE_MCP_TOOL_DEFINITIONS = [
     terminalId: stringField('Running terminal identifier from terminal_list.'),
     limitBytes: integerField(1, MAX_TERMINAL_READ_BYTES, 'Maximum UTF-8 bytes to return.'),
   }, ['workspaceId', 'sessionId', 'terminalId']),
-  defineTool('terminal_write', 'Write bounded input through the existing terminal process service.', {
+  defineTool('terminal_write', 'Write bounded input to a listed terminal. Refused unless the user set terminal agent access to write (default read-only).', {
     workspaceId: stringField('Managed workspace identifier.'),
     sessionId: stringField('Live session owning the terminal instance.'),
     terminalId: stringField('Running terminal identifier from terminal_list.'),
@@ -703,10 +704,12 @@ function listTerminals(services: CodingNsHostServices, args: Readonly<Record<str
   const sessionId = requireId(args.sessionId, 'sessionId')
   const workspace = requireWorkspace(services, workspaceId)
   if (!workspace.sessionIds.includes(sessionId) || workspace.archivedSessionIds.includes(sessionId)) return unavailable('WORKSPACE_MCP_SESSION_UNAVAILABLE', 'The session is not available in this workspace.')
+  const denied = terminalAccessDenied(services, 'read')
+  if (denied !== undefined) return denied
   if (services.terminalProcesses === undefined) return unavailable('WORKSPACE_MCP_TERMINAL_LIST_UNAVAILABLE', 'The terminal process service is unavailable.')
   const instances = services.terminalProcesses.listWorkspaceTerminalsForSession(workspaceId, sessionId)
   return {
-    terminals: instances.slice(0, MAX_PAGE_SIZE).map((terminal) => ({ terminalId: terminal.id, dshSessionId: sessionId, state: terminal.state, title: terminal.title.slice(0, 120) })),
+    terminals: instances.slice(0, MAX_PAGE_SIZE).map((terminal) => ({ terminalId: terminal.id, dshSessionId: sessionId, state: terminal.state, title: terminal.title.slice(0, 120), origin: terminal.origin })),
     hasMore: instances.length > MAX_PAGE_SIZE,
   }
 }
@@ -718,6 +721,8 @@ async function readTerminal(services: CodingNsHostServices, args: Readonly<Recor
   const workspace = requireWorkspace(services, workspaceId)
   if (!workspace.sessionIds.includes(sessionId) || workspace.archivedSessionIds.includes(sessionId)) return unavailable('WORKSPACE_MCP_SESSION_UNAVAILABLE', 'The session is not available in this workspace.')
   const limitBytes = args.limitBytes === undefined ? 16 * 1024 : requireInteger(args.limitBytes, 1, MAX_TERMINAL_READ_BYTES, 'limitBytes')
+  const denied = terminalAccessDenied(services, 'read')
+  if (denied !== undefined) return denied
   const terminalProcesses = services.terminalProcesses
   if (terminalProcesses === undefined) {
     return unavailable('WORKSPACE_MCP_TERMINAL_READ_UNAVAILABLE', 'The scoped terminal output service is unavailable.')
@@ -744,6 +749,8 @@ async function writeTerminal(services: CodingNsHostServices, args: Readonly<Reco
   const workspace = requireWorkspace(services, workspaceId)
   if (!workspace.sessionIds.includes(sessionId) || workspace.archivedSessionIds.includes(sessionId)) return unavailable('WORKSPACE_MCP_SESSION_UNAVAILABLE', 'The session is not available in this workspace.')
   if (new TextEncoder().encode(data).byteLength > MAX_TERMINAL_INPUT_BYTES) return invalid('WORKSPACE_MCP_TERMINAL_INPUT_TOO_LARGE', 'Terminal input exceeds the allowed byte limit.')
+  const denied = terminalAccessDenied(services, 'write')
+  if (denied !== undefined) return denied
   const terminalProcesses = services.terminalProcesses
   if (terminalProcesses === undefined) {
     return unavailable('WORKSPACE_MCP_TERMINAL_WRITE_UNAVAILABLE', 'The scoped terminal input service is unavailable.')
@@ -754,6 +761,12 @@ async function writeTerminal(services: CodingNsHostServices, args: Readonly<Reco
   signal.throwIfAborted()
   await terminalProcesses.writeSessionTerminalInput(workspaceId, sessionId, terminalId, data)
   return { accepted: true, workspaceId, terminalId }
+}
+
+/** Returns a structured refusal when the owner's setting does not allow `needed`, otherwise undefined. */
+function terminalAccessDenied(services: CodingNsHostServices, needed: 'read' | 'write'): ReturnType<typeof unavailable> | undefined {
+  const refusal = terminalAccessRefusal(resolveTerminalAgentAccess(services.settings), needed)
+  return refusal === undefined ? undefined : unavailable(refusal.code, refusal.message)
 }
 
 function workspaceRows(services: CodingNsHostServices): readonly WorkspaceRecord[] {
