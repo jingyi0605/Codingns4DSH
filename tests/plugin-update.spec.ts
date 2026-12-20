@@ -316,6 +316,21 @@ test('owner and local network provenance are independent, with no payload overri
     assert.equal(isLocalUpdateRequest(request('127.0.0.1', 'https://remote.test')), false)
     assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined)), false)
     assert.equal(isLocalUpdateRequest(request('127.0.0.1', 'http://localhost:3080', { 'sec-fetch-site': 'cross-site' })), false)
+    const desktopCookie = 'dsh-desktop-session=V1StGXR8_Z5jdHi6B-myT_1234567890abcdefghijk'
+    const desktopOpts = { desktopHost: true, expectedPort: 43210 } as const
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie }), desktopOpts), true)
+    assert.equal(isLocalUpdateRequest(request('::1', undefined, { host: '[::1]:43210', cookie: desktopCookie }), desktopOpts), true)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie })), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie }), { desktopHost: true }), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:9999', cookie: desktopCookie }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1', cookie: desktopCookie }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie, authorization: 'Bearer tok' }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('192.168.1.2', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: 'evil.test:43210', cookie: desktopCookie }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: `dsh-session=web; ${desktopCookie}` }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie, 'sec-fetch-site': 'cross-site' }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', undefined, { host: '127.0.0.1:43210', cookie: desktopCookie, 'x-codingns-relayed': '1' }), desktopOpts), false)
+    assert.equal(isLocalUpdateRequest(request('127.0.0.1', 'http://localhost:3080', { 'x-codingns-relayed': '1' })), false)
   } finally { for (const dispose of resources.reverse()) await dispose() }
 })
 

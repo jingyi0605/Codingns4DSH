@@ -90,9 +90,11 @@ test('本地 DSH Web Provider 使用官方认证 URL 换取并复用 Cookie', as
     }
     if (url.endsWith('/api/plugins/manifest')) {
       assert.equal(headers.get('cookie'), 'dsh-auth-test=session-cookie')
+      assert.equal(headers.get('x-codingns-relayed'), '1')
       return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
     }
     assert.equal(headers.get('cookie'), 'dsh-auth-test=session-cookie')
+    assert.equal(headers.get('x-codingns-relayed'), '1')
     return new Response('<html><script src="/assets/app.js"></script></html>', { status: 200, headers: { 'content-type': 'text/html' } })
   }
   const provider = createLocalDshWebRuntimeProvider({

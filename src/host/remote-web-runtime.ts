@@ -344,6 +344,8 @@ export function createLocalDshWebRuntimeProvider(options: LocalDshWebRuntimeProv
     // Cookie 只允许由 Host 侧认证交换产生，不能让远端页面伪造或覆盖。
     if (sessionCookie !== undefined) headers.set('cookie', sessionCookie)
     else headers.delete('cookie')
+    // Explicitly tag relayed loopback forwards so local-only Host RPC guards never treat them as local.
+    headers.set('x-codingns-relayed', '1')
     return fetcher(`${baseUrl}${path}`, { ...init, headers })
   }
 

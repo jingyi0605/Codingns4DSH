@@ -160,7 +160,7 @@ export async function buildSessionCleanupCatalog(
     const workspaceId = ws?.id ?? null
     const workspaceTitle = ws?.title ?? null
 
-    const title = readFastSessionTitle(dshContext, sessionId, snap.header, cliRecord) ?? sessionId
+    const title = readFastSessionTitle(dshContext, sessionId, snap.header, cliRecord, liveSessions) ?? sessionId
     const createdAt = typeof snap.header.createdAt === 'number' && Number.isFinite(snap.header.createdAt)
       ? snap.header.createdAt
       : 0
@@ -303,20 +303,53 @@ function resolveRootAncestorId(
   return rootId
 }
 
+function extractTitleText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed !== '' ? trimmed : null
+  }
+  if (typeof value === 'object' && value !== null && typeof (value as { title?: unknown }).title === 'string') {
+    const trimmed = (value as { title: string }).title.trim()
+    return trimmed !== '' ? trimmed : null
+  }
+  return null
+}
+
 function readFastSessionTitle(
   dshContext: unknown,
   sessionId: string,
   header: DshSessionHeaderLike,
   cliRecord: CodingNsCliSessionRecord | undefined,
+  liveSessions?: { get?(id: string): unknown },
 ): string | null {
+  const sessionTitle = readService(dshContext, 'sessionTitle') as { get?(sessionOrId: unknown): unknown } | undefined
+  if (typeof sessionTitle?.get === 'function') {
+    const sessions = liveSessions ?? (readService(dshContext, 'sessions') as { get?(id: string): unknown } | undefined)
+    const liveSession = sessions?.get?.(sessionId)
+    if (liveSession !== undefined) {
+      try {
+        const liveTitle = extractTitleText(sessionTitle.get(liveSession))
+        if (liveTitle !== null) return liveTitle
+      } catch { /* ignore */ }
+    }
+  }
   const sessionProjections = readService(dshContext, 'sessionProjections') as {
-    getProjectionsFromCache?(header: DshSessionHeaderLike, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
+    getProjectionsFromCache?(
+      header: DshSessionHeaderLike,
+      keys?: readonly string[],
+      options?: { readonly acceptLowerFormatVersion?: boolean },
+    ): { readonly values?: Record<string, unknown> } | undefined
   } | undefined
   if (typeof sessionProjections?.getProjectionsFromCache === 'function') {
     try {
       const cached = sessionProjections.getProjectionsFromCache(header, ['title'])
-      const title = cached?.values?.title
-      if (typeof title === 'string' && title.trim() !== '') return title.trim()
+      const title = extractTitleText(cached?.values?.title)
+      if (title !== null) return title
+    } catch { /* ignore */ }
+    try {
+      const legacy = sessionProjections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+      const title = extractTitleText(legacy?.values?.title)
+      if (title !== null) return title
     } catch { /* ignore */ }
   }
   const projectionCache = readService(dshContext, 'sessionProjectionCache') as {
@@ -325,19 +358,14 @@ function readFastSessionTitle(
   if (typeof projectionCache?.cachedSnapshot === 'function') {
     try {
       const cached = projectionCache.cachedSnapshot(header, ['title'])
-      const title = cached?.values?.title
-      if (typeof title === 'string' && title.trim() !== '') return title.trim()
+      const title = extractTitleText(cached?.values?.title)
+      if (title !== null) return title
     } catch { /* ignore */ }
   }
-  const sessionTitle = readService(dshContext, 'sessionTitle') as { get?(id: string): unknown } | undefined
   if (typeof sessionTitle?.get === 'function') {
     try {
-      const value = sessionTitle.get(sessionId)
-      if (typeof value === 'string' && value.trim() !== '') return value.trim()
-      if (typeof value === 'object' && value !== null && typeof (value as { title?: unknown }).title === 'string') {
-        const title = (value as { title: string }).title.trim()
-        if (title !== '') return title
-      }
+      const fallbackTitle = extractTitleText(sessionTitle.get(sessionId))
+      if (fallbackTitle !== null) return fallbackTitle
     } catch { /* ignore */ }
   }
   if (cliRecord?.title && cliRecord.title.trim() !== '') return cliRecord.title.trim()
