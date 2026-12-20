@@ -28,6 +28,7 @@ export interface PeerHostVirtualSessionSummary {
   readonly agentAvailable: boolean
   readonly sessionId: string
   readonly updatedAt: number
+  readonly archivedAt?: number
   readonly running: boolean
   readonly blank: boolean
   readonly cwd?: string
@@ -288,6 +289,7 @@ function projectSession(
     agentAvailable: available,
     sessionId: virtualSessionId,
     updatedAt: session.updatedAt,
+    ...(session.archivedAt === undefined ? {} : { archivedAt: session.archivedAt }),
     running: available && (session.status === 'running' || session.status === 'active'),
     // 旧缓存摘要没有 blank 时按正式会话兼容；原生远端摘要会提供真实值。
     blank: session.blank === true,
@@ -346,6 +348,7 @@ function sameSessions(previous: readonly PeerHostVirtualSessionSummary[], next: 
       && session.sessionId === candidate.sessionId
       && session.agentAvailable === candidate.agentAvailable
       && session.updatedAt === candidate.updatedAt
+      && session.archivedAt === candidate.archivedAt
       && session.running === candidate.running
       && session.blank === candidate.blank
       && session.cwd === candidate.cwd

@@ -113,6 +113,8 @@ export interface PeerHostSessionRecord {
   /** 来自真实执行状态的证明；不能把导航层默认 idle 当作完成证明。 */
   readonly activity?: 'running' | 'idle' | 'unknown'
   readonly updatedAt: number
+  /** 远端 Host 记录的精确归档时间戳（毫秒）；旧 Host 或历史未记录归档时缺省。 */
+  readonly archivedAt?: number
   /** DSH 原生会话是否仍处于待首条消息的临时状态。 */
   readonly blank: boolean
   /** 远端 CodingNS CLI 会话绑定的适配器；旧 Host 未提供时保持缺省。 */

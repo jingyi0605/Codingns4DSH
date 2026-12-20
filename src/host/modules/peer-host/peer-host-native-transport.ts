@@ -31,7 +31,7 @@ export interface PeerHostNativeTransportRequest {
 /** 通过同一 HTTP 白名单读取目标 Host 的 CodingNS 私有 RPC。 */
 export interface PeerHostCliTransportRequest {
   readonly scope: HostScope
-  readonly endpoint: 'cli/session/adapter-map'
+  readonly endpoint: 'cli/session/adapter-map' | 'archiveTimestamps/list'
   readonly payload?: unknown
   readonly signal?: AbortSignal
 }

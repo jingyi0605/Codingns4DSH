@@ -7,6 +7,7 @@ export interface AggregateSessionSource {
   readonly status: string
   readonly activity?: 'running' | 'idle' | 'unknown'
   readonly updatedAt: number
+  readonly archivedAt?: number
   /** DSH 原生会话是否仍处于待首条消息的临时状态。 */
   readonly blank: boolean
   readonly adapterId?: string
@@ -161,6 +162,7 @@ function toSessionRecord(
     status: session.status,
     ...(session.activity === undefined ? {} : { activity: session.activity }),
     updatedAt: session.updatedAt,
+    ...(session.archivedAt === undefined ? {} : { archivedAt: session.archivedAt }),
     // 旧摘要 source 可能没有该字段；缺省按正式会话兼容，远端原生 source 会提供真实值。
     blank: session.blank === true,
     ...(session.adapterId === undefined ? {} : { adapterId: session.adapterId }),

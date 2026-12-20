@@ -11,8 +11,8 @@ import type { AggregateSessionSource, AggregateWorkspaceSource, PeerHostWorkspac
 export interface PeerHostRemoteSummaryTransport {
   rpc(request: { readonly scope: HostScope; readonly method: 'session/list'; readonly payload?: unknown; readonly signal?: AbortSignal }): Promise<unknown>
   stream(request: { readonly scope: HostScope; readonly method: 'workspace/follow'; readonly payload?: unknown; readonly signal?: AbortSignal }): AsyncIterable<unknown>
-  /** 读取目标 Host 的 CodingNS 私有摘要；失败时只丢失适配器标签，不影响会话导航。 */
-  cli?(request: { readonly scope: HostScope; readonly endpoint: 'cli/session/adapter-map'; readonly payload?: unknown; readonly signal?: AbortSignal }): Promise<unknown>
+  /** 读取目标 Host 的 CodingNS 私有摘要；失败时只丢失适配器标签或归档时间，不影响会话导航。 */
+  cli?(request: { readonly scope: HostScope; readonly endpoint: 'cli/session/adapter-map' | 'archiveTimestamps/list'; readonly payload?: unknown; readonly signal?: AbortSignal }): Promise<unknown>
 }
 
 interface WorkspaceBaseline {
@@ -53,7 +53,10 @@ export function createPeerHostRemoteSummarySource(input: {
         }),
         readAdapterMap(input.transport, input.scope, signal),
       ])
-      return buildRemoteSummary(baseline, sessions, visible, adapterMap)
+      const archiveTimestamps = baseline.archivedSessionIds.length > 0
+        ? await readArchiveTimestamps(input.transport, input.scope, signal)
+        : new Map<string, number>()
+      return buildRemoteSummary(baseline, sessions, visible, adapterMap, archiveTimestamps)
     },
   }
 }
@@ -123,6 +126,7 @@ function buildRemoteSummary(
   sessions: readonly Record<string, unknown>[],
   visibleWorkspaceIds: ReadonlySet<string> | null,
   adapterMap: ReadonlyMap<string, string>,
+  archiveTimestamps: ReadonlyMap<string, number>,
 ): readonly AggregateWorkspaceSource[] {
   const sessionsById = new Map<string, Record<string, unknown>>()
   for (const session of sessions) {
@@ -151,7 +155,8 @@ function buildRemoteSummary(
     const subagentSessions: AggregateSessionSource[] = []
     for (const sessionId of collectWorkspaceSessionIds(readStringList(value?.sessionIds), childrenByParent)) {
       const session = sessionsById.get(sessionId) ?? null
-      const entry = toRemoteSessionSource(sessionId, session, adapterMap)
+      const archivedAt = archived.has(sessionId) ? archiveTimestamps.get(sessionId) : undefined
+      const entry = toRemoteSessionSource(sessionId, session, adapterMap, archivedAt)
       if (session?.origin === 'subagent') subagentSessions.push(entry)
       else if (archived.has(sessionId)) archivedSessions.push(entry)
       else visible.push(entry)
@@ -169,10 +174,17 @@ function buildRemoteSummary(
 }
 
 /** 原生行只摘取摘要元数据，普通会话与子会话共用同一个投影入口。 */
-function toRemoteSessionSource(sessionId: string, session: Record<string, unknown> | null, adapterMap: ReadonlyMap<string, string>): AggregateSessionSource {
+function toRemoteSessionSource(
+  sessionId: string,
+  session: Record<string, unknown> | null,
+  adapterMap: ReadonlyMap<string, string>,
+  recordedArchivedAt?: number,
+): AggregateSessionSource {
   const titleProjection = readSessionTitleProjection(session)
   const adapterId = readString(session, ['adapterId']) ?? adapterMap.get(sessionId)
   const parentSessionId = readString(session, ['parentSessionId'])
+  const nativeArchivedAt = readPositiveTime(session?.archivedAt)
+  const archivedAt = nativeArchivedAt ?? recordedArchivedAt
   return {
     sessionId,
     blank: session?.blank === true,
@@ -181,6 +193,7 @@ function toRemoteSessionSource(sessionId: string, session: Record<string, unknow
     status: readRemoteSessionStatus(session),
     activity: readRemoteSessionActivity(session),
     updatedAt: readTime(session),
+    ...(archivedAt === undefined ? {} : { archivedAt }),
     ...(adapterId === undefined ? {} : { adapterId }),
     ...(session?.origin === 'subagent' || session?.origin === 'side' || session?.origin === 'rewind' ? { origin: session.origin } : {}),
     ...(parentSessionId === null ? {} : { parentSessionId }),
@@ -283,6 +296,32 @@ function readString(value: Record<string, unknown> | null, keys: readonly string
     if (typeof candidate === 'string' && candidate.trim() !== '') return candidate.trim()
   }
   return null
+}
+
+async function readArchiveTimestamps(
+  transport: PeerHostRemoteSummaryTransport,
+  scope: HostScope,
+  signal: AbortSignal | undefined,
+): Promise<ReadonlyMap<string, number>> {
+  if (transport.cli === undefined) return new Map()
+  try {
+    const value = await transport.cli({ scope, endpoint: 'archiveTimestamps/list', payload: {}, ...(signal === undefined ? {} : { signal }) })
+    const envelope = asRecord(value)
+    const raw = envelope?.ok === true ? asRecord(envelope.value) : envelope
+    if (raw === null) return new Map()
+    const result = new Map<string, number>()
+    for (const [sessionId, timestamp] of Object.entries(raw)) {
+      const normalized = readPositiveTime(timestamp)
+      if (sessionId.trim() !== '' && normalized !== undefined) result.set(sessionId.trim(), normalized)
+    }
+    return result
+  } catch {
+    return new Map()
+  }
+}
+
+function readPositiveTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined
 }
 
 function readTime(value: Record<string, unknown> | null): number {

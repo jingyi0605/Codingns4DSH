@@ -849,6 +849,32 @@ export function createPeerHostPageTransport(
     }
     return { ...localEnvelope, value: rows }
   }
+  const mergeRemoteArchiveTimestamps = async (localResult: unknown, signal?: AbortSignal): Promise<unknown> => {
+    const localEnvelope = asRecord(localResult)
+    const localValue = localEnvelope?.ok === true ? asRecord(localEnvelope.value) : null
+    if (localEnvelope === null || localValue === null) return localResult
+    const merged: Record<string, number> = {}
+    for (const [sessionId, ts] of Object.entries(localValue)) {
+      if (sessionId.trim() !== '' && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        merged[sessionId.trim()] = Math.trunc(ts)
+      }
+    }
+    for (const [targetHostId, scope] of remoteHostScopes) {
+      try {
+        const remoteEnvelope = asRecord(await remotePluginRpc(scope, 'archiveTimestamps/list', {}, signal))
+        const remoteValue = remoteEnvelope?.ok === true ? asRecord(remoteEnvelope.value) : null
+        if (remoteValue === null) continue
+        for (const [sessionId, ts] of Object.entries(remoteValue)) {
+          if (sessionId.trim() !== '' && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+            merged[createVirtualSessionId(targetHostId, sessionId.trim())] = Math.trunc(ts)
+          }
+        }
+      } catch {
+        // 旧版目标 Host 没有归档时间端点时保留本机结果，不影响远端会话展示。
+      }
+    }
+    return { ...localEnvelope, value: merged }
+  }
   const openRemoteStream = (method: string, payload: unknown, scope: HostScope, signal?: AbortSignal): AsyncIterable<unknown> => (async function* () {
     const opened = asRecord(await codingNsCall('peerHost/nativeStream', { method, payload, scope }, signal))
     const streamId = typeof opened?.streamId === 'string' ? opened.streamId : ''
@@ -977,6 +1003,9 @@ export function createPeerHostPageTransport(
       const endpoint = peerHostPluginEndpoint(channel, method)
       if (endpoint === 'cli/session/adapter-map') {
         return await mergeRemoteAdapterMap(await request(channel, method, body, signal), signal) as TResponse
+      }
+      if (endpoint === 'archiveTimestamps/list') {
+        return await mergeRemoteArchiveTimestamps(await request(channel, method, body, signal), signal) as TResponse
       }
       if (endpoint !== undefined) {
         const pluginPlane = classifyPeerHostPlane('/codingns', endpoint)
@@ -1429,7 +1458,7 @@ export function createPeerHostPageTransport(
 function peerHostPluginEndpoint(channel: string, method: string): string | undefined {
   const endpoint = channel === '/codingns' ? method
     : channel === '/api' && method.startsWith('codingns/') ? method.slice('codingns/'.length) : ''
-  return endpoint.startsWith('cli/') || endpoint.startsWith('git/') || endpoint.startsWith('debug/') || endpoint.startsWith('fileManagement/') || endpoint === 'terminal/status' ? endpoint : undefined
+  return endpoint.startsWith('cli/') || endpoint.startsWith('git/') || endpoint.startsWith('debug/') || endpoint.startsWith('fileManagement/') || endpoint === 'terminal/status' || endpoint === 'archiveTimestamps/list' ? endpoint : undefined
 }
 
 function isUserQuestionsMethod(method: string): boolean {
@@ -1532,7 +1561,7 @@ export function installPeerHostConnectionRouting(options: {
     && options.matchesScope(payload, endpoint)
   const isPeerPlugin = (channel: string, endpoint: string, payload: unknown): boolean => {
     const pluginEndpoint = peerHostPluginEndpoint(channel, endpoint)
-    return pluginEndpoint !== undefined && (pluginEndpoint === 'cli/session/adapter-map' || options.matchesScope(payload, endpoint))
+    return pluginEndpoint !== undefined && (pluginEndpoint === 'cli/session/adapter-map' || pluginEndpoint === 'archiveTimestamps/list' || options.matchesScope(payload, endpoint))
   }
 
   rpc.call = async (channel: string, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<unknown> => {
