@@ -111,7 +111,8 @@ test('子会话与后代进入状态基线和适配器路由，但不进入侧�
     }
     assert.deepEqual(calls.map(call => call.payload.scope.targetHostId), ['peer-a', 'peer-a', 'peer-b', 'peer-b'])
     transport.setAggregate([])
-    assert.equal(transport.matchesScope({ sessionId: a }, 'cli/session/get'), false)
+    // An unresolved virtual session remains owned by PeerHost so it cannot silently fall back to the local Gateway.
+    assert.equal(transport.matchesScope({ sessionId: a }, 'cli/session/get'), true)
   } finally { transport.dispose(); globalThis.fetch = previousFetch }
 })
 

@@ -542,6 +542,9 @@ class FakeDocument {
     this.body.appendChild(root)
   }
   createElement(tagName) { return new FakeElement(tagName) }
+  getElementById(id) {
+    return this.documentElement.querySelectorAll('[id="' + id + '"]')[0] ?? null
+  }
   querySelector(selector) { return this.documentElement.querySelector(selector) }
   querySelectorAll(selector) { return this.documentElement.querySelectorAll(selector) }
 }
