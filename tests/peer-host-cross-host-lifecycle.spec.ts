@@ -28,6 +28,7 @@ function createFakeNativeDispatch(prefix: string): DshNativeDispatch {
   return {
     async rpc(method, payload) {
       if (method === 'session/list') return { items: [...live].map((sessionId) => ({ sessionId })) }
+      if (method === 'cli/session/adapter-map') return [...live].map((sessionId) => ({ sessionId, adapterId: 'antigravity' }))
       if (method === 'workspace/create') {
         throw new Error('Cross-host agent session creation must not register scratch workspaces in DSH workspaceRegistry')
       }
@@ -179,6 +180,9 @@ test('CrossHostCoordinator orchestrates all 3 N-to-M topologies, persists bindin
     assert.equal(b1.workspaceHostId, peer1.id)
     assert.equal(b1.agentHostId, 'local')
     await access(join(b1.agentScratchCwd, '.codingns-remote-workspace.txt'))
+
+    const b1Live = (await coordinator.listBindings()).find((item) => item.bindingId === b1.bindingId)
+    assert.equal(b1Live?.sessionAdapterId, 'antigravity')
 
     // Local Agent directly executes peer_workspace_read on Peer1!
     const directRead = await localAgentRuntime.executeToolForSession({

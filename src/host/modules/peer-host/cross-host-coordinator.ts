@@ -36,6 +36,7 @@ export interface CrossHostCoordinatorOptions {
   readonly agentRuntime: CrossHostAgentRuntime
   readonly toolExecutor: PeerWorkspaceToolExecutor
   readonly resolveLocalWorkspaceRoot: (workspaceId: string) => string | null | undefined
+  readonly readLocalAdapterMap?: (signal?: AbortSignal) => Promise<unknown>
   readonly dshNativeDispatch?: DshNativeDispatch
   readonly now?: () => number
   readonly relayPullWaitMs?: number
@@ -107,32 +108,120 @@ export class CrossHostCoordinator {
     this.options.agentRuntime.dispose()
   }
 
-  async listBindings(signal?: AbortSignal): Promise<readonly CrossHostSessionBinding[]> {
+  async listBindings(signal?: AbortSignal, includePeerHosts = false): Promise<readonly CrossHostSessionBinding[]> {
     const bindings = await this.options.bindingStore.list()
+    const localMetadata = includePeerHosts || bindings.some((binding) => binding.agentHostId === 'local')
+      ? await this.fetchLocalSessionMetadata(signal)
+      : new Map<string, RemoteSessionMetadata>()
+    const hydrated = await this.hydrateBindings(bindings, signal, localMetadata)
+    if (!includePeerHosts) return hydrated
+
+    const peers = (await this.options.store.list())
+      .filter((peer) => peer.status !== 'disabled' && peer.status !== 'identity_changed')
+    await Promise.all([
+      this.options.agentRuntime.load(),
+      this.options.anchorStore.load(),
+    ])
+    const knownPeerHostIds = new Set(peers.map((peer) => peer.id))
+    const localAgentSessionIds = new Set<string>([
+      ...localMetadata.keys(),
+      ...this.options.agentRuntime.listSessions().map((meta) => meta.sessionId),
+    ])
+    const localAnchorSessionIds = new Set<string>(this.options.anchorStore.listAnchorSessionIds())
+    const isLocalWorkspace = (workspaceId: string): boolean => {
+      const root = this.options.resolveLocalWorkspaceRoot(workspaceId)
+      return typeof root === 'string' && root.trim() !== ''
+    }
+    const remoteBindings = await Promise.all(peers.map(async (peer) => {
+      try {
+        const timeout = AbortSignal.timeout(2_500)
+        const peerSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+        const response = await this.callPeerHostRpc<{ readonly bindings?: readonly unknown[] }>(
+          peer.id,
+          'peerHost/listCrossHostBindings',
+          { includePeers: false },
+          peerSignal,
+        )
+        if (!Array.isArray(response?.bindings)) return []
+        return response.bindings.flatMap((raw) => {
+          const binding = readCrossHostBinding(raw)
+          if (binding === null) return []
+          const normalized = normalizePeerBinding(binding, peer.id, this.options.localHostId, {
+            knownPeerHostIds,
+            localAgentSessionIds,
+            localAnchorSessionIds,
+            isLocalWorkspace,
+          })
+          const agentRoutable = normalized.agentHostId === 'local' || knownPeerHostIds.has(normalized.agentHostId)
+          const workspaceRoutable = normalized.workspaceHostId === 'local' || knownPeerHostIds.has(normalized.workspaceHostId)
+          if (!agentRoutable || !workspaceRoutable) return []
+          return [normalized.agentHostId === 'local' ? applySessionMetadata(normalized, localMetadata.get(normalized.agentSessionId)) : normalized]
+        })
+      } catch {
+        // The local bindings remain useful when a peer is temporarily unavailable.
+        return []
+      }
+    }))
+    const merged = [...hydrated, ...remoteBindings.flat()]
+    const seen = new Set<string>()
+    return merged.filter((binding) => {
+      const key = `${binding.bindingId}\0${binding.uiSessionId}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }
+
+  private async hydrateBindings(
+    bindings: readonly CrossHostSessionBinding[],
+    signal?: AbortSignal,
+    localMetadataOverride?: Map<string, RemoteSessionMetadata>,
+  ): Promise<readonly CrossHostSessionBinding[]> {
     if (bindings.length === 0) return bindings
     const remoteAgentHosts = [...new Set(bindings.filter((b) => b.agentHostId !== 'local').map((b) => b.agentHostId))]
-    if (remoteAgentHosts.length === 0) return bindings
 
     const metadataByHost = new Map<string, Map<string, RemoteSessionMetadata>>()
     await Promise.all(remoteAgentHosts.map(async (agentHostId) => {
       const meta = await this.fetchRemoteSessionMetadata(agentHostId, signal)
       if (meta.size > 0) metadataByHost.set(agentHostId, meta)
     }))
-    if (metadataByHost.size === 0) return bindings
+    const localMetadata = localMetadataOverride
+      ?? (bindings.some((binding) => binding.agentHostId === 'local')
+        ? await this.fetchLocalSessionMetadata(signal)
+        : new Map<string, RemoteSessionMetadata>())
+    if (metadataByHost.size === 0 && localMetadata.size === 0) return bindings
 
     return bindings.map((binding) => {
-      if (binding.agentHostId === 'local') return binding
-      const live = metadataByHost.get(binding.agentHostId)?.get(binding.agentSessionId)
-      if (live === undefined) return binding
-      return {
-        ...binding,
-        ...(live.title === undefined ? {} : { sessionTitle: live.title }),
-        ...(live.updatedAt === undefined ? {} : { sessionUpdatedAt: live.updatedAt }),
-        ...(live.running === undefined ? {} : { sessionRunning: live.running }),
-        ...(live.blank === undefined ? {} : { sessionBlank: live.blank }),
-        ...(live.adapterId === undefined ? {} : { sessionAdapterId: live.adapterId }),
-      }
+      const live = binding.agentHostId === 'local'
+        ? localMetadata.get(binding.agentSessionId)
+        : metadataByHost.get(binding.agentHostId)?.get(binding.agentSessionId)
+      return applySessionMetadata(binding, live)
     })
+  }
+
+  private async fetchLocalSessionMetadata(signal?: AbortSignal): Promise<Map<string, RemoteSessionMetadata>> {
+    if (this.options.dshNativeDispatch === undefined && this.options.readLocalAdapterMap === undefined) return new Map()
+    try {
+      // `session/list` does not consistently include the adapter selected for a
+      // session.  The persisted CLI adapter index is authoritative for this
+      // relationship, just as it is when the same Host is queried remotely.
+      // Read both snapshots together so local-agent bindings keep their AGY (or
+      // other external Agent) identity when projected by a peer Host.
+      const [value, adapterValue] = await Promise.all([
+        this.options.dshNativeDispatch === undefined
+          ? Promise.resolve(undefined)
+          : this.options.dshNativeDispatch.rpc('session/list', { args: { _request: {} } }, signal).catch(() => undefined),
+        this.options.readLocalAdapterMap !== undefined
+          ? this.options.readLocalAdapterMap(signal).catch(() => undefined)
+          : this.options.dshNativeDispatch === undefined
+            ? Promise.resolve(undefined)
+            : this.options.dshNativeDispatch.rpc('cli/session/adapter-map', {}, signal).catch(() => undefined),
+      ])
+      const items = asRecord(value)?.items
+      return readSessionMetadata(items, readAdapterMap(adapterValue))
+    } catch {
+      return new Map()
+    }
   }
 
   /**
@@ -526,9 +615,8 @@ export class CrossHostCoordinator {
     agentHostId: string,
     signal?: AbortSignal,
   ): Promise<Map<string, RemoteSessionMetadata>> {
-    const result = new Map<string, RemoteSessionMetadata>()
     const record = await this.options.store.get(agentHostId).catch(() => null)
-    if (record === null || record.status === 'disabled') return result
+    if (record === null || record.status === 'disabled') return new Map()
     const scope: HostScope = {
       hostId: this.options.localHostId,
       targetHostId: agentHostId,
@@ -563,43 +651,7 @@ export class CrossHostCoordinator {
       }).then((res) => readNativeRpcEnvelope(res.body)).catch(() => undefined),
     ])
 
-    const adapterBySession = new Map<string, string>()
-    if (Array.isArray(adapterRes)) {
-      for (const raw of adapterRes) {
-        const row = asRecord(raw)
-        const sessionId = typeof row?.sessionId === 'string' ? row.sessionId : ''
-        const adapterId = typeof row?.adapterId === 'string' ? row.adapterId : ''
-        if (sessionId !== '' && adapterId !== '') adapterBySession.set(sessionId, adapterId)
-      }
-    }
-
-    const items = asRecord(listRes)?.items
-    if (Array.isArray(items)) {
-      for (const raw of items) {
-        const item = asRecord(raw)
-        const sessionId = typeof item?.sessionId === 'string' ? item.sessionId : typeof item?.id === 'string' ? item.id : ''
-        if (sessionId === '') continue
-        const projectionsValues = asRecord(asRecord(item?.projections)?.values)
-        const rawTitle = projectionsValues?.title ?? item?.title
-        const title = typeof rawTitle === 'string' ? rawTitle : rawTitle === null ? null : undefined
-        const updatedAt = typeof item?.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined
-        const running = typeof item?.running === 'boolean' ? item.running : undefined
-        const blank = typeof item?.blank === 'boolean' ? item.blank : undefined
-        const adapterId = adapterBySession.get(sessionId)
-        result.set(sessionId, {
-          ...(title === undefined ? {} : { title }),
-          ...(updatedAt === undefined ? {} : { updatedAt }),
-          ...(running === undefined ? {} : { running }),
-          ...(blank === undefined ? {} : { blank }),
-          ...(adapterId === undefined ? {} : { adapterId }),
-        })
-      }
-    } else if (adapterBySession.size > 0) {
-      for (const [sessionId, adapterId] of adapterBySession) {
-        result.set(sessionId, { adapterId })
-      }
-    }
-    return result
+    return readSessionMetadata(asRecord(listRes)?.items, readAdapterMap(adapterRes))
   }
 
   private async discardBlankSessionBestEffort(
@@ -649,6 +701,162 @@ interface RemoteSessionMetadata {
   readonly running?: boolean
   readonly blank?: boolean
   readonly adapterId?: string
+}
+
+function readSessionMetadata(
+  items: unknown,
+  adapterBySession: ReadonlyMap<string, string> = new Map(),
+): Map<string, RemoteSessionMetadata> {
+  const result = new Map<string, RemoteSessionMetadata>()
+  if (Array.isArray(items)) {
+    for (const raw of items) {
+      const item = asRecord(raw)
+      const sessionId = typeof item?.sessionId === 'string' ? item.sessionId : typeof item?.id === 'string' ? item.id : ''
+      if (sessionId === '') continue
+      const projectionsValues = asRecord(asRecord(item?.projections)?.values)
+      const projectionValues = asRecord(item?.projectionValues)
+      const rawTitle = projectionsValues?.title ?? projectionValues?.title ?? item?.displayTitle ?? item?.title
+      const title = typeof rawTitle === 'string' ? rawTitle : rawTitle === null ? null : undefined
+      const updatedAt = typeof item?.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined
+      const running = typeof item?.running === 'boolean' ? item.running : undefined
+      const blank = typeof item?.blank === 'boolean' ? item.blank : undefined
+      const adapterId = adapterBySession.get(sessionId)
+      result.set(sessionId, {
+        ...(title === undefined ? {} : { title }),
+        ...(updatedAt === undefined ? {} : { updatedAt }),
+        ...(running === undefined ? {} : { running }),
+        ...(blank === undefined ? {} : { blank }),
+        ...(adapterId === undefined ? {} : { adapterId }),
+      })
+    }
+  } else {
+    for (const [sessionId, adapterId] of adapterBySession) result.set(sessionId, { adapterId })
+  }
+  return result
+}
+
+function readAdapterMap(value: unknown): Map<string, string> {
+  const result = new Map<string, string>()
+  if (!Array.isArray(value)) return result
+  for (const raw of value) {
+    const row = asRecord(raw)
+    const sessionId = typeof row?.sessionId === 'string' ? row.sessionId : ''
+    const adapterId = typeof row?.adapterId === 'string' ? row.adapterId : ''
+    if (sessionId !== '' && adapterId !== '') result.set(sessionId, adapterId)
+  }
+  return result
+}
+
+/** Read only the routing metadata needed to merge a peer's binding snapshot. */
+function readCrossHostBinding(value: unknown): CrossHostSessionBinding | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const text = (key: string): string | null => typeof record[key] === 'string' && (record[key] as string).trim() !== '' ? (record[key] as string).trim() : null
+  const number = (key: string): number | null => typeof record[key] === 'number' && Number.isFinite(record[key]) ? record[key] as number : null
+  const bindingId = text('bindingId')
+  const agentHostId = text('agentHostId')
+  const agentSessionId = text('agentSessionId')
+  const agentScratchWorkspaceId = typeof record.agentScratchWorkspaceId === 'string' ? record.agentScratchWorkspaceId : null
+  const agentScratchCwd = typeof record.agentScratchCwd === 'string' ? record.agentScratchCwd : null
+  const uiSessionId = text('uiSessionId')
+  const workspaceHostId = text('workspaceHostId')
+  const workspaceId = text('workspaceId')
+  const workspacePath = typeof record.workspacePath === 'string' ? record.workspacePath : null
+  const workspacePlatform = text('workspacePlatform')
+  const workspaceAnchorSessionId = text('workspaceAnchorSessionId')
+  const createdAt = number('createdAt')
+  const updatedAt = number('updatedAt')
+  if (
+    bindingId === null || agentHostId === null || agentSessionId === null
+    || agentScratchWorkspaceId === null || agentScratchCwd === null || uiSessionId === null
+    || workspaceHostId === null || workspaceId === null || workspacePath === null
+    || workspacePlatform === null || workspaceAnchorSessionId === null
+    || createdAt === null || updatedAt === null
+  ) return null
+  return {
+    bindingId,
+    agentHostId,
+    agentSessionId,
+    agentScratchWorkspaceId,
+    agentScratchCwd,
+    uiSessionId,
+    workspaceHostId,
+    workspaceId,
+    workspacePath,
+    workspacePlatform: workspacePlatform as CrossHostWorkspacePlatform,
+    workspaceAnchorSessionId,
+    ...(typeof record.archived === 'boolean' ? { archived: record.archived } : {}),
+    ...(typeof record.sessionTitle === 'string' || record.sessionTitle === null ? { sessionTitle: record.sessionTitle } : {}),
+    ...(typeof record.sessionUpdatedAt === 'number' && Number.isFinite(record.sessionUpdatedAt) ? { sessionUpdatedAt: record.sessionUpdatedAt } : {}),
+    ...(typeof record.sessionRunning === 'boolean' ? { sessionRunning: record.sessionRunning } : {}),
+    ...(typeof record.sessionBlank === 'boolean' ? { sessionBlank: record.sessionBlank } : {}),
+    ...(typeof record.sessionAdapterId === 'string' ? { sessionAdapterId: record.sessionAdapterId } : {}),
+    createdAt,
+    updatedAt,
+  }
+}
+
+function applySessionMetadata(
+  binding: CrossHostSessionBinding,
+  live: RemoteSessionMetadata | undefined,
+): CrossHostSessionBinding {
+  if (live === undefined) return binding
+  return {
+    ...binding,
+    ...(live.title === undefined ? {} : { sessionTitle: live.title }),
+    ...(live.updatedAt === undefined ? {} : { sessionUpdatedAt: live.updatedAt }),
+    ...(live.running === undefined ? {} : { sessionRunning: live.running }),
+    ...(live.blank === undefined ? {} : { sessionBlank: live.blank }),
+    ...(live.adapterId === undefined ? {} : { sessionAdapterId: live.adapterId }),
+  }
+}
+
+/** Convert a peer-relative binding into the current Host's local/remote convention. */
+export function normalizePeerBinding(
+  binding: CrossHostSessionBinding,
+  peerHostId: string,
+  localHostId: string,
+  options: {
+    readonly knownPeerHostIds?: ReadonlySet<string>
+    readonly localAgentSessionIds?: ReadonlySet<string>
+    readonly localWorkspaceIds?: ReadonlySet<string>
+    readonly localAnchorSessionIds?: ReadonlySet<string>
+    readonly isLocalWorkspace?: (workspaceId: string) => boolean
+  } = {},
+): CrossHostSessionBinding {
+  const knownPeerHostIds = options.knownPeerHostIds ?? new Set<string>()
+  const localAgentSessionIds = options.localAgentSessionIds ?? new Set<string>()
+  // Binding files use the IDs assigned by the Host that owns the binding. When
+  // a peer sends back a binding whose Agent session or Workspace lives on this
+  // Host, the peer's alias for us differs from our own localHostId / peer IDs.
+  // Matching the local session or local workspace/anchor resolves that alias.
+  const agentAliasIsLocal = binding.agentHostId !== 'local'
+    && binding.agentHostId !== localHostId
+    && !knownPeerHostIds.has(binding.agentHostId)
+    && localAgentSessionIds.has(binding.agentSessionId)
+  const workspaceAliasIsLocal = binding.workspaceHostId !== 'local'
+    && binding.workspaceHostId !== localHostId
+    && !knownPeerHostIds.has(binding.workspaceHostId)
+    && (
+      options.localWorkspaceIds?.has(binding.workspaceId) === true
+      || options.localAnchorSessionIds?.has(binding.workspaceAnchorSessionId) === true
+      || options.isLocalWorkspace?.(binding.workspaceId) === true
+    )
+  const resolveGlobal = (value: string, aliasIsLocal: boolean): string => {
+    if (value === 'local') return peerHostId
+    if (aliasIsLocal) return localHostId
+    return value
+  }
+  const agentGlobal = resolveGlobal(binding.agentHostId, agentAliasIsLocal)
+  const workspaceGlobal = resolveGlobal(binding.workspaceHostId, workspaceAliasIsLocal)
+  return {
+    ...binding,
+    agentHostId: agentGlobal === localHostId ? 'local' : agentGlobal,
+    workspaceHostId: workspaceGlobal === localHostId ? 'local' : workspaceGlobal,
+    uiSessionId: agentGlobal === localHostId
+      ? binding.agentSessionId
+      : createVirtualSessionId(agentGlobal, binding.agentSessionId),
+  }
 }
 
 export function supportsCrossHostCapability(record: PeerHostRecord): boolean {

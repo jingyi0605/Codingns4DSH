@@ -154,6 +154,11 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
         agentRuntime: crossHostAgentRuntime,
         toolExecutor: peerWorkspaceToolExecutor,
         resolveLocalWorkspaceRoot,
+        readLocalAdapterMap: async (signal) => {
+          const target = context.services.rpc.resolve('cli/session/adapter-map')
+          if (target === null) return undefined
+          return await target.handler(target.action, {}, { ...(signal === undefined ? {} : { signal }), localRequest: true })
+        },
         ...(dshNativeDispatch === undefined ? {} : { dshNativeDispatch }),
       })
       await crossHostCoordinator.initialize()
@@ -592,7 +597,7 @@ export function createPeerHostFeature(options: PeerHostFeatureOptions = {}): Fea
           case 'listCrossHostBindings': {
             const signal = (rpcContext as { signal?: AbortSignal } | undefined)?.signal
             const [bindings, localHidden] = await Promise.all([
-              crossHostCoordinator.listBindings(signal),
+              crossHostCoordinator.listBindings(signal, input.includePeers === true),
               crossHostCoordinator.listLocalHiddenResources(),
             ])
             return { bindings, localHidden, localHostId }

@@ -147,13 +147,13 @@ export function createPeerHostManagementApi(rpc: CodingNsRpcClient): PeerHostMan
       beforeVirtualWorkspaceId,
     }).then((result) => result.orderedWorkspaceIds),
     diagnostics: () => call('peerHost/diagnostics', {}),
-    listCrossHostBindings: (signal) => call<{ readonly bindings: readonly CrossHostSessionBinding[] }>('peerHost/listCrossHostBindings', {}, signal)
+    listCrossHostBindings: (signal) => call<{ readonly bindings: readonly CrossHostSessionBinding[] }>('peerHost/listCrossHostBindings', { includePeers: true }, signal)
       .then((result) => Array.isArray(result?.bindings) ? result.bindings : []),
     listCrossHostState: (signal) => call<{
       readonly bindings?: readonly CrossHostSessionBinding[]
       readonly localHidden?: CrossHostLocalHiddenResources
       readonly localHostId?: string
-    }>('peerHost/listCrossHostBindings', {}, signal).then((result) => ({
+    }>('peerHost/listCrossHostBindings', { includePeers: true }, signal).then((result) => ({
       bindings: Array.isArray(result?.bindings) ? result.bindings : [],
       ...(result?.localHidden === undefined ? {} : { localHidden: result.localHidden }),
       ...(typeof result?.localHostId === 'string' && result.localHostId.trim() !== '' ? { localHostId: result.localHostId.trim() } : {}),

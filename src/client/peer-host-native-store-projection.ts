@@ -9,6 +9,7 @@ import {
   hasHiddenCrossHostLocalResources,
   isHiddenCrossHostLocalSession,
   isHiddenCrossHostScratchWorkspace,
+  isHiddenWorkspaceAnchorSession,
   subscribeCrossHostBindings,
 } from './cross-host-bindings-store.js'
 import { readNativeService, readNativeWorkspaceListStore } from './native-workspace-store.js'
@@ -365,7 +366,10 @@ function applyCrossHostWorkspaceProjection(
   const archivedBase = Array.isArray(rawArchived)
     ? rawArchived.filter((id): id is string => typeof id === 'string')
     : []
-  const nextArchived = archivedBase.filter((id) => !isHiddenCrossHostLocalSession(id))
+  const nextArchived = archivedBase.filter((id) =>
+    !isHiddenWorkspaceAnchorSession(id)
+    && (boundSessionIds.has(id) || !isHiddenCrossHostLocalSession(id)),
+  )
   for (const binding of bindings) {
     if (binding.archived === true && !nextArchived.includes(binding.uiSessionId)) {
       nextArchived.push(binding.uiSessionId)

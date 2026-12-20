@@ -42,6 +42,7 @@ test('every DSH native remote method is explicitly classified into agent, worksp
 
 test('cross-host HTTP proxy routes are strictly whitelisted for POST only', () => {
   const allowed = [
+    '/api/codingns/peerHost/listCrossHostBindings',
     '/api/codingns/peerHost/ensureWorkspaceAnchor',
     '/api/codingns/peerHost/workspaceTool',
     '/api/codingns/peerHost/registerCrossHostSession',

@@ -17,6 +17,7 @@ import {
   getCrossHostBindingsMutationVersion,
   isCrossHostBlankSession,
   isHiddenCrossHostLocalSession,
+  isHiddenWorkspaceAnchorSession,
   markCrossHostSessionEngaged,
   readRememberedActiveCrossHostSession,
   rememberActiveCrossHostSession,
@@ -196,6 +197,7 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
     let initialCrossHostRestoreDone = false
     const refresh = async (signal: AbortSignal): Promise<boolean> => {
       const orderReference = projection.workspaceOrder()
+      const hadAggregateBefore = projection.hasAggregate()
       const sessionMembershipBefore = sessionMembershipKey(projection.sessions())
       try {
         // 聚合失败（例如某个远端暂时不可达）不能让 Agent 候选主机停在旧数据上，
@@ -280,7 +282,10 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
         // 运行态、标题和更新时间都由事件流增量承载；只有远端会话成员集合增删时
         // 才需要让原生 SessionManager 再取一次完整 session/list，避免流事件放大成风暴。
         const remoteSessionMembershipChanged = projectionChanged && sessionMembershipBefore !== sessionMembershipKey(projection.sessions())
-        if (remoteSessionMembershipChanged) {
+        const firstAggregateCompletedForRemoteBindings = !hadAggregateBefore
+          && projection.hasAggregate()
+          && getCrossHostBindings().some((binding) => binding.workspaceHostId !== 'local')
+        if (remoteSessionMembershipChanged || firstAggregateCompletedForRemoteBindings) {
           await refreshPeerHostNativeSessions(context.services.uiContext)
         }
         return true
@@ -1664,6 +1669,14 @@ function mergeSessionListResult(
   const value = asRecord(envelope.value)
   if (value === null || !Array.isArray(value.items)) return result
   const bindingByUiSessionId = new Map(crossHostBindings.map((binding) => [binding.uiSessionId, binding]))
+  const visibleRemoteWorkspaceIds = projection.hasAggregate()
+    ? new Set(projection.workspaces().map((workspace) => workspace.workspaceId))
+    : undefined
+  const isBindingWorkspaceVisible = (binding: CrossHostSessionBinding): boolean => {
+    if (binding.workspaceHostId === 'local') return true
+    if (visibleRemoteWorkspaceIds === undefined) return true
+    return visibleRemoteWorkspaceIds.has(createVirtualWorkspaceId(binding.workspaceHostId, binding.workspaceId))
+  }
   let localRewritten = false
   const filteredLocalItems = value.items
     .filter((item) => {
@@ -1672,6 +1685,12 @@ function mergeSessionListResult(
       // Real local DSH sessions never carry a virtual PeerHost session ID; filter out
       // any stale local ghost stub so synthesized cross-host/remote summaries always win.
       if (parseVirtualSessionId(id) !== null) return false
+      if (isHiddenWorkspaceAnchorSession(id)) return false
+      const binding = bindingByUiSessionId.get(id)
+      // A locally hosted hub-relay session is hidden when unbound (to avoid leaking into
+      // Unassigned), but once peer binding merge attaches it to a visible workspace it
+      // must stay in `session/list` so the sidebar renders it under that workspace.
+      if (binding !== undefined) return isBindingWorkspaceVisible(binding)
       return !isHiddenCrossHostLocalSession(id)
     })
     .map((item) => {
@@ -1700,6 +1719,7 @@ function mergeSessionListResult(
   const projectedIds = new Set(virtual.map((session) => session.sessionId))
   for (const binding of crossHostBindings) {
     if (binding.agentHostId === 'local') continue
+    if (!isBindingWorkspaceVisible(binding)) continue
     if (known.has(binding.uiSessionId) || projectedIds.has(binding.uiSessionId)) continue
     if (typeof binding.sessionAdapterId === 'string' && binding.sessionAdapterId.trim() !== '') {
       publishSessionAdapter(binding.uiSessionId, binding.sessionAdapterId)
