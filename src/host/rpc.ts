@@ -152,10 +152,11 @@ export function registerCodingNsRpc(ctx: Context, table: CodingNsRpcTable, setti
       // DSH 0.1.7 的 connection.rpc.handle() 会在当前插件 Fiber 中再次读取
       // webServer；该 Fiber 没有 webServer 注入时会直接抛错。这里使用当前
       // Host 已明确注入的 webServer 注册插件自有前缀，避免 Host RPC 装配中断。
+      const desktopHost = isDesktopHostContext(ctx, connection)
       const unregisterChannel = webServer.register({
         kind: 'prefix',
         path: '/codingns',
-        handler: (request: IncomingMessage, response: ServerResponse) => handleChannelRequest(request, response, connection, handler),
+        handler: (request: IncomingMessage, response: ServerResponse) => handleChannelRequest(request, response, connection, handler, webServer, desktopHost),
       })
       debugInfo('codingns4dsh: host rpc channel registered', {
         transport: 'webServer.prefix',
@@ -190,6 +191,8 @@ async function handleChannelRequest(
   response: ServerResponse,
   connection: Context['connection'],
   handler: CodingNsConnectionRpcHandler,
+  webServer: WebServerLike,
+  desktopHost: boolean,
 ): Promise<void> {
   const abortController = new AbortController()
   // IncomingMessage 的 close 也会在请求体正常读完时触发，不能据此取消下载。
@@ -237,7 +240,12 @@ async function handleChannelRequest(
     return
   }
   try {
-    writeRpcResponse(response, body.rpcId, await invokeConnectionRpcHandler(handler, endpoint, body.payload, abortController.signal, admission.peer, isLocalUpdateRequest(request)))
+    const localRequest = isLocalUpdateRequest(request, {
+      desktopHost,
+      ...(typeof webServer.port === 'number' ? { expectedPort: webServer.port } : {}),
+      protocol: webServer.protocol === 'https:' ? 'https:' : 'http:',
+    })
+    writeRpcResponse(response, body.rpcId, await invokeConnectionRpcHandler(handler, endpoint, body.payload, abortController.signal, admission.peer, localRequest))
   } catch (error) {
     response.statusCode = 500
     response.end(`handler failure: ${String(error)}`)
@@ -245,21 +253,92 @@ async function handleChannelRequest(
 }
 
 interface WebServerLike {
+  readonly port?: number
+  readonly protocol?: string
   register(route: { kind: 'prefix'; path: string; handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void> }): () => void
 }
 
-/** Network provenance comes from the socket and same-origin browser headers, never RPC payloads or forwarded headers. */
-export function isLocalUpdateRequest(request: Pick<IncomingMessage, 'headers' | 'socket'>): boolean {
+export interface LocalUpdateRequestOptions {
+  /** Whether the active Host is running in the DSH Desktop profile with Connection `admit` verification. */
+  readonly desktopHost?: boolean
+  /** Expected local HTTP(S) listening port (`webServer.port` or `request.socket.localPort`). */
+  readonly expectedPort?: number
+  /** Listener protocol used when normalizing default Host ports (`http:` -> 80, `https:` -> 443). */
+  readonly protocol?: 'http:' | 'https:'
+}
+
+function isDesktopHostContext(ctx: Context, connection: Context['connection']): boolean {
+  const service = connection as { admit?: unknown } | undefined
+  if (typeof service?.admit !== 'function') return false
+  try {
+    const getter = Reflect.get(ctx as object, 'get')
+    const profile = typeof getter === 'function'
+      ? getter.call(ctx, 'profileContext') as { name?: unknown } | undefined
+      : Reflect.get(ctx as object, 'profileContext') as { name?: unknown } | undefined
+    return profile?.name === 'desktop'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Network provenance comes from the socket and same-origin browser headers, never RPC payloads or forwarded headers.
+ *
+ * DSH Desktop (`@deepseek-ai/dsh-desktop` `forwardWebRequest`) validates the renderer's `dsh-app://app` origin in
+ * the Electron main process, strips `host`/`origin`/`cookie`/`sec-fetch-site`, attaches the Desktop-private
+ * `dsh-desktop-session` cookie (which never enters any browser cookie jar), and forwards over loopback. On a
+ * Desktop Host (`profileContext.name === 'desktop'` with `connection.admit`), after `admitCodingNsPeer` verifies
+ * that exclusive Desktop session cookie with no `authorization` header, accept the loopback request on the exact
+ * local listening port as local.
+ */
+export function isLocalUpdateRequest(
+  request: Pick<IncomingMessage, 'headers' | 'socket'>,
+  options: LocalUpdateRequestOptions = {},
+): boolean {
   const address = request.socket.remoteAddress
   if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
+  if (request.headers['sec-fetch-site'] === 'cross-site') return false
+  if (request.headers['x-codingns-relayed'] !== undefined) return false
   const origin = request.headers.origin
-  if (typeof origin !== 'string') return false
+  if (typeof origin === 'string') {
+    try {
+      const url = new URL(origin)
+      return ['http:', 'https:'].includes(url.protocol)
+        && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+        && url.host === request.headers.host
+    } catch { return false }
+  }
+  const expectedPort = options.expectedPort ?? request.socket.localPort
+  return origin === undefined
+    && options.desktopHost === true
+    && request.headers.authorization === undefined
+    && typeof expectedPort === 'number'
+    && isLoopbackHostHeader(request.headers.host, expectedPort, options.protocol ?? 'http:')
+    && hasExclusiveDesktopSessionCookie(request.headers.cookie)
+}
+
+function isLoopbackHostHeader(host: string | undefined, expectedPort: number, protocol: 'http:' | 'https:'): boolean {
+  if (typeof host !== 'string' || host === '' || /\s/u.test(host)) return false
+  if (!Number.isInteger(expectedPort) || expectedPort <= 0 || expectedPort > 65535) return false
   try {
-    const url = new URL(origin)
-    return ['http:', 'https:'].includes(url.protocol)
-      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-      && url.host === request.headers.host && request.headers['sec-fetch-site'] !== 'cross-site'
+    const url = new URL(`${protocol}//${host}`)
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return false
+    if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') return false
+    const effectivePort = url.port === '' ? (protocol === 'https:' ? 443 : 80) : Number(url.port)
+    return effectivePort === expectedPort
   } catch { return false }
+}
+
+function hasExclusiveDesktopSessionCookie(cookie: string | undefined): boolean {
+  if (typeof cookie !== 'string') return false
+  const parts = cookie.split(';').map((part) => part.trim()).filter((part) => part !== '')
+  if (parts.length !== 1) return false
+  const entry = parts[0]!
+  const equals = entry.indexOf('=')
+  if (equals <= 0) return false
+  const name = entry.slice(0, equals).trim()
+  const value = entry.slice(equals + 1).trim()
+  return name === 'dsh-desktop-session' && /^[A-Za-z0-9_-]{32,128}$/u.test(value)
 }
 
 function endpointFromChannelUrl(rawUrl: string | undefined): string | undefined {
