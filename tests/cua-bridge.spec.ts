@@ -5,6 +5,7 @@ import test from 'node:test'
 import { createExternalComputerUseAdapter } from '../src/dsh-capabilities/host/computer-use-adapter.js'
 import { createDshCapabilityRegistry } from '../src/dsh-capabilities/routes.js'
 import { CuaBridge } from '../src/host/cli-bridge/cua-dispatch.js'
+import { CUA_GUIDANCE, CUA_TOOLS } from '../src/host/cli-bridge/cua-tools.js'
 import { setSubagentBridge } from '../src/host/cli-bridge/bridge-holder.js'
 import { startSubagentBridgeServer } from '../src/host/cli-bridge/bridge-server.js'
 import {
@@ -283,6 +284,8 @@ test('Codex, Claude, Pi and Command Code expose the same DSH Computer Use tools'
   assert.ok(cuaToken('A'))
   assert.match(codexBridgeArgs('A', 'codex').join(' '), /CODINGNS_CUA_TOKEN/)
   assert.match(codexBridgeDeveloperInstructions('A')!, /cua_get_api_reference/)
+  assert.match(CUA_GUIDANCE, /getState/i)
+  assert.match(CUA_TOOLS.find(tool => tool.name === 'cua_run_code')?.description ?? '', /getState/i)
 
   await bind('claude-code')
   const claudeArgs = claudeBridgeArgs('A', 'claude-code').join(' ')

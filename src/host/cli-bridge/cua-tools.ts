@@ -8,7 +8,7 @@ export const CUA_TOOLS = [
   },
   {
     name: 'cua_run_code',
-    description: 'Run a TypeScript program in DSH Computer Use to observe and operate local desktop applications via the `cua` object. Call `cua_get_api_reference` first. Use top-level `await` and call `inspect(...)` to return text or screenshots (`window.getScreenshot()`). Program state persists across calls in this session; calls may trigger DSH user approval prompts. This is for desktop applications on this machine; it cannot read the DSH side-panel terminals — for "the terminal" in the current workspace use terminal_list and terminal_read when they are available.',
+    description: 'Run a TypeScript program in DSH Computer Use to observe and operate local desktop applications via the `cua` object. Call `cua_get_api_reference` first. Use top-level `await` and call `inspect(...)` to return text or screenshots (`window.getScreenshot()`). Program state persists across calls in this session; calls may trigger DSH user approval prompts. Every `cua.*` sub-call result is persisted into the DSH session log and retained in host memory: avoid polling loops or repeated full-window `getState` calls with large `maxElements`/`maxDepth` (prefer targeted queries, tighter bounds, or `window.getScreenshot()`, and call `cua_reset` when finished). This is for desktop applications on this machine; it cannot read the DSH side-panel terminals — for "the terminal" in the current workspace use terminal_list and terminal_read when they are available.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -36,7 +36,7 @@ export const CUA_TOOLS = [
   },
 ] as const
 
-export const CUA_GUIDANCE = 'For observing or controlling local desktop applications on this machine through DSH Computer Use, use the codingns MCP tools cua_get_api_reference (call first to read the exact cua API), cua_run_code (TypeScript program with inspect(...) for text/screenshots), and cua_reset (clear retained program state). Respect DSH user approval prompts and never bypass denied permissions.'
+export const CUA_GUIDANCE = 'For observing or controlling local desktop applications on this machine through DSH Computer Use, use the codingns MCP tools cua_get_api_reference (call first to read the exact cua API), cua_run_code (TypeScript program with inspect(...) for text/screenshots), and cua_reset (clear retained program state). Avoid polling loops or repeated large getState snapshots (such as maxElements: 10000 / maxDepth: 150) inside one long session because every cua sub-call result is stored in the session log and kept in host memory; prefer targeted queries or screenshots and call cua_reset when done. Respect DSH user approval prompts and never bypass denied permissions.'
 
 const CUA_TIMEOUT_MS = 600_000
 
