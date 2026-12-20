@@ -15,6 +15,7 @@ import {
   type CliSubscriptionOverviewEntry,
   type CliSubscriptionUsage,
 } from '../src/shared/contracts/subscription.js'
+import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
 import {
   AdapterHoverTip,
   areOverviewEntriesEquivalent,
@@ -23,6 +24,7 @@ import {
   computeOverviewPopoverPosition,
   ENVIRONMENT_SUBSCRIPTION_CACHE_KEY,
   EnvironmentSubscriptionPopover,
+  environmentSubscriptionCacheKey,
   formatCompactResetCountdown,
   formatOverviewPlanBadge,
   mergeFullOverviewSnapshot,
@@ -249,6 +251,12 @@ test('localStorage cache reads, writes, validates, and clears overview snapshots
   // Empty snapshot removes key.
   writeCachedOverviewSnapshot({ entries: [], capturedAt: '2026-12-13T00:00:00.000Z' }, storage)
   assert.equal(store.has(ENVIRONMENT_SUBSCRIPTION_CACHE_KEY), false)
+})
+
+test('peer session overview caches are isolated from the local Host snapshot', () => {
+  assert.equal(environmentSubscriptionCacheKey(), ENVIRONMENT_SUBSCRIPTION_CACHE_KEY)
+  assert.notEqual(environmentSubscriptionCacheKey('local-session'), ENVIRONMENT_SUBSCRIPTION_CACHE_KEY)
+  assert.notEqual(environmentSubscriptionCacheKey(createVirtualSessionId('peer-host-a', 'session-1')), ENVIRONMENT_SUBSCRIPTION_CACHE_KEY)
 })
 
 test('incremental overview merge preserves object identity on no-op, keeps cache on error, and updates only changed rows', () => {

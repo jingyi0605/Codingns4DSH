@@ -701,9 +701,16 @@ export function createPeerHostPageTransport(
     if (direct !== undefined) return direct
     const virtual = virtualAgentScope(value)
     if (virtual !== undefined) return virtual
-    // 显式指定本机 Session 的目录请求保持本机；只有无资源 ID 的工具栏目录
-    // 才跟随前台导航，不能被其他会话的 CLI 请求带到错误 Host。
-    if ((endpoint !== 'cli/catalog' && endpoint !== 'cli/models') || containsResourceId(value)) return undefined
+    // 显式指定本机 Session 的目录请求保持本机；无资源 ID 的工具栏目录和
+    // 环境订阅概览跟随前台导航，不能被其他会话的 CLI 请求带到错误 Host。
+    const followsNavigation = endpoint === 'cli/catalog'
+      || endpoint === 'cli/models'
+      || endpoint === 'cli/subscription/overview'
+    // The environment overview is issued by the foreground SessionPanel. Its
+    // DOM session marker can be an ordinary native ID even when the selected
+    // PeerHost session is represented by a virtual ID in navigation state, so
+    // let this request use the same navigation fallback as the empty query.
+    if (!followsNavigation || (containsResourceId(value) && endpoint !== 'cli/subscription/overview')) return undefined
     return navigationScope()
   }
   const navigationScope = (): HostScope | undefined => {
@@ -1290,7 +1297,7 @@ export function createPeerHostPageTransport(
       }
       const cli = method === undefined
         ? undefined
-        : method === 'cli/catalog' || method === 'cli/models'
+        : method.startsWith('cli/')
           ? method
           : method.startsWith('codingns/cli/') ? method.slice('codingns/'.length) : undefined
       const scope = cli === undefined

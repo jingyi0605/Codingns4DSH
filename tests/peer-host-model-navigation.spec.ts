@@ -173,6 +173,20 @@ test('CLI 目录的显式本机 ID 不被前台远端劫持，无参数目录跟
   }, { sessionId: peerSession() })
 })
 
+test('环境订阅概览在没有会话 ID 时也跟随前台 PeerHost', async () => {
+  await withDesktopNavigation(async page => {
+    assert.equal(page.transport.matchesScope({ mode: 'candidates' }, 'cli/subscription/overview'), true)
+    assert.equal(page.transport.matchesScope({ mode: 'candidates', sessionId: 'native-session' }, 'cli/subscription/overview'), true)
+    await page.rawCli('subscription/overview', { mode: 'candidates' })
+    assert.equal(page.calls.at(-1)?.host, 'stage0')
+    await page.transport.hooks.rpc?.({
+      method: 'cli/subscription/overview',
+      payload: { channel: '/codingns', payload: { mode: 'candidates', sessionId: 'native-session' } },
+    })
+    assert.equal(page.calls.at(-1)?.host, 'stage0')
+  }, { sessionId: peerSession() })
+})
+
 test('设置页明确选择本机时，目录、模型和刷新不跟随前台远端会话', async () => {
   await withDesktopNavigation(async page => {
     const rpc = { call: async (channel: string, endpoint: string, payload: unknown) => (
