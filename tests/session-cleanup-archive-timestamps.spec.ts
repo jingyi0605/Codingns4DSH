@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { ArchiveTimestampTracker } from '../src/host/session-cleanup/archive-timestamps.js'
+import { SessionCleanupService } from '../src/host/session-cleanup/service.js'
 
 test('ArchiveTimestampTracker records archive/unarchive events, preserves first timestamp, and persists across restarts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codingns-archive-ts-'))
@@ -83,7 +84,47 @@ test('ArchiveTimestampTracker degrades gracefully on corrupted state file', asyn
 
     const reloaded = new ArchiveTimestampTracker({ stateDirectory: dir })
     assert.equal(reloaded.get('sess-1'), 123456)
+    assert.deepEqual(reloaded.toRecord(), { 'sess-1': 123456 })
     reloaded.dispose()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('SessionCleanupService reuses shared Host ArchiveTimestampTracker without disposing it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-archive-ts-shared-'))
+  try {
+    const bus = new EventEmitter()
+    let clock = 1_750_000_000_000
+    const dshContext = {
+      on(event: string, listener: (payload: unknown) => void) {
+        bus.on(event, listener)
+        return () => { bus.off(event, listener) }
+      },
+    }
+    const shared = new ArchiveTimestampTracker({ stateDirectory: dir, dshContext, now: () => clock })
+    const service = new SessionCleanupService({
+      dshContext,
+      stateDirectory: dir,
+      archiveTimestamps: shared,
+      now: () => clock,
+    })
+
+    assert.equal(service.archiveTimestamps, shared)
+    bus.emit('workspace/session-archived', { sessionId: 'sess-before-dispose' })
+    assert.deepEqual(shared.toRecord(), { 'sess-before-dispose': 1_750_000_000_000 })
+
+    // Disposing SessionCleanupService must keep the Host-owned tracker active.
+    service.dispose()
+    clock += 90_000
+    bus.emit('workspace/session-archived', { sessionId: 'sess-after-dispose' })
+    assert.deepEqual(shared.toRecord(), {
+      'sess-before-dispose': 1_750_000_000_000,
+      'sess-after-dispose': 1_750_000_090_000,
+    })
+
+    await shared.flush()
+    shared.dispose()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

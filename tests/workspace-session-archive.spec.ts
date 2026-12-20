@@ -635,6 +635,65 @@ test('归档入口在重复扫描时原地复用节点且忽略对话流无关 D
   controller.dispose()
 })
 
+test('loadWorkspaceArchivedSessions 优先使用 Host 记录的真实归档时间，而非回退到等于创建时间的 updatedAt', async () => {
+  const createdAt = Date.UTC(2026, 11, 19, 10, 0)
+  const recordedArchivedAt = Date.UTC(2026, 11, 20, 2, 30)
+  const remoteArchivedAt = Date.UTC(2026, 11, 20, 1, 15)
+  const remote = {
+    workspace: {
+      async *follow() {
+        yield {
+          type: 'baseline',
+          value: {
+            items: [{ workspaceId: 'ws-1', path: '/work', sessionIds: ['s-local', 's-remote', 's-legacy'] }],
+            archivedSessionIds: ['s-local', 's-remote', 's-legacy'],
+          },
+        }
+      },
+    },
+    session: {
+      async list() {
+        return {
+          items: [
+            // DSH 原生 session/list 不返回 archivedAt，且无 user prompt 时 updatedAt === createdAt
+            { sessionId: 's-local', createdAt, updatedAt: createdAt, cwd: '/work', projections: { values: { title: '本机归档会话' } } },
+            // 远端 PeerHost 投影直接携带远端 archivedAt，优先级高于本机表
+            { sessionId: 's-remote', createdAt, updatedAt: createdAt, archivedAt: remoteArchivedAt, cwd: '/work', projections: { values: { title: '远端归档会话' } } },
+            // 历史归档会话没有本地记录时回退到 updatedAt
+            { sessionId: 's-legacy', createdAt, updatedAt: createdAt + 60_000, cwd: '/work', projections: { values: { title: '历史归档会话' } } },
+          ],
+        }
+      },
+    },
+  }
+
+  const map = await loadWorkspaceArchivedSessions(remote, () => Date.UTC(2026, 11, 20, 8, 0), async () => ({
+    's-local': recordedArchivedAt,
+  }))
+  const items = map.get('ws-1') ?? []
+  assert.deepEqual(
+    items.map((item) => ({ id: item.sessionId, archivedAt: item.archivedAt })),
+    [
+      { id: 's-local', archivedAt: recordedArchivedAt },
+      { id: 's-remote', archivedAt: remoteArchivedAt },
+      { id: 's-legacy', archivedAt: createdAt + 60_000 },
+    ],
+  )
+
+  // 最新实时拉取到的记录优先级高于旧快照中的 session.archivedAt
+  const fresher = await loadWorkspaceArchivedSessions(remote, () => Date.UTC(2026, 11, 20, 8, 0), async () => ({
+    's-local': recordedArchivedAt,
+    's-remote': recordedArchivedAt + 120_000,
+  }))
+  assert.equal(fresher.get('ws-1')?.find((item) => item.sessionId === 's-remote')?.archivedAt, recordedArchivedAt + 120_000)
+
+  // readArchiveTimestamps 抛错时不影响归档列表加载，平滑回退到 updatedAt
+  const fallback = await loadWorkspaceArchivedSessions(remote, () => Date.UTC(2026, 11, 20, 8, 0), async () => {
+    throw new Error('RPC unavailable')
+  })
+  assert.equal(fallback.get('ws-1')?.find((item) => item.sessionId === 's-local')?.archivedAt, createdAt)
+})
+
 function workspaceHeader(workspaceId) {
   const header = new FakeArchiveElement('div')
   header.setAttribute('role', 'treeitem')

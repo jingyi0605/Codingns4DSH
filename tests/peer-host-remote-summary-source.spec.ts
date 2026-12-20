@@ -301,3 +301,73 @@ test('工作区候选读取不做可见性过滤，供“添加工作区”选�
     { workspaceId: 'workspace-b', displayName: 'workspace-b', path: '/Users/dev/project-b', sessionCount: 0 },
   ])
 })
+
+test('远端存在归档会话时拉取 archiveTimestamps/list 并透传 archivedAt，旧远端失败时平滑降级', async () => {
+  const archivedAt = 1_760_000_500_000
+  const source = createPeerHostRemoteSummarySource({
+    scope,
+    visibleWorkspaceIds: ['workspace-a'],
+    transport: {
+      async rpc() {
+        return {
+          items: [
+            { sessionId: 's-active', updatedAt: 1_760_000_100_000, cwd: '/Users/dev/project-a', projections: { values: { title: '活跃' } } },
+            { sessionId: 's-archived', updatedAt: 1_760_000_000_000, cwd: '/Users/dev/project-a', projections: { values: { title: '已归档' } } },
+          ],
+        }
+      },
+      stream() {
+        return asyncIterableOf([{
+          type: 'baseline',
+          value: {
+            items: [
+              { workspaceId: 'workspace-a', title: '项目 A', path: '/Users/dev/project-a', sessionIds: ['s-active', 's-archived'] },
+            ],
+            archivedSessionIds: ['s-archived'],
+          },
+        }])
+      },
+      async cli({ endpoint }) {
+        if (endpoint === 'cli/session/adapter-map') return { ok: true, value: [] }
+        if (endpoint === 'archiveTimestamps/list') return { ok: true, value: { 's-archived': archivedAt, 's-active': archivedAt } }
+        return { ok: false }
+      },
+    },
+  })
+
+  const workspaces = await source.load()
+  assert.equal(workspaces.length, 1)
+  assert.equal(workspaces[0].sessions[0].archivedAt, undefined)
+  assert.equal(workspaces[0].archivedSessions?.[0].archivedAt, archivedAt)
+
+  const legacySource = createPeerHostRemoteSummarySource({
+    scope,
+    visibleWorkspaceIds: ['workspace-a'],
+    transport: {
+      async rpc() {
+        return {
+          items: [
+            { sessionId: 's-archived', updatedAt: 1_760_000_000_000, cwd: '/Users/dev/project-a', projections: { values: { title: '已归档' } } },
+          ],
+        }
+      },
+      stream() {
+        return asyncIterableOf([{
+          type: 'baseline',
+          value: {
+            items: [
+              { workspaceId: 'workspace-a', title: '项目 A', path: '/Users/dev/project-a', sessionIds: ['s-archived'] },
+            ],
+            archivedSessionIds: ['s-archived'],
+          },
+        }])
+      },
+      async cli({ endpoint }) {
+        if (endpoint === 'archiveTimestamps/list') throw new Error('404 not found')
+        return { ok: true, value: [] }
+      },
+    },
+  })
+  const legacyWorkspaces = await legacySource.load()
+  assert.equal(legacyWorkspaces[0].archivedSessions?.[0].archivedAt, undefined)
+})
