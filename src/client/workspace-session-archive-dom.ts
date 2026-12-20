@@ -62,6 +62,8 @@ export interface WorkspaceSessionArchiveDomOptions {
    * 因此有原生快照时以它为准。
    */
   readonly readNativeWorkspaceSnapshot?: () => NativeWorkspaceSnapshot | undefined
+  /** 读取 Host 本地记录的精确归档时间戳（sessionId -> epoch ms）；缺失或失败时平滑回退到 session.updatedAt。 */
+  readonly readArchiveTimestamps?: () => Promise<Readonly<Record<string, number>>> | Readonly<Record<string, number>>
   /** 会话取消归档成功后的通知；返回的 Promise 会在远端聚合同步完成后兑现。 */
   readonly onSessionUnarchived?: (sessionId: string) => void | Promise<void>
   /** DSH 语言运行时；归档入口、模态框和 Agent 兜底展示名都从它取词。 */
@@ -76,8 +78,9 @@ export interface WorkspaceSessionArchiveDomOptions {
 export async function loadWorkspaceArchivedSessions(
   remote: unknown,
   now: () => number = Date.now,
+  readArchiveTimestamps?: WorkspaceSessionArchiveDomOptions['readArchiveTimestamps'],
 ): Promise<ReadonlyMap<string, readonly ArchivedSessionItem[]>> {
-  return (await loadArchiveSnapshot(normalizeRemote(remote), now)).byWorkspace
+  return (await loadArchiveSnapshot(normalizeRemote(remote), now, undefined, readArchiveTimestamps)).byWorkspace
 }
 
 /**
@@ -99,6 +102,7 @@ export function startWorkspaceSessionArchiveDom(
   const adapterIdForSession = options.adapterIdForSession
     ?? ((sessionId: string): string => sessionAdapterId(sessionId) ?? 'dsh')
   const readNativeWorkspaceSnapshot = options.readNativeWorkspaceSnapshot
+  const readArchiveTimestamps = options.readArchiveTimestamps
   const onSessionUnarchived = options.onSessionUnarchived
   const isPendingDeletion = options.isPendingDeletion
   const onCancelPendingDeletion = options.onCancelPendingDeletion
@@ -107,13 +111,13 @@ export function startWorkspaceSessionArchiveDom(
   let loading: Promise<void> | undefined
   let snapshot: ArchiveSnapshot = emptyArchiveSnapshot()
 
-  const refreshData = async (): Promise<void> => {
+  const refreshData = async (force = false): Promise<void> => {
     if (disposed || remote.workspace?.follow === undefined || remote.session?.list === undefined) return
     if (loading !== undefined) {
       await loading
-      return
+      if (!force || disposed) return
     }
-    loading = loadArchiveSnapshot(remote, now, readNativeWorkspaceSnapshot).then((next) => {
+    loading = loadArchiveSnapshot(remote, now, readNativeWorkspaceSnapshot, readArchiveTimestamps).then((next) => {
       if (disposed) return
       snapshot = next
       scan()
@@ -165,7 +169,7 @@ export function startWorkspaceSessionArchiveDom(
         if (workspaceId !== undefined) expandedByWorkspace.set(workspaceId, header.getAttribute('aria-expanded') !== 'false')
       }
       const openModalFor = (workspaceId: string): (() => void) => () => {
-        void refreshData().then(() => openArchiveModal(snapshot.byWorkspace.get(workspaceId) ?? [], {
+        void refreshData(true).then(() => openArchiveModal(snapshot.byWorkspace.get(workspaceId) ?? [], {
           dom,
           remote,
           adapterIdForSession,
@@ -303,10 +307,12 @@ async function loadArchiveSnapshot(
   remote: CodingNsRemote,
   now: () => number,
   readNativeSnapshot?: () => NativeWorkspaceSnapshot | undefined,
+  readArchiveTimestamps?: WorkspaceSessionArchiveDomOptions['readArchiveTimestamps'],
 ): Promise<ArchiveSnapshot> {
-  const [workspaces, sessions] = await Promise.all([
+  const [workspaces, sessions, recordedArchiveTimestamps] = await Promise.all([
     readWorkspaceRecords(remote.workspace, readNativeSnapshot),
     readSessionList(remote.session),
+    loadRecordedArchiveTimestamps(readArchiveTimestamps),
   ])
   const byId = new Map(sessions.map((item) => [item.sessionId, item]))
   const result = new Map<string, ArchivedSessionItem[]>()
@@ -315,11 +321,18 @@ async function loadArchiveSnapshot(
     for (const sessionId of workspace.archivedSessionIds) {
       const session = byId.get(sessionId)
       if (session === undefined || !belongsToWorkspace(session, workspace, workspaces)) continue
+      const recordedArchivedAt = recordedArchiveTimestamps.get(sessionId) ?? 0
       items.push({
         sessionId,
         title: session.title,
         ...(session.createdAt === undefined ? {} : { createdAt: session.createdAt }),
-        archivedAt: session.archivedAt > 0 ? session.archivedAt : session.updatedAt > 0 ? session.updatedAt : now(),
+        archivedAt: recordedArchivedAt > 0
+          ? recordedArchivedAt
+          : session.archivedAt > 0
+            ? session.archivedAt
+            : session.updatedAt > 0
+              ? session.updatedAt
+              : now(),
         ...(workspace.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
       })
     }
@@ -327,6 +340,26 @@ async function loadArchiveSnapshot(
     if (items.length > 0) result.set(workspace.workspaceId, items)
   }
   return { byWorkspace: result, workspaceIds: workspaces.map((workspace) => workspace.workspaceId) }
+}
+
+async function loadRecordedArchiveTimestamps(
+  reader: WorkspaceSessionArchiveDomOptions['readArchiveTimestamps'],
+): Promise<ReadonlyMap<string, number>> {
+  if (reader === undefined) return new Map()
+  try {
+    const raw = await reader()
+    const record = asRecord(raw)
+    if (record === undefined) return new Map()
+    const result = new Map<string, number>()
+    for (const [sessionId, timestamp] of Object.entries(record)) {
+      if (sessionId.trim() !== '' && typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
+        result.set(sessionId.trim(), Math.trunc(timestamp))
+      }
+    }
+    return result
+  } catch {
+    return new Map()
+  }
 }
 
 export interface WorkspaceRecord {

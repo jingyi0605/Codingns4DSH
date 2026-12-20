@@ -1,5 +1,7 @@
 import { DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS, normalizeSubscriptionUsageSettings } from '../../shared/contracts/config.js'
 import { parseVirtualSessionId } from '../../shared/contracts/peer-host.js'
+import { debugWarn } from '../../shared/debug.js'
+import { callCodingNsRpcResult } from '../rpc-call.js'
 import {
   clearSessionAdapters,
   fetchSessionAdapters,
@@ -14,7 +16,7 @@ import { startWorkspaceSessionLogoDom, type WorkspaceSessionLogoDomController } 
 import { startWorkspaceSessionArchiveDom, type WorkspaceSessionArchiveDomController } from '../workspace-session-archive-dom.js'
 import { startWorkspaceSessionVisibilityDom, type WorkspaceSessionVisibilityDomController } from '../workspace-session-visibility-dom.js'
 import { WorkspaceSessionEnhancementPanel } from './workspace-session-enhancement-panel.js'
-import type { CodingNsClientFeatureModule } from './types.js'
+import type { CodingNsClientFeatureModule, CodingNsClientServices } from './types.js'
 import { registerSubscriptionSlot } from '../subscription-slot.js'
 import { registerQuickPhraseSlot } from '../quick-phrase-slot.js'
 import { startWorkspaceSessionRightbarDom, type WorkspaceSessionRightbarDomController } from '../workspace-session-rightbar-dom.js'
@@ -83,6 +85,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
         archiveDom = startWorkspaceSessionArchiveDom({
           remote: context.services.remote,
           readNativeWorkspaceSnapshot: () => readNativeWorkspaceSnapshot(context.services.uiContext),
+          readArchiveTimestamps: () => fetchArchiveTimestamps(context.services.rpc),
           locale: context.services.locale,
           isPendingDeletion: (sessionId) => sessionDeletionHandle?.coordinator.isQueued(sessionId) ?? false,
           onCancelPendingDeletion: (sessionId, title) => sessionDeletionHandle?.coordinator.cancelQueuedBySessionId(sessionId, title)
@@ -343,4 +346,25 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     context.resources.add(disposeAll)
   },
   settingsPanel: WorkspaceSessionEnhancementPanel,
+}
+
+async function fetchArchiveTimestamps(
+  rpc: CodingNsClientServices['rpc'],
+): Promise<Readonly<Record<string, number>>> {
+  try {
+    const result = await callCodingNsRpcResult(rpc, 'archiveTimestamps/list', {}, AbortSignal.timeout(5_000))
+    if (!result.ok) {
+      debugWarn('codingns4dsh: archive timestamps rpc returned error', { error: result.error })
+      return {}
+    }
+    if (typeof result.value !== 'object' || result.value === null || Array.isArray(result.value)) {
+      return {}
+    }
+    return result.value as Readonly<Record<string, number>>
+  } catch (error) {
+    debugWarn('codingns4dsh: archive timestamps rpc failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return {}
+  }
 }
