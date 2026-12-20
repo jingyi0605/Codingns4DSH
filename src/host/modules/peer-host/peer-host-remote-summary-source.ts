@@ -187,7 +187,10 @@ function toRemoteSessionSource(
   const archivedAt = nativeArchivedAt ?? recordedArchivedAt
   return {
     sessionId,
-    blank: session?.blank === true,
+    // Archived sessions can remain in workspace membership after the target Host
+    // drops them from session/list. Keep the placeholder usable as an untitled
+    // session instead of exposing the virtual ID as its display name.
+    blank: session === null || session.blank === true,
     title: readSessionTitle(session, sessionId),
     ...(titleProjection === undefined ? {} : { titleProjection }),
     status: readRemoteSessionStatus(session),
@@ -266,8 +269,11 @@ function readSessionTitleProjection(session: Record<string, unknown> | null): Pe
 function readSessionTitle(session: Record<string, unknown> | null, sessionId: string): string {
   // 空白会话的标题由 DSH 原生 UI 显示为“新会话”，不能用 cwd 伪造正式标题。
   if (session?.blank === true) return ''
-  // session/list 把持久标题放在 projections.values.title；没有投影时退回目录名。
+  // session/list 的持久标题通常在 projections.values.title；兼容旧版本把它
+  // 放在 projectionValues.title 或 session.title 的形状。
   const projected = readString(asRecord(asRecord(session?.projections)?.values), ['title'])
+    ?? readString(asRecord(session?.projectionValues), ['title'])
+    ?? readString(session, ['displayTitle', 'title'])
   if (projected !== null) return projected
   const cwd = readString(session, ['cwd'])
   if (cwd === null) return sessionId

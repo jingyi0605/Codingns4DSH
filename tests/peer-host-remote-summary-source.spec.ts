@@ -128,6 +128,25 @@ test('旧版或无效投影不伪造实时序号，仍保留标题回退', async
   }
 })
 
+test('归档成员缺少 session/list 元数据时按未命名会话投影', async () => {
+  const source = createPeerHostRemoteSummarySource({
+    scope,
+    transport: {
+      async rpc() { return { items: [] } },
+      stream() {
+        return asyncIterableOf([{ type: 'baseline', value: {
+          items: [{ workspaceId: 'workspace-a', sessionIds: ['archived'] }],
+          archivedSessionIds: ['archived'],
+        } }])
+      },
+    },
+  })
+
+  const session = (await source.load())[0]?.archivedSessions?.[0]
+  assert.equal(session?.blank, true)
+  assert.equal(session?.title, 'archived')
+})
+
 test('远端摘要合并目标 Host 的 CLI 会话适配器映射', async () => {
   const source = createPeerHostRemoteSummarySource({
     scope,
@@ -158,7 +177,7 @@ test('远端摘要对缺失字段和空 baseline 保持容错', async () => {
     displayName: 'workspace-b',
     // 目标未上报 path 时退回 workspaceId，保证原生视图字段完整。
     path: 'workspace-b',
-    sessions: [{ sessionId: 'missing-session', title: 'missing-session', status: 'idle', activity: 'unknown', updatedAt: 0, blank: false }],
+    sessions: [{ sessionId: 'missing-session', title: 'missing-session', status: 'idle', activity: 'unknown', updatedAt: 0, blank: true }],
   }])
 
   const empty = createPeerHostRemoteSummarySource({
@@ -211,7 +230,7 @@ test('session/list 协议失败时仍保留已显式添加的远端工作区', a
     workspaceId: 'workspace-a',
     displayName: '项目 A',
     path: '/repo/a',
-    sessions: [{ sessionId: 'session-a', title: 'session-a', status: 'idle', activity: 'unknown', updatedAt: 0, blank: false }],
+    sessions: [{ sessionId: 'session-a', title: 'session-a', status: 'idle', activity: 'unknown', updatedAt: 0, blank: true }],
   }])
 })
 
