@@ -6,6 +6,7 @@ import {
   parseMacosVmStat,
   readProcessMemory,
   readHostMemory,
+  readSessionMemoryDiagnostics,
 } from '../src/host/features/host-status.js'
 
 const fixture = (name: string) => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
@@ -100,4 +101,80 @@ test('host/status includes bounded process memory counters and handle diagnostic
   const currentMemory = readProcessMemory()
   assert.ok(currentMemory.rssBytes >= currentMemory.heapUsedBytes)
   assert.deepEqual(Object.keys(processMemory).sort(), Object.keys(currentMemory).sort())
+  assert.equal(status.sessionMemory, undefined)
+})
+
+test('readSessionMemoryDiagnostics summarizes live sessions, top-5 ranking, agents, and projection cache without snapshotEvents', async () => {
+  let snapshotCalled = false
+  const makeSession = (id: string, count: number, payloadLen: number, isSubagent = false) => {
+    const events = Array.from({ length: count }, (_, seq) => ({
+      type: 'tool/ptc-dispatch',
+      seq,
+      data: { content: 'x'.repeat(payloadLen) },
+    }))
+    return {
+      id,
+      header: { id, ...(isSubagent ? { origin: 'subagent' } : {}) },
+      seq: count,
+      eventAt: (idx: number) => events[idx],
+      snapshotEvents() {
+        snapshotCalled = true
+        return events
+      },
+    }
+  }
+
+  const dshContext = {
+    get(name: string) {
+      if (name === 'sessions') {
+        return {
+          list: () => [
+            makeSession('s-1', 10, 100),
+            makeSession('s-giant', 200, 5000),
+            makeSession('s-sub', 60, 200, true),
+            makeSession('s-2', 40, 100),
+            makeSession('s-3', 30, 100),
+            makeSession('s-4', 20, 100),
+          ],
+        }
+      }
+      if (name === 'agents') {
+        return { list: () => [{ id: 's-giant' }, { id: 's-sub' }] }
+      }
+      if (name === 'storageDomain') {
+        return {
+          get(domainName: string) {
+            if (domainName !== 'session_projcache') return undefined
+            return { table: (tableName: string) => tableName === 'sessions' ? { size: 2838 } : undefined }
+          },
+        }
+      }
+      return undefined
+    },
+  }
+
+  const diagnostics = readSessionMemoryDiagnostics(dshContext)
+  assert.equal(snapshotCalled, false, 'diagnostics must never trigger snapshotEvents()')
+  assert.ok(diagnostics !== undefined)
+  assert.equal(diagnostics.liveSessionCount, 6)
+  assert.equal(diagnostics.liveAgentCount, 2)
+  assert.equal(diagnostics.liveTotalEventCount, 360)
+  assert.equal(diagnostics.projectionCacheEntries, 2838)
+  assert.equal(diagnostics.topLiveSessions.length, 5)
+  assert.equal(diagnostics.topLiveSessions[0]?.sessionId, 's-giant')
+  assert.equal(diagnostics.topLiveSessions[0]?.eventCount, 200)
+  assert.ok((diagnostics.topLiveSessions[0]?.estimatedBytes ?? 0) > 900_000)
+  assert.equal(diagnostics.topLiveSessions[1]?.sessionId, 's-sub')
+  assert.equal(diagnostics.topLiveSessions[1]?.isSubagent, true)
+
+  let handler: ((action: string) => Promise<Record<string, unknown>>) | undefined
+  createHostStatusFeature().start({
+    services: {
+      rpc: { register: (_namespace: string, value: typeof handler) => { handler = value; return () => undefined } },
+      dshContext,
+    },
+    resources: { add: () => undefined },
+  } as never)
+  const status = await handler!('status')
+  assert.deepEqual(status.sessionMemory, diagnostics)
 })

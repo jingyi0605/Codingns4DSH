@@ -440,6 +440,10 @@ export type {
 } from './contracts/signaling.js'
 export type {
   DshHostStatus,
+  HostLiveSessionMemorySummary,
+  HostProcessMemory,
+  HostSessionHandleStatus,
+  HostSessionMemoryDiagnostics,
 } from './contracts/host-status.js'
 export {
   SESSION_DELETION_RPC_ENDPOINTS,

@@ -14,6 +14,8 @@ export interface DshHostStatus {
   processMemory?: HostProcessMemory
   /** 当前进程可观测的会话句柄计数；写句柄仍由 DSH 负责生命周期。 */
   sessionHandles?: HostSessionHandleStatus
+  /** 当前进程常驻的活跃会话与投影缓存诊断；只读采样，不触发全量事件克隆。 */
+  sessionMemory?: HostSessionMemoryDiagnostics
 }
 
 export interface HostProcessMemory {
@@ -30,4 +32,19 @@ export interface HostSessionHandleStatus {
   openWriteHandles: number
   maxOpenHandles: number
   evictedTotal: number
+}
+
+export interface HostLiveSessionMemorySummary {
+  sessionId: string
+  eventCount: number
+  estimatedBytes: number
+  isSubagent?: boolean
+}
+
+export interface HostSessionMemoryDiagnostics {
+  liveSessionCount: number
+  liveAgentCount?: number
+  liveTotalEventCount: number
+  topLiveSessions: readonly HostLiveSessionMemorySummary[]
+  projectionCacheEntries?: number
 }
