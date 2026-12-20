@@ -178,7 +178,18 @@ export function createCliAdaptersFeature(options: {
       }
       let subscriptions: Pick<ProviderSubscriptionService, 'read' | 'reset'> = options.subscriptions ?? buildSubscriptions(context.services.settings?.get())
       const subscriptionOverview = new SubscriptionOverviewService({
-        readCatalog: () => registry.catalog(),
+        // The overview is often the first catalog consumer on a fresh Stage0
+        // process. `registry.catalog()` intentionally reports adapters as
+        // pending until their one-time detection finishes, which would make
+        // the overview keep only its synthetic DSH candidate and never retry.
+        // Resolve that startup state before filtering to installed adapters.
+        readCatalog: async () => {
+          const catalog = await registry.catalog()
+          const pending = catalog
+            .filter(adapter => adapter.enabled && (adapter.detectionState === 'pending' || adapter.detectionState === 'running'))
+            .map(adapter => adapter.id)
+          return pending.length === 0 ? catalog : registry.catalogForUse(pending)
+        },
         readSubscription: (adapterId, readOptions) => subscriptions.read(adapterId, undefined, undefined, readOptions),
       })
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
