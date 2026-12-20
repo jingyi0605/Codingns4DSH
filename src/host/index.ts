@@ -5,13 +5,15 @@
  * 资源释放由注册表负责，设置里的模块开关通过 watch 驱动 reconcile。入口本身
  * 只负责装配，不承载任何具体业务逻辑，因此新增模块不需要修改这个文件。
  */
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { FeatureRegistry } from '../features/registry.js'
 import { captureRestartFeatureStates, DEFAULT_SESSION_HANDLE_EVICTION_SETTINGS, enabledFeatureNames, type CodingNsSettings, type SessionHandleEvictionSettings } from '../shared/contracts/config.js'
 import { HOST_FEATURES, createHostFeatures } from './features/index.js'
 import type { CodingNsHostServices } from './features/types.js'
 import { registerCodingNsRpc } from './rpc.js'
-import { CodingNsRpcTable } from './rpc-table.js'
+import { CodingNsRpcError, CodingNsRpcTable } from './rpc-table.js'
 import { cleanupLegacyAssistantSettings, registerCodingNsSettings } from './settings.js'
 import { createCodingNsNativeSessionBridge } from './native-session-bridge.js'
 import { createSessionTranslationService } from './features/session-translation-service.js'
@@ -49,6 +51,7 @@ import { createNativeLlmTextAdapter } from '../dsh-capabilities/host/llm-text-ad
 import { resolveHostPushLocale } from './browser-text.js'
 import { getAdapterRegistry } from './cli-adapters/registry-holder.js'
 import { AgentRoleService } from './roles/service.js'
+import { ArchiveTimestampTracker } from './session-cleanup/archive-timestamps.js'
 import { installActivationFailureLog } from './activation-failure-log.js'
 
 export async function apply(ctx?: Context): Promise<void> {
@@ -237,6 +240,14 @@ export async function apply(ctx?: Context): Promise<void> {
     const sessionTranslation = createSessionTranslationService(hostCtx, dshVersion)
     const credentialService = new CredentialService()
     const credentialBroker = new CredentialBroker({ service: credentialService })
+    // Track archive timestamps unconditionally on Host startup so sidebar archive views
+    // and cleanup share one durable source without waiting for sessionPersistence capability probes.
+    const archiveTimestampsStateDir = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+    const archiveTimestamps = new ArchiveTimestampTracker({
+      stateDirectory: archiveTimestampsStateDir,
+      dshContext: hostCtx,
+    })
+    hostCtx.effect(() => () => archiveTimestamps.dispose(), 'codingns4dsh: 会话归档时间追踪')
     const webServerPort = (hostCtx as Context & { webServer: { port?: number } }).webServer.port
     const browserEntryUrl = capabilityProfile.capabilities.get('web.browser-entry-url')?.value as BrowserEntryUrl | undefined
     const dshWebAuthenticatedUrl = webServerPort === undefined ? undefined : browserEntryUrl?.(`http://127.0.0.1:${webServerPort}`)
@@ -302,7 +313,13 @@ export async function apply(ctx?: Context): Promise<void> {
         avatarAdapterRunner: () => getAdapterRegistry(),
         locale: () => resolveHostPushLocale(settingsContext.settings),
       }),
+      archiveTimestamps,
     }
+    const disposeArchiveTimestampsRpc = services.rpc.register('archiveTimestamps', async (action) => {
+      if (action === 'list') return archiveTimestamps.toRecord()
+      throw new CodingNsRpcError('CODINGNS_RPC_NOT_FOUND', `未知 Codingns4DSH RPC: archiveTimestamps/${action}`)
+    })
+    hostCtx.effect(() => disposeArchiveTimestampsRpc, 'codingns4dsh: 会话归档时间 RPC')
     const debug = new DebugWorkspaceService({
       resolveWorkspaceRoot: (workspaceId) => workspaceRoots.get(workspaceId) ?? resolveRegistryWorkspaceRoot(hostCtx, workspaceId),
       terminalProcesses: terminal.processService,

@@ -319,6 +319,7 @@ const CODINGNS_RPC_ENDPOINTS = [
   'magpie/context', 'magpie/usage/dashboard', 'magpie/usage/dashboard/stream', 'magpie/usage/requests', 'magpie/usage/account/update', 'magpie/usage/reset',
   'magpie/management/snapshot', 'magpie/management/provider/update', 'magpie/management/group/update', 'magpie/management/account/update', 'magpie/management/detection',
   'sessionDeletion/prepare', 'sessionDeletion/commit', 'sessionDeletion/status', 'sessionDeletion/cancel', 'sessionDeletion/list',
+  'archiveTimestamps/list',
   'sessionCleanup/list', 'sessionCleanup/previewTrash', 'sessionCleanup/trash', 'sessionCleanup/listTrash', 'sessionCleanup/restore', 'sessionCleanup/purge',
   'cloudComputer/list', 'cloudComputer/pair', 'cloudComputer/update', 'cloudComputer/remove', 'cloudComputer/setDefault', 'cloudComputer/check', 'cloudComputer/restart',
   'cloudComputer/sessions/list', 'cloudComputer/sessions/create', 'cloudComputer/sessions/close', 'cloudComputer/session/binding',

@@ -11,6 +11,7 @@ import type { CredentialService } from '../credentials/service.js'
 import type { CredentialBroker } from '../credentials/broker.js'
 import type { SessionHandleEvictionController } from '../session-handle-eviction.js'
 import type { AgentRoleService } from '../roles/service.js'
+import type { ArchiveTimestampTracker } from '../session-cleanup/archive-timestamps.js'
 
 export interface CodingNsHostEvents {
   on(name: string, listener: (...args: any[]) => any, options?: unknown): unknown
@@ -74,4 +75,6 @@ export interface CodingNsHostServices {
   readonly sessionHandleEviction?: SessionHandleEvictionController | undefined
   /** Host-owned Custom Agent Role service; shared across prompt assembly, delegation, and Team spawn. */
   readonly agentRoles?: AgentRoleService
+  /** Host-owned session archive timestamp tracker shared across cleanup and sidebar archive modal. */
+  readonly archiveTimestamps?: ArchiveTimestampTracker
 }

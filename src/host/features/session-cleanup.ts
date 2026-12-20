@@ -44,12 +44,15 @@ export function createSessionCleanupFeature(
       const host = context.services.dshContext
       const connection = readService(host, 'connection')
       const stateDirectory = options.stateDirectory
-        ?? process.env.CODINGNS4DSH_STATE_DIR?.trim()
-        ?? join(homedir(), '.config', 'codingns4dsh')
+        ?? (process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh'))
+      const sharedArchiveTimestamps = options.stateDirectory === undefined && options.now === undefined
+        ? context.services.archiveTimestamps
+        : undefined
 
       const service = new SessionCleanupService({
         dshContext: host,
         stateDirectory,
+        ...(sharedArchiveTimestamps === undefined ? {} : { archiveTimestamps: sharedArchiveTimestamps }),
         readCliSessions: async () => {
           const fromFile = await readCliSessionRecordsFromFile(resolveCliSessionsFilePath(stateDirectory))
           const fromSettings = context.services.settings?.get().cliSessions ?? []

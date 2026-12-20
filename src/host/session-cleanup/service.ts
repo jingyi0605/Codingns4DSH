@@ -67,6 +67,7 @@ export interface SessionCleanupServiceOptions {
   readonly emitNativeRemoved?: (sessionId: string) => void
   readonly externalEnv?: ExternalCleanupEnv
   readonly externalRegistry?: ExternalSessionCleanupRegistry
+  readonly archiveTimestamps?: ArchiveTimestampTracker
   readonly reservationTimeoutMs?: number
   readonly now?: () => number
 }
@@ -76,6 +77,7 @@ export class SessionCleanupService {
   readonly trashStore: SessionTrashStore
   readonly externalRegistry: ExternalSessionCleanupRegistry
   readonly jobs: SessionCleanupJobManager
+  private readonly ownsArchiveTimestamps: boolean
   private coordinator: AcquiredSessionCoordinator | undefined
   private readonly now: () => number
   private readonly reservationTimeoutMs: number
@@ -87,7 +89,8 @@ export class SessionCleanupService {
     this.now = options.now ?? Date.now
     this.reservationTimeoutMs = options.reservationTimeoutMs ?? DEFAULT_RESERVATION_TIMEOUT_MS
     this.externalEnv = options.externalEnv ?? {}
-    this.archiveTimestamps = new ArchiveTimestampTracker({
+    this.ownsArchiveTimestamps = options.archiveTimestamps === undefined
+    this.archiveTimestamps = options.archiveTimestamps ?? new ArchiveTimestampTracker({
       stateDirectory: options.stateDirectory,
       dshContext: options.dshContext,
       now: this.now,
@@ -116,7 +119,7 @@ export class SessionCleanupService {
     if (this.disposed) return
     this.disposed = true
     this.jobs.dispose()
-    this.archiveTimestamps.dispose()
+    if (this.ownsArchiveTimestamps) this.archiveTimestamps.dispose()
     this.coordinator?.release()
     this.coordinator = undefined
   }

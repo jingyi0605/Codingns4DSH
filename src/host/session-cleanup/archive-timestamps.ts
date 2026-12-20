@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { debugWarn } from '../../shared/debug.js'
 
 const ARCHIVE_TIMESTAMPS_FILENAME = 'session-archive-timestamps.json'
 
@@ -44,6 +45,10 @@ export class ArchiveTimestampTracker {
 
   entries(): ReadonlyMap<string, number> {
     return this.timestamps
+  }
+
+  toRecord(): Readonly<Record<string, number>> {
+    return Object.fromEntries(this.timestamps.entries())
   }
 
   /** Record archive timestamp without overwriting an existing timestamp for the same session. */
@@ -95,8 +100,12 @@ export class ArchiveTimestampTracker {
       try {
         const dispose = on.call(dshContext, event, listener)
         if (typeof dispose === 'function') this.unsubscribers.push(dispose as () => void)
-      } catch {
+      } catch (error) {
         // Host context may not expose event bus in minimal test environments.
+        debugWarn('codingns4dsh: archive timestamp listener registration skipped', {
+          event,
+          error: error instanceof Error ? error.message : String(error),
+        })
       }
     }
     subscribe('workspace/session-archived', (payload) => {
