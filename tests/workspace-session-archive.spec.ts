@@ -109,6 +109,66 @@ test('归档摘要兼容 DSH RemoteResult 并优先使用工作区成员关系',
   }])
 })
 
+test('归档摘要兼容远端 session/list 的顶层标题字段', async () => {
+  const result = await loadWorkspaceArchivedSessions({
+    workspace: {
+      async *follow() {
+        yield { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', path: '/work/a', sessionIds: ['archived'] }], archivedSessionIds: ['archived'] } }
+      },
+    },
+    session: {
+      async list() {
+        return { items: [{ sessionId: 'archived', updatedAt: 1_800_000_000_000, title: '远端归档标题' }] }
+      },
+    },
+  })
+
+  assert.equal(result.get('workspace-a')?.[0]?.title, '远端归档标题')
+})
+
+test('归档摘要从远端 session/projections 补齐缺失的标题', async () => {
+  const result = await loadWorkspaceArchivedSessions({
+    workspace: {
+      async *follow() {
+        yield { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', path: '/work/a', sessionIds: ['archived'] }], archivedSessionIds: ['archived'] } }
+      },
+    },
+    session: {
+      async list() {
+        return { items: [{ sessionId: 'archived', updatedAt: 1_800_000_000_000 }] }
+      },
+      async projections() {
+        return { ok: true, value: { asOfSeq: 8, values: { title: '投影中的远端标题' } } }
+      },
+    },
+  })
+
+  assert.equal(result.get('workspace-a')?.[0]?.title, '投影中的远端标题')
+})
+
+test('归档摘要从远端 session/follow 快照补齐缺失的标题', async () => {
+  const result = await loadWorkspaceArchivedSessions({
+    workspace: {
+      async *follow() {
+        yield { type: 'baseline', value: { items: [{ workspaceId: 'workspace-a', path: '/work/a', sessionIds: ['archived'] }], archivedSessionIds: ['archived'] } }
+      },
+    },
+    session: {
+      async list() {
+        return { items: [{ sessionId: 'archived', updatedAt: 1_800_000_000_000 }] }
+      },
+      async projections() {
+        return { ok: true, value: null }
+      },
+      async *follow() {
+        yield { type: 'snapshot', projections: { asOfSeq: 9, values: { title: '快照中的远端标题' } }, records: [] }
+      },
+    },
+  })
+
+  assert.equal(result.get('workspace-a')?.[0]?.title, '快照中的远端标题')
+})
+
 test('没有归档会话时不渲染归档入口', async () => {
   const header = new FakeArchiveElement('div')
   header.setAttribute('role', 'treeitem')

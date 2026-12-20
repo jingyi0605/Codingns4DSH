@@ -24,6 +24,7 @@ interface RemoteWorkspaceApi {
 
 interface RemoteSessionApi {
   readonly list?: (request: { readonly cursor?: string }) => Promise<unknown>
+  readonly projections?: (request: { readonly sessionId: string }) => Promise<unknown>
   readonly follow?: (request: {
     readonly address: { readonly kind: 'session'; readonly sessionId: string }
     readonly maxMessages?: number
@@ -38,6 +39,7 @@ interface CodingNsRemote {
 export interface ArchivedSessionItem {
   readonly sessionId: string
   readonly title: string
+  readonly blank?: boolean
   readonly createdAt?: number
   readonly archivedAt: number
   readonly workspaceId?: string
@@ -80,7 +82,7 @@ export async function loadWorkspaceArchivedSessions(
   now: () => number = Date.now,
   readArchiveTimestamps?: WorkspaceSessionArchiveDomOptions['readArchiveTimestamps'],
 ): Promise<ReadonlyMap<string, readonly ArchivedSessionItem[]>> {
-  return (await loadArchiveSnapshot(normalizeRemote(remote), now, undefined, readArchiveTimestamps)).byWorkspace
+  return (await loadArchiveSnapshot(normalizeRemote(remote), now, undefined, true, readArchiveTimestamps)).byWorkspace
 }
 
 /**
@@ -117,7 +119,7 @@ export function startWorkspaceSessionArchiveDom(
       await loading
       if (!force || disposed) return
     }
-    loading = loadArchiveSnapshot(remote, now, readNativeWorkspaceSnapshot, readArchiveTimestamps).then((next) => {
+    loading = loadArchiveSnapshot(remote, now, readNativeWorkspaceSnapshot, false, readArchiveTimestamps).then((next) => {
       if (disposed) return
       snapshot = next
       scan()
@@ -307,6 +309,7 @@ async function loadArchiveSnapshot(
   remote: CodingNsRemote,
   now: () => number,
   readNativeSnapshot?: () => NativeWorkspaceSnapshot | undefined,
+  resolveTitles = true,
   readArchiveTimestamps?: WorkspaceSessionArchiveDomOptions['readArchiveTimestamps'],
 ): Promise<ArchiveSnapshot> {
   const [workspaces, sessions, recordedArchiveTimestamps] = await Promise.all([
@@ -314,6 +317,7 @@ async function loadArchiveSnapshot(
     readSessionList(remote.session),
     loadRecordedArchiveTimestamps(readArchiveTimestamps),
   ])
+  const projectedTitles = resolveTitles ? await loadMissingSessionTitles(remote.session, sessions) : new Map<string, SessionTitleMetadata>()
   const byId = new Map(sessions.map((item) => [item.sessionId, item]))
   const result = new Map<string, ArchivedSessionItem[]>()
   for (const workspace of workspaces) {
@@ -324,7 +328,8 @@ async function loadArchiveSnapshot(
       const recordedArchivedAt = recordedArchiveTimestamps.get(sessionId) ?? 0
       items.push({
         sessionId,
-        title: session.title,
+        title: projectedTitles.get(sessionId)?.title ?? session.title,
+        ...(projectedTitles.get(sessionId)?.blank === true || session.blank === true ? { blank: true } : {}),
         ...(session.createdAt === undefined ? {} : { createdAt: session.createdAt }),
         archivedAt: recordedArchivedAt > 0
           ? recordedArchivedAt
@@ -375,6 +380,7 @@ interface SessionRecord {
   readonly updatedAt: number
   readonly archivedAt: number
   readonly title: string
+  readonly blank?: boolean
   readonly createdAt?: number
   readonly cwd?: string
   readonly workspaceId?: string
@@ -437,9 +443,7 @@ async function readSessionList(api: RemoteSessionApi | undefined): Promise<Sessi
     const record = asRecord(item)
     const sessionId = readString(record?.sessionId)
     if (sessionId === undefined) return []
-    const projections = asRecord(record?.projections)
-    const values = asRecord(projections?.values)
-    const titleValue = values?.title
+    const titleValue = readSessionTitle(record)
     const cwd = readString(record?.cwd)
     const workspaceIdValue = readString(record?.workspaceId)
     const archivedAt = typeof record?.archivedAt === 'number' && Number.isFinite(record.archivedAt) ? record.archivedAt : 0
@@ -448,11 +452,112 @@ async function readSessionList(api: RemoteSessionApi | undefined): Promise<Sessi
       sessionId,
       updatedAt: typeof record?.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0,
       archivedAt,
-      title: typeof titleValue === 'string' && titleValue.trim() ? titleValue.trim() : sessionId,
+      title: titleValue ?? sessionId,
+      ...(record?.blank === true ? { blank: true } : {}),
       ...(createdAt === undefined ? {} : { createdAt }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(workspaceIdValue === undefined ? {} : { workspaceId: workspaceIdValue }),
     }]
+  })
+}
+
+/** 兼容不同 DSH 版本的 session/list 标题字段。 */
+function readSessionTitle(record: Record<string, any> | undefined): string | undefined {
+  const projections = asRecord(record?.projections)
+  const projected = readString(asRecord(projections?.values)?.title)
+    ?? readString(asRecord(record?.projectionValues)?.title)
+    ?? readString(record?.displayTitle)
+    ?? readString(record?.title)
+  return projected
+}
+
+/** 归档会话可能没有在 session/list 中加载 title，直接读取其持久化投影。 */
+interface SessionTitleMetadata {
+  readonly title?: string
+  readonly blank?: boolean
+}
+
+async function loadMissingSessionTitles(
+  api: RemoteSessionApi | undefined,
+  sessions: readonly Pick<SessionRecord, 'sessionId' | 'title'>[],
+): Promise<ReadonlyMap<string, SessionTitleMetadata>> {
+  const projections = api?.projections
+  if (projections === undefined) return new Map()
+  const missing = sessions.filter((session) => session.title === session.sessionId)
+  const result = new Map<string, SessionTitleMetadata>()
+  let nextIndex = 0
+  await Promise.all(Array.from({ length: Math.min(4, missing.length) }, async () => {
+    while (nextIndex < missing.length) {
+      const session = missing[nextIndex]
+      nextIndex += 1
+      if (session === undefined) continue
+      try {
+        const response = asRecord(unwrapRemoteValue(await withArchiveTimeout(projections({ sessionId: session.sessionId }), 2_000)))
+        const values = asRecord(response?.values)
+        const title = readString(values?.title) ?? readString(response?.title)
+        const blank = asRecord(values?.sessionListMetadata)?.blank === true
+        const follow = title === undefined && !blank ? await readSessionTitleFromFollow(api, session.sessionId) : undefined
+        if (title !== undefined || blank || follow !== undefined) {
+          result.set(session.sessionId, {
+            ...(title === undefined ? {} : { title }),
+            ...(blank ? { blank: true } : {}),
+            ...(follow === undefined ? {} : follow),
+          })
+        }
+      } catch {
+        // A missing projection must not prevent the rest of the archive list from rendering.
+      }
+    }
+  }))
+  return result
+}
+
+async function readSessionTitleFromFollow(api: RemoteSessionApi | undefined, sessionId: string): Promise<SessionTitleMetadata | undefined> {
+  if (api?.follow === undefined) return undefined
+  try {
+    const stream = await withArchiveTimeout(Promise.resolve(api.follow({
+      address: { kind: 'session', sessionId },
+      maxMessages: 1,
+    })), 2_000)
+    const iterator = stream[Symbol.asyncIterator]()
+    try {
+      const first = await withArchiveTimeout(iterator.next(), 2_000)
+      const frame = asRecord(first.value)
+      const projectionValues = asRecord(asRecord(frame?.projections)?.values)
+      const snapshotTitle = readString(projectionValues?.title)
+        ?? readString(asRecord(frame?.projections)?.title)
+      const snapshotBlank = asRecord(projectionValues?.sessionListMetadata)?.blank === true
+      if (snapshotTitle !== undefined || snapshotBlank) {
+        return {
+          ...(snapshotTitle === undefined ? {} : { title: snapshotTitle }),
+          ...(snapshotBlank ? { blank: true } : {}),
+        }
+      }
+      const records = Array.isArray(frame?.records) ? frame.records : []
+      for (let index = records.length - 1; index >= 0; index -= 1) {
+        const event = asRecord(asRecord(records[index])?.event)
+        if (event?.type !== 'session/title') continue
+        const title = readString(asRecord(event.data)?.title) ?? readString(event?.title)
+        if (title !== undefined) return { title }
+      }
+      return undefined
+    } finally {
+      await iterator.return?.()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function withArchiveTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('读取归档会话标题超时')), timeoutMs)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
   })
 }
 
@@ -823,7 +928,7 @@ function openArchiveModal(
   const render = (): void => {
     list.replaceChildren()
     const keyword = search.value.trim().toLocaleLowerCase()
-    const filtered = displayItems.filter((item) => item.title.toLocaleLowerCase().includes(keyword))
+    const filtered = displayItems.filter((item) => archiveItemDisplayTitle(item, t).toLocaleLowerCase().includes(keyword))
     for (const item of filtered) list.appendChild(createArchiveRow(item, context))
     if (filtered.length === 0) {
       const empty = dom.createElement('p')
@@ -844,11 +949,20 @@ function openArchiveModal(
   dom.body.appendChild(overlay)
   render()
   search.focus()
-  void loadMissingSessionCreationTimes(items, context.remote.session).then((creationTimes) => {
-    if (creationTimes.size === 0 || dom.querySelector(`[${WORKSPACE_SESSION_ARCHIVE_MODAL_ATTRIBUTE}]`) !== overlay) return
+  void Promise.all([
+    loadMissingSessionCreationTimes(items, context.remote.session),
+    loadMissingSessionTitles(context.remote.session, items),
+  ]).then(([creationTimes, projectedTitles]) => {
+    if (creationTimes.size === 0 && projectedTitles.size === 0 || dom.querySelector(`[${WORKSPACE_SESSION_ARCHIVE_MODAL_ATTRIBUTE}]`) !== overlay) return
     displayItems = items.map((item) => {
       const createdAt = creationTimes.get(item.sessionId)
-      return item.createdAt !== undefined || createdAt === undefined ? item : { ...item, createdAt }
+      const metadata = projectedTitles.get(item.sessionId)
+      return {
+        ...item,
+        ...(item.createdAt !== undefined || createdAt === undefined ? {} : { createdAt }),
+        ...(metadata?.title === undefined ? {} : { title: metadata.title }),
+        ...(metadata?.blank === true ? { blank: true } : {}),
+      }
     })
     render()
   })
@@ -899,14 +1013,15 @@ function createArchiveRow(
 ): HTMLElement {
   const { dom, adapterIdForSession, t, isPendingDeletion, onCancelPendingDeletion, onChanged } = context
   const pendingDeletion = isPendingDeletion?.(item.sessionId) === true
+  const displayTitle = archiveItemDisplayTitle(item, t)
   const row = dom.createElement('div')
   Object.assign(row.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '12px 0', borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08))' })
   const content = dom.createElement('div')
   Object.assign(content.style, { minWidth: '0', flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: '4px' })
   // 移动端窄屏下第一行只保留标题，独占整行以避免被标签与时间挤压截断。
   const name = dom.createElement('strong')
-  name.textContent = item.title
-  name.title = item.title
+  name.textContent = displayTitle
+  name.title = displayTitle
   Object.assign(name.style, { minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '15px' })
   // Metadata wraps as needed so both timestamps remain readable on narrow screens.
   const meta = dom.createElement('div')
@@ -936,7 +1051,7 @@ function createArchiveRow(
     cancelBtn.addEventListener('click', async () => {
       cancelBtn.disabled = true
       cancelBtn.textContent = t('archive.processing')
-      const result = await onCancelPendingDeletion(item.sessionId, item.title)
+      const result = await onCancelPendingDeletion(item.sessionId, displayTitle)
       if (!result.cancelled) {
         cancelBtn.disabled = false
         cancelBtn.textContent = t('archive.cancelPendingDeletion')
@@ -956,6 +1071,10 @@ function createArchiveRow(
   const restore = createRestoreButton(item, row, context)
   row.append(content, restore)
   return row
+}
+
+function archiveItemDisplayTitle(item: ArchivedSessionItem, t: CodingNsTranslator): string {
+  return item.blank === true ? t('sessionDeletion.untitled') : item.title
 }
 
 function createPendingDeletionBadge(
