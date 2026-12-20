@@ -39,6 +39,11 @@ export interface PeerHostRemoteEventsOptions {
   reply(scope: HostScope, payload: unknown, signal: AbortSignal): Promise<unknown>
   /** 只接入聚合中可见的会话，不能把其他工作区的弹窗带进当前客户端。 */
   accepts(agentId: string, scope: HostScope): boolean
+  /**
+   * 交互事件早于聚合轮询到达时（例如远端新建会话立刻发起审批，或页面重载后远端立即回放待审批），
+   * 允许先刷新一次聚合摘要再判定是否属于可见工作区，避免直接回传 `next` 永久丢弃弹窗。
+   */
+  resolveAccepted?(agentId: string, scope: HostScope, signal: AbortSignal): Promise<boolean>
   /** 将远端会话运行态增量同步到 PeerHost 自己的导航投影。 */
   onSessionStatus?: (sessionId: string, running: boolean, scope: HostScope) => void
   prepare?(): Promise<void>
@@ -60,6 +65,14 @@ export class PeerHostRemoteEvents {
   private readonly instanceId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 
   constructor(private readonly options: PeerHostRemoteEventsOptions) {}
+
+  /** 当前是否已有原生 `$events` 消费者挂载到聚合流。 */
+  hasActiveGeneration(): boolean {
+    for (const generation of this.generations) {
+      if (!generation.controller.signal.aborted) return true
+    }
+    return false
+  }
 
   setPeers(scopes: readonly HostScope[]): void {
     this.peers.clear()
@@ -244,7 +257,16 @@ export class PeerHostRemoteEvents {
     }
     // Host 全局设置、插件和账号通知不属于远端会话，不混入本机事件总线。
     if (frame?.type !== 'waterfall' || typeof frame.eventId !== 'string' || typeof frame.agentId !== 'string') return
-    if (!INTERACTION_EVENTS.has(String(frame.event)) || !this.options.accepts(frame.agentId, scope)) {
+    if (!INTERACTION_EVENTS.has(String(frame.event))) {
+      await this.options.reply(scope, { args: { clientId, eventId: frame.eventId, outcome: { kind: 'next' } } }, signal)
+      return
+    }
+    let accepted = this.options.accepts(frame.agentId, scope)
+    if (!accepted && this.options.resolveAccepted !== undefined) {
+      accepted = await this.options.resolveAccepted(frame.agentId, scope, signal).catch(() => false)
+      if (signal.aborted) return
+    }
+    if (!accepted) {
       await this.options.reply(scope, { args: { clientId, eventId: frame.eventId, outcome: { kind: 'next' } } }, signal)
       return
     }

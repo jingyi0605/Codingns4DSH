@@ -276,3 +276,57 @@ test('本机代次结束时清理全部远端，下一代同名事件不能使�
     await assert.rejects(f.events.reply({ args: { clientId: 'local-client', eventId: first.eventId } }), /交互已结束/)
   } finally { f.events.dispose() }
 })
+
+test('审批早于聚合轮询到达时先触发 resolveAccepted 再决定投递或回传 next，并准确反映活跃代次', { timeout: 3000 }, async () => {
+  const local = new Source()
+  const peer = new Source()
+  const visible = new Set<string>()
+  const replies: Array<{ scope: unknown; payload: any }> = []
+  let resolves = 0
+  const target = scope('a')
+  const visibleId = createVirtualSessionId('a', 'new-session')
+  const hiddenId = createVirtualSessionId('a', 'hidden-session')
+  const events = new PeerHostRemoteEvents({
+    open: (_scope, signal) => {
+      peer.push({ type: 'ready', clientId: 'remote-client' })
+      return peer.open(signal)
+    },
+    reply: async (replyScope, payload) => { replies.push({ scope: replyScope, payload }); return true },
+    accepts: (agentId) => visible.has(agentId),
+    resolveAccepted: async (agentId) => {
+      resolves += 1
+      if (agentId === visibleId) visible.add(agentId)
+      return visible.has(agentId)
+    },
+  })
+  assert.equal(events.hasActiveGeneration(), false)
+  const controller = new AbortController()
+  const iterator = events.open(signal => local.open(signal), controller.signal)[Symbol.asyncIterator]()
+  try {
+    local.push({ type: 'ready', clientId: 'local-client' })
+    assert.deepEqual((await iterator.next()).value, { type: 'ready', clientId: 'local-client' })
+    assert.equal(events.hasActiveGeneration(), true)
+    events.setPeers([target])
+    await setImmediate()
+
+    // 新建会话尚未进入 scopes：resolveAccepted 刷新后发现属于可见工作区，投递审批弹窗。
+    peer.push({ type: 'waterfall', event: 'approval/request', eventId: 'evt-visible', agentId: visibleId, request: { toolName: 'Glob', reason: 'Path outside' } })
+    const delivered = (await iterator.next()).value as any
+    assert.equal(delivered.event, 'approval/request')
+    assert.equal(delivered.agentId, visibleId)
+    assert.equal(resolves, 1)
+    assert.equal(replies.length, 0)
+
+    // 不可见工作区的会话刷新后仍不在可见作用域内：必须回传 next，不泄露弹窗。
+    peer.push({ type: 'waterfall', event: 'approval/request', eventId: 'evt-hidden', agentId: hiddenId, request: { toolName: 'Glob', reason: 'Hidden ws' } })
+    for (let attempt = 0; replies.length === 0 && attempt < 100; attempt++) await delay(5)
+    assert.equal(resolves, 2)
+    assert.equal(replies.length, 1)
+    assert.deepEqual(replies[0]!.payload.args, { clientId: 'remote-client', eventId: 'evt-hidden', outcome: { kind: 'next' } })
+  } finally {
+    controller.abort()
+    await iterator.return?.()
+    events.dispose()
+    assert.equal(events.hasActiveGeneration(), false)
+  }
+})

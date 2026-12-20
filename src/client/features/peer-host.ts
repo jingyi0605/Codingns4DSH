@@ -113,15 +113,16 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
     if (shim !== undefined) {
       shim.activate(transport!.hooks)
       context.resources.add(() => {
+        const hadActiveEventStream = transport!.hasActiveEventStream()
         transport!.dispose()
         resetCrossHostClientStores()
         shim.deactivate()
         // 资源按逆序释放：此时 Desktop 路由和导航订阅已还原，重新加载本机目录，
         // 避免停用 PeerHost 后仍展示最后一个远端 Host 的全局缓存。
         refreshDshModelCatalog(context.services.uiContext)
-        // Web 路径没有额外的原生 Remote 路由，不需要为了停用插件强制结束当前
-        // Connection 代次；否则 DSH 会在每次手动重连后自动再发一次 session/list。
-        if (shim.getMode?.() === 'desktop') reconnectNativeEvents(context.services.uiContext)
+        // 如果 `$events` 已经接入聚合流（Web 与 Desktop 皆可能），停用后切回原生流，
+        // 避免浏览器停留在已销毁的聚合队列上。
+        if (hadActiveEventStream || shim.getMode?.() === 'desktop') reconnectNativeEvents(context.services.uiContext)
       })
       // 原生侧栏在插件 apply 时按引用捕获 `workspaces.list`，只能就地投影这个对象；
       // 没有 shim 就没有原生 Remote 路由，此时不注入，避免出现点不开的远端条目。
@@ -160,10 +161,10 @@ export const peerHostFeature: CodingNsClientFeatureModule = {
         scope.effect(() => watchCrossHostActiveSessionPersistence(scope, () => initialCrossHostRestoreDone), 'codingns4dsh: Cross-Host active session persistence')
       })
       if (navigation !== undefined) context.resources.add(() => navigation.dispose())
-      // Desktop 的原生 `$events` 可能早于插件启动；切换一次客户端连接代次，让
-      // 已打开的流使用聚合入口。Web 路径从 preboot shim 开始就使用当前入口，
-      // 这里重连只会白白触发 DSH 的 session/list 基线刷新。
-      if (shim.getMode?.() === 'desktop') reconnectNativeEvents(context.services.uiContext)
+      // 原生 `$events` 在 Web（`peerHost` 异步等待 `settings.load()` 后才激活 shim）
+      // 和 Desktop 路径下都可能早于插件启动；若当前尚未接入聚合流，切换一次客户端
+      // 连接代次，让 `$events` 通过聚合入口接收远端审批/提问与状态事件。
+      if (!transport!.hasActiveEventStream()) reconnectNativeEvents(context.services.uiContext)
     }
     const panel = startPeerHostManagementPanel({ rpc: context.services.rpc, locale: context.services.locale })
     context.resources.add(() => panel.dispose())
@@ -330,6 +331,7 @@ export function createPeerHostPageTransport(
   /** 跟随原生前台选择刷新 Host 模型目录；返回导航订阅的清理函数。 */
   readonly watchNavigation: () => () => void
   readonly mergeEvents: (local: (signal: AbortSignal) => AsyncIterable<unknown>, signal?: AbortSignal) => AsyncIterable<unknown>
+  readonly hasActiveEventStream: () => boolean
   readonly dispose: () => void
 } {
   const t = resolveCodingNsTranslator(locale)
@@ -903,6 +905,18 @@ export function createPeerHostPageTransport(
     open: (scope, signal) => openRemoteStream('$events', { args: {} }, scope, signal),
     reply: (scope, payload, signal) => codingNsCall('peerHost/native', { method: '$events/result', payload, scope }, signal),
     accepts: (agentId, scope) => scopes.get(agentId)?.targetHostId === scope.targetHostId,
+    resolveAccepted: async (agentId, scope, signal) => {
+      if (scopes.get(agentId)?.targetHostId === scope.targetHostId) return true
+      if (!isPeerHostAggregateRefreshRegistered()) return false
+      try {
+        const refreshTask = Promise.resolve(requestPeerHostAggregateRefresh())
+        await waitForPromiseOrSignal(refreshTask, AbortSignal.any([signal, AbortSignal.timeout(5_000)]))
+      } catch {
+        // 刷新失败或超时时按当前作用域判定，避免卡住远端事件流。
+      }
+      if (signal.aborted) return false
+      return scopes.get(agentId)?.targetHostId === scope.targetHostId
+    },
     onSessionStatus: (sessionId, running) => {
       // 状态帧本身会进入 DSH 原生事件总线；这里仅保留投影覆盖，避免每个
       // true/false 边沿都再发起一次完整 session/list。成员增删仍由聚合刷新负责。
@@ -1286,6 +1300,7 @@ export function createPeerHostPageTransport(
   return {
     hooks,
     mergeEvents: (local, signal) => events.open(local, signal),
+    hasActiveEventStream: () => events.hasActiveGeneration(),
     dispose() {
       unsubscribeCrossHostStore()
       events.dispose()
@@ -2183,4 +2198,16 @@ function PeerHostPanel({ services, enabled }: FeaturePanelProps): ReactElement {
     'aria-disabled': !enabled,
     style: { ...dshSettingsNoteStyle, color: structural ? dshThemeColor.error : dshThemeColor.labelSecondary, opacity: enabled ? 1 : 0.65 },
   }, message)
+}
+
+function waitForPromiseOrSignal(promise: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const finish = (): void => {
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    signal.addEventListener('abort', finish, { once: true })
+    void promise.then(finish, finish)
+  })
 }
