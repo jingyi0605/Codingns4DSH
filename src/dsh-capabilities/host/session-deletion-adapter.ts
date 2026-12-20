@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 
 export interface DshWriteLeaseHandle {
   release(): Promise<void>
@@ -194,6 +195,44 @@ export function readSearchIndexReconcileAdapter(context: unknown): DshSessionQue
     return undefined
   }
   return sessionQuery as unknown as DshSessionQueryLike
+}
+
+/**
+ * Determine whether calling `searchEvents`/`searchSessions` for deletion reconciliation
+ * can be skipped safely without missing any indexed entry.
+ *
+ * When `dsh-session-query-sqlite` is configured with `openAt: 'never'`, or with
+ * `openAt: 'first-search'` while its SQLite index has never been opened (and does not
+ * exist on disk), invoking a search query solely to verify a deleted session would open
+ * SQLite and decompress/clone every persisted session into memory for no reason.
+ */
+export function shouldSkipSearchIndexReconcile(sessionQuery: unknown): boolean {
+  if (!isObject(sessionQuery)) return false
+  const config = safeReadProp(sessionQuery, 'config')
+  if (!isObject(config)) return false
+  const openAt = safeReadProp(config, 'openAt')
+  if (openAt === 'never') return true
+  if (openAt !== 'first-search') return false
+  const hasOpened = safeReadProp(sessionQuery, '_db') !== undefined || safeReadProp(sessionQuery, '_ready') !== undefined
+  if (hasOpened) return false
+  const dbPath = safeReadProp(config, 'path')
+  if (dbPath === ':memory:') return true
+  if (typeof dbPath === 'string' && dbPath.trim() !== '') {
+    try {
+      return !existsSync(dbPath)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+function safeReadProp(target: Record<string, unknown>, key: string): unknown {
+  try {
+    return Reflect.get(target, key)
+  } catch {
+    return undefined
+  }
 }
 
 export function readExclusiveDeploymentVerified(context: unknown): boolean {

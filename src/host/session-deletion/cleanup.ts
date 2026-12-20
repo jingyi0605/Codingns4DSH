@@ -6,6 +6,7 @@ import {
   readService,
   readSpillCleanupAdapter,
   readWorkspaceCleanupAdapter,
+  shouldSkipSearchIndexReconcile,
   spillSessionDirName,
   type DshSessionPersistenceLike,
 } from '../../dsh-capabilities/host/session-deletion-adapter.js'
@@ -242,6 +243,7 @@ async function reconcileSearchIndex(
     if (readService(dshContext, 'sessionQuery') === undefined) return
     throw new Error('sessionQuery does not expose search reconciliation methods')
   }
+  if (shouldSkipSearchIndexReconcile(sessionQuery)) return
   const exec = signal === undefined ? undefined : { signal }
   let eventFound = false
   try {

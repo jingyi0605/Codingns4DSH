@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { spillSessionDirName } from '../src/dsh-capabilities/host/session-deletion-adapter.js'
+import { shouldSkipSearchIndexReconcile, spillSessionDirName } from '../src/dsh-capabilities/host/session-deletion-adapter.js'
+import { executeDerivedCleanup } from '../src/host/session-deletion/cleanup.js'
 import { SessionDeletionService } from '../src/host/session-deletion/service.js'
 import { deriveJsonlProjectKey, encodeJsonlSegment } from '../src/host/session-deletion/target-locator.js'
 
@@ -288,4 +289,78 @@ test('recursively deletes parent with nested subagent descendants in post-order 
   assert.ok(removedEvents.includes('child-1'))
   assert.ok(removedEvents.includes('parent-1'))
   service.dispose()
+})
+
+test('skips search-index reconciliation when SQLite index is disabled or unopened, preventing cold full-corpus loads', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'codingns-sd-search-skip-'))
+  cleanups.push(base)
+  const existingDbPath = join(base, 'existing.sqlite')
+  const missingDbPath = join(base, 'missing.sqlite')
+  writeFileSync(existingDbPath, '')
+
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'never', path: ':memory:' } }), true)
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'first-search', path: ':memory:' } }), true)
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'first-search', path: missingDbPath } }), true)
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'first-search', path: ':memory:' }, _db: {} }), false)
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'first-search', path: existingDbPath } }), false)
+  assert.equal(shouldSkipSearchIndexReconcile({ config: { openAt: 'startup', path: ':memory:' } }), false)
+  assert.equal(shouldSkipSearchIndexReconcile({}), false)
+
+  let searchCalls = 0
+  const persistence = {
+    root: base,
+    async stat() { return undefined },
+    async list() { return [] },
+    async open() { return { async close() {} } },
+    async create() { return { async close() {} } },
+  }
+
+  const skipped = await executeDerivedCleanup({
+    sessionId: 'session-gone',
+    items: ['search-index'],
+    persistence,
+    dshContext: {
+      sessions: { get: () => undefined },
+      sessionQuery: {
+        config: { openAt: 'first-search', path: ':memory:' },
+        _db: undefined,
+        _ready: undefined,
+        async searchEvents() {
+          searchCalls += 1
+          throw new Error('must not open unopened :memory: index')
+        },
+        async searchSessions() {
+          searchCalls += 1
+          return { items: [] }
+        },
+      },
+    },
+  })
+  assert.deepEqual(skipped.completed, ['search-index'])
+  assert.deepEqual(skipped.pending, [])
+  assert.equal(searchCalls, 0)
+
+  // Once the index is already open in-process, reconciliation must still run.
+  const reconciled = await executeDerivedCleanup({
+    sessionId: 'session-gone',
+    items: ['search-index'],
+    persistence,
+    dshContext: {
+      sessions: { get: () => undefined },
+      sessionQuery: {
+        config: { openAt: 'first-search', path: ':memory:' },
+        _db: {},
+        async searchEvents() {
+          searchCalls += 1
+          throw Object.assign(new Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+        },
+        async searchSessions() {
+          searchCalls += 1
+          return { items: [] }
+        },
+      },
+    },
+  })
+  assert.deepEqual(reconciled.completed, ['search-index'])
+  assert.equal(searchCalls, 2)
 })
