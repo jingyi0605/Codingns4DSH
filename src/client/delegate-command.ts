@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { CodingNsCliAdapterDescriptor } from '../shared/contracts/cli-adapter.js'
-import type { CodingNsRpcClient } from './features/types.js'
+import type { CodingNsClientServices, CodingNsRpcClient } from './features/types.js'
 import { useCodingNsTranslator, type CodingNsLocale } from './locale.js'
 import { adapterCatalogWithDsh, callCliRpc } from './cli-catalog.js'
 import type { CodingNsCliModelCatalog } from '../shared/contracts/cli-adapter.js'
@@ -176,6 +176,11 @@ export interface RegisterDelegateCommandOptions {
   readonly rpc: CodingNsRpcClient
   readonly locale: CodingNsLocale
   readonly dshVersion?: string
+  readonly settings?: CodingNsClientServices['settings']
+}
+
+function isLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
+  return settings?.getSnapshot().value?.modules.agentRoles !== false
 }
 
 /**
@@ -262,7 +267,9 @@ function registerDelegateCommandIn(ctx: Context, options: RegisterDelegateComman
             }
             const [catalog, rolesState] = await Promise.all([
               callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', payload, signal),
-              refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal }).catch(() => ({ roles: [] })),
+              isLocalAgentRolesEnabled(options.settings)
+                ? refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal }).catch(() => ({ roles: [] }))
+                : Promise.resolve({ roles: [] }),
             ])
             if (signal.aborted) return []
             const fullCatalog = adapterCatalogWithDsh(catalog, options.dshVersion)
@@ -1085,8 +1092,11 @@ function registerDelegateHashShortcut(ctx: Context, options: RegisterDelegateCom
     const loadCatalog = (): Promise<readonly CodingNsCliAdapterDescriptor[]> =>
       callCliRpc<readonly CodingNsCliAdapterDescriptor[]>(options.rpc, 'catalog', { sessionId }, signal)
     // 角色读取失败只是没有角色，不拖累适配器；放进 Promise 链里，同步抛错也按失败处理。
-    const loadRoles = (): Promise<{ readonly roles: AgentRoleList }> =>
-      Promise.resolve().then(() => refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal })).catch(() => ({ roles: [] as AgentRoleList }))
+    const loadRoles = (): Promise<{ readonly roles: AgentRoleList }> => (
+      isLocalAgentRolesEnabled(options.settings)
+        ? Promise.resolve().then(() => refreshAgentRoles(options.rpc, { locale: options.locale.getSnapshot().active, signal })).catch(() => ({ roles: [] as AgentRoleList }))
+        : Promise.resolve({ roles: [] as AgentRoleList })
+    )
     const capability = callCliRpc<DelegateCapability>(options.rpc, 'delegate/capability', { sessionId }, signal)
     const known = adapterListCache.get(sessionId)?.data.capability.supported === true
     const early = known ? { catalog: loadCatalog(), roles: loadRoles() } : undefined

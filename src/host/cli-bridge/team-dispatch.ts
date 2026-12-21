@@ -29,7 +29,7 @@ export class CodingNsTeamDispatcher {
     readonly adapter: () => DshAgentTeamAdapter | undefined
     readonly registry: CodingNsCliAdapterRegistry
     readonly enabled: () => boolean
-    readonly agentRoles?: AgentRoleService | undefined
+    readonly agentRoles?: AgentRoleService | (() => AgentRoleService | undefined) | undefined
   }) {}
 
   identity(sessionId: string): CodingNsTeamIdentity | undefined {
@@ -145,9 +145,12 @@ export class CodingNsTeamDispatcher {
 
   private async spawn(adapter: DshAgentTeamAdapter, agent: TeamAgent, identity: CodingNsTeamIdentity, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const requestedRoleSlug = optionalText(input, 'role')
-    const resolvedRole = requestedRoleSlug === undefined
+    const resolveAgentRoles = () => (typeof this.options.agentRoles === 'function' ? this.options.agentRoles() : this.options.agentRoles)
+    const agentRoles = resolveAgentRoles()
+    const fetchedRole = requestedRoleSlug === undefined
       ? undefined
-      : (this.options.agentRoles?.getCached(requestedRoleSlug) ?? await this.options.agentRoles?.get(requestedRoleSlug) ?? undefined)
+      : (agentRoles?.getCached(requestedRoleSlug) ?? await agentRoles?.get(requestedRoleSlug) ?? undefined)
+    const resolvedRole = resolveAgentRoles() === undefined ? undefined : fetchedRole
     if (requestedRoleSlug !== undefined && resolvedRole === undefined) {
       throw teamError('ROLE_NOT_FOUND', `Custom role "${requestedRoleSlug}" was not found.`)
     }

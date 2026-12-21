@@ -418,7 +418,7 @@ export function registerCliConversationSlots(
     id: 'codingns4dsh-agent',
     order: -20,
     label: t('cli.agentSelector'),
-    inject: (sessionId: string) => ({ rpc, sessionId, locale }),
+    inject: (sessionId: string) => ({ rpc, sessionId, locale, settings }),
   }, AgentSlot))
   const disposeModel = slots.inject('conversation.input.right', () => slots.register({
     name: 'conversation.input.right',
@@ -550,12 +550,25 @@ function NativeApprovalSlot(props: CliSlotProps & {
   )
 }
 
+function isLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
+  return settings?.getSnapshot().value?.modules.agentRoles !== false
+}
+
+function useLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
+  return useSyncExternalStore(
+    (listener) => (settings === undefined ? () => undefined : settings.subscribe(listener)),
+    () => isLocalAgentRolesEnabled(settings),
+    () => isLocalAgentRolesEnabled(settings),
+  )
+}
+
 function AgentSlot(props: CliSlotProps): ReactElement {
   const t = useCodingNsTranslator(props.locale)
   const session = props.useSession?.((value) => value)
   const sessionId = props.sessionId ?? session?.sessionId
   const [selection, update] = useSelection(sessionId, props.rpc)
-  const rolesState = useAgentRoles(props.rpc, props.locale.getSnapshot().active)
+  const localRolesEnabled = useLocalAgentRolesEnabled(props.settings)
+  const rolesState = useAgentRoles(props.rpc, props.locale.getSnapshot().active, localRolesEnabled)
   const [agents, setAgents] = useState<readonly CodingNsCliAdapterDescriptor[]>([{ id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, version: null, command: null }])
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [catalogRetry, setCatalogRetry] = useState(0)
@@ -585,8 +598,9 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   const [viewHostId, setViewHostId] = useState(agentHostId)
   const sessionHostCatalog = useHostCatalog(agentHostId)
   const viewCatalog = useHostCatalog(viewHostId)
-  const roles = agentHostId === 'local' ? rolesState.roles : (sessionHostCatalog.roles ?? [])
-  const listRoles = viewHostId === 'local' ? rolesState.roles : (viewCatalog.roles ?? [])
+  const roles = agentHostId === 'local' ? (localRolesEnabled ? rolesState.roles : []) : (sessionHostCatalog.roles ?? [])
+  const listRoles = viewHostId === 'local' ? (localRolesEnabled ? rolesState.roles : []) : (viewCatalog.roles ?? [])
+  const showSessionRole = agentHostId !== 'local' || localRolesEnabled
   const listRemote = viewHostId !== 'local'
   const sessionRemote = agentHostId !== 'local'
 
@@ -745,9 +759,13 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     ? sessionRoleSnapshot(sessionId)
     : undefined
   const roleComposer = resolveRoleComposerState({
-    selectionRoleSlug: selection.roleSlug,
-    selectionRoleSnapshot: selection.roleSnapshot,
-    cachedRoleSnapshot,
+    ...(showSessionRole
+      ? {
+          selectionRoleSlug: selection.roleSlug,
+          selectionRoleSnapshot: selection.roleSnapshot,
+          cachedRoleSnapshot,
+        }
+      : {}),
     roles,
     session,
   })
@@ -764,6 +782,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     commitSelection({ adapterId: agent.id, roleSlug: '' })
   }
   const chooseRole = (role: AgentRole): void => {
+    if (viewHostId === 'local' && !localRolesEnabled) return
     const adapter = (listAgents ?? agents).find((item) => item.id === role.adapterId)
     if (locked || agentsLoading || sessionId === undefined || (adapter !== undefined && (!adapter.installed || !adapter.enabled))) return
     commitSelection({
@@ -841,7 +860,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
     )
   }
   const renderAgent = (agent: CodingNsCliAdapterDescriptor, unsupported: boolean): ReactElement => {
-    const selected = !switching && selection.roleSlug === undefined && agent.id === selection.adapterId
+    const selected = !switching && (!showSessionRole || selection.roleSlug === undefined) && agent.id === selection.adapterId
     const available = !unsupported && agent.installed && agent.enabled
     const icon = providerIconUrl(agent.id)
     return createElement('button', { key: `${unsupported ? 'unsupported-' : ''}${agent.id}`, type: 'button', className: 'codingns4dsh-agent-option', role: 'menuitemradio', 'aria-checked': selected, 'data-selected': String(selected), disabled: !available, onClick: () => choose(agent), style: { ...agentOptionStyle, cursor: available ? 'pointer' : 'not-allowed', opacity: available ? 1 : 0.45 } },

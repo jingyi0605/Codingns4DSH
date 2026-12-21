@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import type { ReactElement } from 'react'
 import type { CodingNsClientFeatureModule, FeaturePanelProps } from './types.js'
 import { resolveCodingNsTranslator, useCodingNsTranslator } from '../locale.js'
-import { clearAgentRolesCache, refreshAgentRoles } from '../roles/store.js'
+import { refreshAgentRoles, setAgentRolesFeatureEnabled } from '../roles/store.js'
 import { mountRoleApprovalModalHost } from '../roles/role-approval-modal.js'
 import { dshSettingsNoteStyle } from '../theme.js'
 
@@ -34,7 +34,8 @@ export const agentRolesFeature: CodingNsClientFeatureModule = {
   },
   start(context) {
     const { rpc, locale, uiContext } = context.services
-    void refreshAgentRoles(rpc, { locale: locale.getSnapshot().active })
+    setAgentRolesFeatureEnabled(true)
+    void refreshAgentRoles(rpc, { force: true, locale: locale.getSnapshot().active })
 
     const onEvent = (uiContext as { on?: (name: string, listener: () => void) => unknown } | undefined)?.on
     if (typeof onEvent === 'function') {
@@ -47,7 +48,7 @@ export const agentRolesFeature: CodingNsClientFeatureModule = {
     const approvalHost = mountRoleApprovalModalHost({ rpc, locale, uiContext })
     context.resources.add(() => approvalHost.dispose())
 
-    context.resources.add(() => clearAgentRolesCache())
+    context.resources.add(() => setAgentRolesFeatureEnabled(false))
   },
   settingsPanel: AgentRolesSettingsPanel,
 }

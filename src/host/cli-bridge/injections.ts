@@ -103,7 +103,8 @@ export function peerWorkspaceBridgeActive(sessionId: string): boolean {
 
 /** Whether the Custom Agent Roles CLI bridge is active for this session (independent of subagentBridge). */
 export function agentRoleBridgeActive(sessionId: string): boolean {
-  return getSubagentBridge() !== undefined && getAgentRoleBridge() !== undefined && sessionId.trim() !== ''
+  const bridge = getAgentRoleBridge()
+  return getSubagentBridge() !== undefined && bridge !== undefined && bridge.available?.() !== false && sessionId.trim() !== ''
 }
 
 /** Whether the workspace terminal CLI bridge is active (the user has not set terminal agent access to "none"). */

@@ -18,7 +18,7 @@ export interface DelegateAgentRegistry {
 export interface DelegateDispatchDeps {
   readonly agents?: DelegateAgentRegistry | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge | undefined
-  readonly agentRoles?: AgentRoleService | undefined
+  readonly agentRoles?: AgentRoleService | (() => AgentRoleService | undefined) | undefined
   readonly resolveParentAdapter?: (sessionId: string) => string
   readonly locale?: HostLocale
 }
@@ -108,9 +108,12 @@ export async function dispatchDelegateSubagent(
   deps: DelegateDispatchDeps,
 ): Promise<DelegateDispatchResult> {
   const requestedRoleSlug = request.roleSlug?.trim() || undefined
-  const resolvedRole = requestedRoleSlug === undefined
+  const resolveAgentRoles = () => (typeof deps.agentRoles === 'function' ? deps.agentRoles() : deps.agentRoles)
+  const agentRoles = resolveAgentRoles()
+  const fetchedRole = requestedRoleSlug === undefined
     ? undefined
-    : (deps.agentRoles?.getCached(requestedRoleSlug) ?? await deps.agentRoles?.get(requestedRoleSlug) ?? undefined)
+    : (agentRoles?.getCached(requestedRoleSlug) ?? await agentRoles?.get(requestedRoleSlug) ?? undefined)
+  const resolvedRole = resolveAgentRoles() === undefined ? undefined : fetchedRole
   if (requestedRoleSlug !== undefined && resolvedRole === undefined) {
     return { ok: false, adapterId: request.adapterId.trim(), status: 'failed', error: `ROLE_NOT_FOUND: custom role "${requestedRoleSlug}" was not found.` }
   }

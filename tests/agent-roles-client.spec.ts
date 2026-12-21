@@ -18,7 +18,13 @@ import {
   buildRoleComposerAccentCss,
   resolveRoleComposerState,
 } from '../src/client/roles/composer-accent.js'
-import { clearAgentRolesCache } from '../src/client/roles/store.js'
+import {
+  clearAgentRolesCache,
+  getAgentRolesState,
+  isAgentRolesFeatureEnabled,
+  refreshAgentRoles,
+  setAgentRolesFeatureEnabled,
+} from '../src/client/roles/store.js'
 import { agentHostIdForSession, clearHostCatalogCache, getHostCatalog, prefetchHostCatalog, rememberHostAgents } from '../src/client/agent-host-catalog.js'
 import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
 import { agentMenuPlacement, agentMenuVisibleBounds, crossHostUnsupportedItems, nearestCenteredHost, roleAvatarSource, selectableRolesForSession } from '../src/client/cli-slots.js'
@@ -407,4 +413,120 @@ test('Agent menu stays inside the composer card horizontally even when nothing c
   )
   // 找不到输入框卡片时只按窗口和容器计算。
   assert.deepEqual(agentMenuVisibleBounds(viewport, []), viewport)
+})
+
+test('agentRoles client store ignores stale in-flight fetches and skips refresh while disabled', async () => {
+  setAgentRolesFeatureEnabled(true)
+  clearAgentRolesCache()
+  let calls = 0
+  let resolveFirst!: (value: { ok: true; value: { roles: readonly AgentRole[]; diagnostics: []; directory: string; revision: number } }) => void
+  const rpc = {
+    call: async () => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve as typeof resolveFirst
+        })
+      }
+      return { ok: true as const, value: { roles: ROLES, diagnostics: [], directory: '/tmp/roles', revision: 2 } }
+    },
+  }
+  try {
+    const first = refreshAgentRoles(rpc as never, { locale: 'zh-CN' })
+    setAgentRolesFeatureEnabled(false)
+    assert.equal(isAgentRolesFeatureEnabled(), false)
+
+    // Stale response from before disabling must not repopulate the cache.
+    resolveFirst({ ok: true, value: { roles: ROLES, diagnostics: [], directory: '/tmp/roles', revision: 1 } })
+    await first
+    assert.deepEqual(getAgentRolesState().roles, [])
+    assert.equal(getAgentRolesState().loaded, false)
+
+    // Refresh while disabled must not issue RPC calls.
+    await refreshAgentRoles(rpc as never, { force: true, locale: 'zh-CN' })
+    assert.equal(calls, 1)
+
+    // Re-enabling allows fresh loads again.
+    setAgentRolesFeatureEnabled(true)
+    const reloaded = await refreshAgentRoles(rpc as never, { force: true, locale: 'zh-CN' })
+    assert.equal(calls, 2)
+    assert.equal(reloaded.roles.length, ROLES.length)
+  } finally {
+    setAgentRolesFeatureEnabled(true)
+    clearAgentRolesCache()
+  }
+})
+
+test('AgentSlot hides local role state and skips roles/list when modules.agentRoles is disabled in settings', () => {
+  clearSessionAdapters()
+  setAgentRolesFeatureEnabled(true)
+  clearAgentRolesCache()
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  let AgentSlotComponent: ((props: any) => any) | undefined
+  let injectedProps: Record<string, unknown> | undefined
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      querySelector: () => null,
+      createElement: () => ({ dataset: {}, textContent: '' }),
+      head: { appendChild: () => undefined },
+    },
+  })
+  try {
+    const slots = {
+      inject: (name: string, factory: () => () => void) => {
+        if (name === 'conversation.input.right') factory()
+        return () => undefined
+      },
+      register: (options: { id?: string; inject?: (sessionId: string) => Record<string, unknown> }, component: (props: any) => any) => {
+        if (options.id === 'codingns4dsh-agent') {
+          AgentSlotComponent = component
+          injectedProps = options.inject?.('role-sess-disabled')
+        }
+        return () => undefined
+      },
+    }
+    const locale = {
+      bind: () => (key: string) => key,
+      getSnapshot: () => ({ active: 'zh-CN' }),
+      subscribe: () => () => undefined,
+    }
+    let rolesListCalls = 0
+    const rpc = {
+      call: async (_channel: string, endpoint: string) => {
+        if (endpoint === 'roles/list') rolesListCalls += 1
+        return { ok: false, error: { code: 'E', message: 'stub' } }
+      },
+    }
+    const disabledSettings = {
+      getSnapshot: () => ({ status: 'ready', value: { modules: { agentRoles: false } }, revision: 1, writable: true }),
+      subscribe: () => () => undefined,
+    }
+    const dispose = registerCliConversationSlots(slots as never, rpc as never, locale as never, undefined, disabledSettings as never)
+    try {
+      assert.ok(AgentSlotComponent !== undefined)
+      assert.equal(injectedProps?.settings, disabledSettings)
+
+      const snapshot = createRoleSnapshot(ROLES[0]!)
+      replaceSessionAdapters([{ sessionId: 'role-sess-disabled', adapterId: 'codex', roleSnapshot: snapshot }])
+
+      const html = renderToStaticMarkup(createElement(AgentSlotComponent, {
+        ...injectedProps,
+        sessionId: 'role-sess-disabled',
+        useSession: (selector: (value: any) => any) => selector({ sessionId: 'role-sess-disabled', running: true }),
+      }))
+      assert.ok(!html.includes('data-codingns-role='))
+      assert.ok(!html.includes(ROLE_ACCENT_ATTR))
+      assert.ok(!html.includes(ROLE_WORKING_ATTR))
+      assert.equal(rolesListCalls, 0)
+    } finally {
+      dispose()
+    }
+  } finally {
+    if (originalDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
+    else Object.defineProperty(globalThis, 'document', originalDocument)
+    clearSessionAdapters()
+    setAgentRolesFeatureEnabled(true)
+    clearAgentRolesCache()
+  }
 })

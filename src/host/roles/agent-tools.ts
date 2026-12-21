@@ -411,7 +411,7 @@ export class AgentRoleToolExecutor implements AgentRoleBridgeAccess {
 }
 
 /** Build native DSH tool definitions backed by `AgentRoleToolExecutor`. */
-export function createNativeAgentRoleTools(executor: AgentRoleToolExecutor): readonly Record<string, unknown>[] {
+export function createNativeAgentRoleTools(executor: Pick<AgentRoleToolExecutor, 'execute'>): readonly Record<string, unknown>[] {
   return AGENT_ROLE_TOOL_SCHEMAS.map((schema) => ({
     name: schema.name,
     description: schema.description,

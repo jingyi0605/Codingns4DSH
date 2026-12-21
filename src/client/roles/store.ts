@@ -23,6 +23,8 @@ const INITIAL_STATE: ClientRolesState = {
 
 let state: ClientRolesState = INITIAL_STATE
 let inFlight: Promise<ClientRolesState> | null = null
+let generation = 0
+let featureEnabled = true
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -42,7 +44,21 @@ export function subscribeAgentRoles(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+export function isAgentRolesFeatureEnabled(): boolean {
+  return featureEnabled
+}
+
+export function setAgentRolesFeatureEnabled(enabled: boolean): void {
+  if (featureEnabled === enabled) return
+  featureEnabled = enabled
+  generation += 1
+  state = INITIAL_STATE
+  inFlight = null
+  emit()
+}
+
 export function clearAgentRolesCache(): void {
+  generation += 1
   state = INITIAL_STATE
   inFlight = null
   emit()
@@ -52,9 +68,12 @@ export async function refreshAgentRoles(
   rpc: CodingNsRpcClient,
   options: { readonly force?: boolean; readonly locale?: string; readonly signal?: AbortSignal } = {},
 ): Promise<ClientRolesState> {
+  if (!featureEnabled) return state
   if (!options.force && inFlight !== null) return inFlight
+  const requestGeneration = generation
   const task = listRolesRpc(rpc, options.locale, options.signal)
     .then((result): ClientRolesState => {
+      if (requestGeneration !== generation || !featureEnabled) return state
       state = {
         roles: result.roles,
         diagnostics: result.diagnostics,
@@ -67,7 +86,7 @@ export async function refreshAgentRoles(
       return state
     })
     .catch((error: unknown): ClientRolesState => {
-      if (options.signal?.aborted) return state
+      if (options.signal?.aborted || requestGeneration !== generation || !featureEnabled) return state
       const message = error instanceof Error ? error.message : String(error)
       state = { ...state, loaded: true, error: message }
       emit()
@@ -80,12 +99,13 @@ export async function refreshAgentRoles(
   return task
 }
 
-export function useAgentRoles(rpc: CodingNsRpcClient, locale?: string): ClientRolesState {
+export function useAgentRoles(rpc: CodingNsRpcClient, locale?: string, enabled = true): ClientRolesState {
   const snapshot = useSyncExternalStore(subscribeAgentRoles, getAgentRolesState, getAgentRolesState)
   useEffect(() => {
+    if (!enabled || !featureEnabled) return
     if (!snapshot.loaded) {
       void refreshAgentRoles(rpc, locale === undefined ? {} : { locale })
     }
-  }, [rpc, locale, snapshot.loaded])
+  }, [rpc, locale, enabled, snapshot.loaded])
   return snapshot
 }
