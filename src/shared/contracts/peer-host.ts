@@ -1,3 +1,17 @@
+/**
+ * PeerHost 握手使用的插件身份。
+ *
+ * 已发布的旧版主机用严格相等比较 `pluginId === '@jingyi0605/codingns4dsh'`，
+ * 所以新版对外握手仍然上报旧 ID，同时在 `packageName` 里附带新包名；
+ * 新版自己收到握手时，两个名字都认。
+ */
+export const PEER_HOST_LEGACY_PLUGIN_ID = '@jingyi0605/codingns4dsh'
+export const PEER_HOST_PLUGIN_PACKAGE_NAME = '@jingyi0605/dsh-more-agents'
+export const PEER_HOST_ACCEPTED_PLUGIN_IDS: readonly string[] = [
+  PEER_HOST_LEGACY_PLUGIN_ID,
+  PEER_HOST_PLUGIN_PACKAGE_NAME,
+]
+
 /** PeerHost 目标路由；短期 relay ticket 永远不属于持久配置。 */
 export type PeerHostRoute =
   | {

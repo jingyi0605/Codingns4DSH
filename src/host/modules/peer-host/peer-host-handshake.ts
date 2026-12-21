@@ -11,6 +11,8 @@ export const PEER_HOST_HANDSHAKE_PATH = '/api/public/host-handshake'
 export interface PeerHostHandshakePayload {
   readonly productId: string
   readonly pluginId: string | null
+  /** 新版主机附带的真实包名；旧版主机没有这个字段。 */
+  readonly packageName?: string | null
   readonly pluginVersion: string | null
   readonly dshVersion: string
   readonly hostname?: string | null
@@ -23,6 +25,8 @@ export interface PeerHostHandshakePayload {
 export interface PeerHostHandshakeOptions {
   readonly productId: string
   readonly pluginId: string
+  /** 额外接受的对端插件 ID；缺省只接受 `pluginId`。用于新旧包名同时在线的过渡期。 */
+  readonly acceptedPluginIds?: readonly string[]
   readonly pluginVersion: string
   readonly apiCompatibility: string
   readonly isDshVersionSupported: (version: string) => boolean
@@ -92,7 +96,7 @@ export class PeerHostHandshakeService {
       lastCheckedAt: this.now(),
       lastErrorCode: null,
     } as const
-    if (payload.productId !== this.options.productId || payload.pluginId !== this.options.pluginId) {
+    if (payload.productId !== this.options.productId || !this.acceptsPlugin(payload)) {
       return { ...common, status: 'plugin_missing', lastErrorCode: PEER_HOST_ERROR_CODES.PLUGIN_MISSING }
     }
     // 当前 Host 提供客户端插件，允许连接同版或更旧的 PeerHost；协议与 DSH 仍单独校验。
@@ -104,6 +108,12 @@ export class PeerHostHandshakeService {
       return { ...common, status: 'identity_changed', lastErrorCode: PEER_HOST_ERROR_CODES.IDENTITY_CHANGED }
     }
     return { ...common, status: 'ready' }
+  }
+
+  private acceptsPlugin(payload: PeerHostHandshakePayload): boolean {
+    const accepted = this.options.acceptedPluginIds ?? [this.options.pluginId]
+    if (payload.pluginId !== null && (payload.pluginId === this.options.pluginId || accepted.includes(payload.pluginId))) return true
+    return payload.packageName != null && accepted.includes(payload.packageName)
   }
 
   /** 网络失败只改变连接状态，不能抹掉最后确认的目标身份与元数据。 */
@@ -142,6 +152,7 @@ function isHandshakePayload(value: unknown): value is PeerHostHandshakePayload {
   const input = value as Record<string, unknown>
   return typeof input.productId === 'string'
     && (typeof input.pluginId === 'string' || input.pluginId === null)
+    && (input.packageName === undefined || input.packageName === null || typeof input.packageName === 'string')
     && (typeof input.pluginVersion === 'string' || input.pluginVersion === null)
     && typeof input.dshVersion === 'string'
     && (input.hostname === undefined || input.hostname === null || typeof input.hostname === 'string')
