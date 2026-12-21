@@ -80,6 +80,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   let tags = new Map<string, HostTagStyle>()
   let hasInjectedTags = false
   let hasInjectedSessionBadges = false
+  const injectedDecorations = new Set<HTMLElement>()
   const t = resolveCodingNsTranslator(options.locale)
   // 记录原样式供重连、DOM 行复用和模块停用时恢复，不覆盖宿主已有的视觉状态。
   const disconnectedRows = new Map<HTMLElement, { opacity: string; filter: string; workspaceId: string }>()
@@ -94,6 +95,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   const scan = (): void => {
     const crossBindings = getCrossHostBindings()
     if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags && crossBindings.length === 0 && !hasInjectedSessionBadges)) return
+    injectedDecorations.clear()
     for (const [row, previous] of disconnectedRows) {
       const workspaceId = resolveWorkspaceIdFromRow(row)
       if (workspaceId !== previous.workspaceId || tags.get(workspaceId)?.disconnected !== true || row.isConnected === false) restoreRow(row)
@@ -114,7 +116,12 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       row.style.opacity = '0.55'
       row.style.filter = 'grayscale(1)'
       row.setAttribute(PEER_HOST_DISCONNECTED_ATTRIBUTE, '')
-      if (options.onDismissDisconnectedWorkspace === undefined || row.querySelector(`[${PEER_HOST_DISMISS_ATTRIBUTE}]`) !== null) continue
+      const existingDismiss = row.querySelector<HTMLElement>(`[${PEER_HOST_DISMISS_ATTRIBUTE}]`)
+      if (options.onDismissDisconnectedWorkspace === undefined) continue
+      if (existingDismiss !== null) {
+        injectedDecorations.add(existingDismiss)
+        continue
+      }
       const button = dom.createElement('button')
       button.type = 'button'
       button.textContent = '×'
@@ -133,16 +140,20 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
         })
       })
       row.append(button)
+      injectedDecorations.add(button)
     }
     // 聚合里已经没有的工作区标签可能在折叠/重建过程中残留，统一清理一次。
     hasInjectedTags = false
     for (const node of dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)) {
       const workspaceId = node.dataset.codingnsPeerHostWorkspace
       if (workspaceId === undefined || !tags.has(workspaceId)) node.remove()
-      else hasInjectedTags = true
+      else {
+        hasInjectedTags = true
+        injectedDecorations.add(node)
+      }
     }
     if (crossBindings.length > 0 || hasInjectedSessionBadges) {
-      hasInjectedSessionBadges = scanCrossHostSessionBadges(dom, crossBindings, t)
+      hasInjectedSessionBadges = scanCrossHostSessionBadges(dom, crossBindings, t, injectedDecorations)
     }
   }
 
@@ -187,6 +198,9 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
           next.set(createVirtualWorkspaceId(host.targetHostId, workspace.workspaceId), { label: host.hostLabel, color: disconnected ? '#8c8c8c' : color, disconnected })
         }
       }
+      const decorationsIntact = (next.size === 0 || injectedDecorations.size > 0)
+        && [...injectedDecorations].every((node) => node.isConnected !== false && node.parentElement !== null)
+      if (observer !== undefined && sameHostTagMap(tags, next) && decorationsIntact) return
       tags = next
       scheduleScan()
     },
@@ -196,11 +210,29 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       unsubscribeBindings()
       unsubscribeAgentHosts()
       observer?.disconnect()
+      injectedDecorations.clear()
       for (const row of disconnectedRows.keys()) restoreRow(row)
       dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`).forEach((node) => node.remove())
       dom.querySelectorAll<HTMLElement>(`[${PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE}]`).forEach((node) => node.remove())
     },
   }
+}
+
+function sameHostTagMap(
+  left: ReadonlyMap<string, HostTagStyle>,
+  right: ReadonlyMap<string, HostTagStyle>,
+): boolean {
+  if (left.size !== right.size) return false
+  for (const [key, value] of left) {
+    const other = right.get(key)
+    if (other === undefined
+      || other.label !== value.label
+      || other.color !== value.color
+      || other.disconnected !== value.disconnected) {
+      return false
+    }
+  }
+  return true
 }
 
 function touchesWorkspaceRow(node: Node, ancestors: boolean): boolean {
@@ -305,6 +337,7 @@ function scanCrossHostSessionBadges(
   dom: Document,
   bindings: readonly import('../shared/contracts/cross-host-agent.js').CrossHostSessionBinding[],
   t: (key: string, values?: Record<string, unknown>) => string,
+  injectedDecorations?: Set<HTMLElement>,
 ): boolean {
   const bySession = new Map(bindings.map((item) => [item.uiSessionId, item]))
   const agentHosts = new Map(getCrossHostAgentHosts().map((host) => [host.hostId, host]))
@@ -326,7 +359,10 @@ function scanCrossHostSessionBadges(
       ? '#2563eb'
       : resolvePeerHostColor(hostRecord?.color, label)
     const existing = row.querySelector<HTMLElement>(`[${PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE}]`)
-    if (existing !== null && existing.textContent === label && existing.dataset.codingnsCrossHostColor === color) continue
+    if (existing !== null && existing.textContent === label && existing.dataset.codingnsCrossHostColor === color) {
+      injectedDecorations?.add(existing)
+      continue
+    }
     existing?.remove()
     const badge = dom.createElement('span')
     badge.setAttribute(PEER_HOST_CROSS_HOST_SESSION_TAG_ATTRIBUTE, binding.agentHostId)
@@ -342,6 +378,7 @@ function scanCrossHostSessionBadges(
       ...peerHostTagStyle(color),
     })
     row.append(badge)
+    injectedDecorations?.add(badge)
   }
   return injectedAny
 }

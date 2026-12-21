@@ -457,8 +457,14 @@ function NativeApprovalSlot(props: CliSlotProps & {
   readonly select: (value: string) => Promise<boolean>
 }): ReactElement | null {
   const t = useCodingNsTranslator(props.codingnsLocale)
-  const session = props.useSession?.((value) => value)
-  const sessionId = props.sessionId ?? session?.sessionId
+  const approvalSessionKey = props.useSession?.((value) => (
+    value === undefined
+      ? ''
+      : `${value.sessionId ?? ''}\u0000${value.running === true || (value.queue?.length ?? 0) > 0 ? '1' : '0'}`
+  ))
+  const sessionAvailable = approvalSessionKey !== undefined && approvalSessionKey !== ''
+  const storeSessionId = sessionAvailable ? approvalSessionKey.slice(0, approvalSessionKey.indexOf('\u0000')) || undefined : undefined
+  const sessionId = props.sessionId ?? storeSessionId
   const [selection, update] = useSelection(sessionId, props.rpc)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -467,9 +473,10 @@ function NativeApprovalSlot(props: CliSlotProps & {
   const confirmChoice = useRef<((approved: boolean) => void) | null>(null)
   const inherited = props.useProjection?.('permissions') as { readonly currentValue?: string } | undefined
   const currentValue = nativeApprovalCurrentValue(selection.adapterId, selection.nativeApprovalMode, inherited?.currentValue)
-  const nextTurn = session?.running === true || (session?.queue?.length ?? 0) > 0
+  const nextTurn = sessionAvailable && approvalSessionKey.endsWith('\u00001')
+  const approvalSession = sessionAvailable ? { running: nextTurn } : undefined
   const disabledReason = pending ? 'saving'
-    : sessionId === undefined || session === undefined ? 'unavailable' : undefined
+    : sessionId === undefined || !sessionAvailable ? 'unavailable' : undefined
   useEffect(() => { setFailed(false) }, [sessionId, selection.adapterId])
   useEffect(() => {
     setConfirming(false)
@@ -490,7 +497,7 @@ function NativeApprovalSlot(props: CliSlotProps & {
     style: { position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0, whiteSpace: 'nowrap' } },
     createElement(props.NativePermission, {
       ...props, key: selection.adapterId,
-      locked: pending || confirming || sessionId === undefined || !canChangeNativeApproval(session) || (keepNativePresets && props.locked),
+      locked: pending || confirming || sessionId === undefined || !canChangeNativeApproval(approvalSession) || (keepNativePresets && props.locked),
       usePermissionCatalog: (select: (state: NativePermissionCatalogState) => unknown) => {
         if (!keepNativePresets) return select({ value: catalog })
         const native = props.usePermissionCatalog?.(state => state)
@@ -510,7 +517,7 @@ function NativeApprovalSlot(props: CliSlotProps & {
       },
       select: async (value: string): Promise<boolean> => {
         const next = nativeApprovalModeForValue(selection.adapterId, value)
-        if (pending || confirmChoice.current !== null || !canChangeNativeApproval(session) || (keepNativePresets && props.locked)) return false
+        if (pending || confirmChoice.current !== null || !canChangeNativeApproval(approvalSession) || (keepNativePresets && props.locked)) return false
         if (next === undefined) {
           if (!keepNativePresets) return false
           if (selection.nativeApprovalMode !== 'full-access-confirm') return props.select(value)
@@ -567,8 +574,17 @@ function useLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] 
 
 function AgentSlot(props: CliSlotProps): ReactElement {
   const t = useCodingNsTranslator(props.locale)
-  const session = props.useSession?.((value) => value)
-  const sessionId = props.sessionId ?? session?.sessionId
+  const agentSessionKey = props.useSession?.((value) => (
+    value === undefined
+      ? ''
+      : `${value.sessionId ?? ''}\u0000${isSessionLocked(value) ? '1' : '0'}\u0000${value.running === true ? '1' : '0'}\u0000${value.awaitingFirstTurn === true ? '1' : '0'}`
+  ))
+  const agentSessionParts = agentSessionKey ? agentSessionKey.split('\u0000') : undefined
+  const sessionId = props.sessionId ?? (agentSessionParts?.[0] || undefined)
+  const sessionLocked = agentSessionParts?.[1] === '1'
+  const roleSessionState = agentSessionParts === undefined
+    ? undefined
+    : { running: agentSessionParts[2] === '1', awaitingFirstTurn: agentSessionParts[3] === '1' }
   const [selection, update] = useSelection(sessionId, props.rpc)
   const localRolesEnabled = useLocalAgentRolesEnabled(props.settings)
   const rolesState = useAgentRoles(props.rpc, props.locale.getSnapshot().active, localRolesEnabled)
@@ -593,7 +609,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
   const menuScreenLeftRef = useRef<number | null>(shouldReopenAgentMenu(sessionId) ? lastAgentMenuGeometry.screenLeft : null)
   // 外层容器（如桌面端的页面卡片）会裁掉超出的部分，菜单宽度不能超过它的可见宽度。
   const [menuWidthLimit, setMenuWidthLimit] = useState<number | null>(null)
-  const locked = isSessionLocked(session)
+  const locked = sessionLocked
   const crossHost = useCrossHostAgentHost(sessionId, props.locale)
   // 角色指令由运行 Agent 的主机读取：Agent 跑在 Peerhost 上时只列那台主机的角色。
   const agentHostId = agentHostIdForSession(sessionId)
@@ -770,7 +786,7 @@ function AgentSlot(props: CliSlotProps): ReactElement {
         }
       : {}),
     roles,
-    session,
+    session: roleSessionState,
   })
   const activeRoleSnapshot = roleComposer.roleSnapshot
 
@@ -1563,10 +1579,15 @@ function useTeamModeToggle(props: CliSlotProps, sessionId: string | undefined, a
 function ModelSlot(props: CliSlotProps): ReactElement | null {
   // 语言词典中的中文值仍保留“正在加载模型列表…”语义，切换语言时由 t() 取值。
   const t = useCodingNsTranslator(props.locale)
-  const session = props.useSession?.((value) => value)
-  const sessionId = props.sessionId ?? session?.sessionId
+  const modelSessionKey = props.useSession?.((value) => (
+    value === undefined
+      ? ''
+      : `${value.sessionId ?? ''}\u0000${isSessionLocked(value) ? '1' : '0'}`
+  ))
+  const modelSessionParts = modelSessionKey ? modelSessionKey.split('\u0000') : undefined
+  const sessionId = props.sessionId ?? (modelSessionParts?.[0] || undefined)
   const [selection, update] = useSelection(sessionId, props.rpc)
-  const teamMode = useTeamModeToggle(props, sessionId, selection.adapterId, isSessionLocked(session))
+  const teamMode = useTeamModeToggle(props, sessionId, selection.adapterId, modelSessionParts?.[1] === '1')
   const [catalogState, setCatalogState] = useState<ModelCatalogState | null>(null)
   const [refreshingAdapterId, setRefreshingAdapterId] = useState<string | null>(null)
   const [catalogRetry, setCatalogRetry] = useState(0)

@@ -213,7 +213,7 @@ function isRightbarMutationRelevant(record: MutationRecord): boolean {
   if (record.type === 'attributes' && target?.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
   // class 被移除后，仍需识别原先参与布局的节点。
   if (record.attributeName === 'class' && /(?:^|\s)workbench-(?:shell|auxiliary|side-resizer)(?:\s|$)/u.test(record.oldValue ?? '')) return true
-  if (target?.closest?.('[data-conversation-session], [role="tree"]') != null) return false
+  if (target?.closest?.('[data-conversation-session], [data-sidebar-list-area], [role="tree"], [role="tooltip"], [role="menu"], [role="listbox"]') != null) return false
   if (target?.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) {
     if (record.type !== 'childList') return false
     return [...record.addedNodes, ...record.removedNodes].some(node => {
@@ -230,6 +230,8 @@ function isRightbarMutationRelevant(record: MutationRecord): boolean {
         || element.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
     })
   }
+  // 叶子节点的 class/style 变化不可能包含右栏布局容器。
+  if (target?.childElementCount === 0) return false
   // body 或工作台外层的 class/style 也可能改变容器宽度。
   return target?.querySelector?.(RIGHTBAR_LAYOUT_SELECTOR) != null
 }

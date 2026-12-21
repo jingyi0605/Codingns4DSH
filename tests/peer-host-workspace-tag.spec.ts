@@ -249,6 +249,16 @@ test('空聚合直接返回，有远端标签时过滤流式更新并保留行�
   await settle()
   assert.equal(row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)?.textContent, 'Mac')
   scans = 0
+  // 存在 MutationObserver 时，内容完全相同且标签完好的聚合快照不应重复触发全量扫描。
+  controller.setAggregate([host])
+  await settle()
+  assert.equal(scans, 0)
+  // 若宿主单独移除了已注入标签，即使聚合内容相同也必须补挂恢复。
+  row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)!.remove()
+  controller.setAggregate([host])
+  await settle()
+  assert.equal(row.querySelector(`[${PEER_HOST_WORKSPACE_TAG_ATTRIBUTE}]`)?.textContent, 'Mac')
+  scans = 0
   const assistant = new FakeElement('div')
   const stream = [{ type: 'childList', target: assistant, addedNodes: [new FakeElement('span')], removedNodes: [] }]
   callback(stream)

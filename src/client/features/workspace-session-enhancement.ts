@@ -11,7 +11,12 @@ import {
 } from '../session-adapter-cache.js'
 import { startSessionDeletionUi, type SessionDeletionControllerHandle } from '../session-deletion.js'
 import { createSessionAdapterRecheck } from '../session-adapter-recheck.js'
-import { readNativeWorkspaceListStore, readNativeWorkspaceSnapshot } from '../native-workspace-store.js'
+import {
+  readNativeWorkspaceListStore,
+  readNativeWorkspaceSnapshot,
+  type NativeWorkspaceRecord,
+  type NativeWorkspaceSnapshot,
+} from '../native-workspace-store.js'
 import { requestPeerHostAggregateRefresh } from '../peer-host-aggregate-refresh.js'
 import { startWorkspaceSessionLogoDom, type WorkspaceSessionLogoDomController } from '../workspace-session-logo-dom.js'
 import { startWorkspaceSessionArchiveDom, type WorkspaceSessionArchiveDomController } from '../workspace-session-archive-dom.js'
@@ -118,8 +123,20 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
             }])
           },
         })
-        disposeVisibilityRefresh = readNativeWorkspaceListStore(context.services.uiContext)
-          ?.subscribe(() => visibilityDom?.refresh())
+        const visibilityStore = readNativeWorkspaceListStore(context.services.uiContext)
+        let lastVisibilityRawSnapshot = visibilityStore?.getSnapshot()
+        let lastVisibilityKey = workspaceVisibilitySnapshotKey(
+          readNativeWorkspaceSnapshot(context.services.uiContext),
+        )
+        disposeVisibilityRefresh = visibilityStore?.subscribe(() => {
+          const raw = visibilityStore.getSnapshot()
+          if (raw === lastVisibilityRawSnapshot) return
+          lastVisibilityRawSnapshot = raw
+          const nextKey = workspaceVisibilitySnapshotKey(readNativeWorkspaceSnapshot(context.services.uiContext))
+          if (nextKey === lastVisibilityKey) return
+          lastVisibilityKey = nextKey
+          visibilityDom?.refresh()
+        })
         return
       }
       visibilityDom.setHiddenWorkspaceIds(hiddenWorkspaceIds)
@@ -276,12 +293,15 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       refreshAdapters()
       // 工作区成员变化、切换会话和页面恢复时重读轻量索引，移除两秒定时扫描。
       const store = readNativeWorkspaceListStore(context.services.uiContext)
-      let membership = ''
+      let lastRawSnapshot = store?.getSnapshot()
+      let lastMembership = readNativeWorkspaceSnapshot(context.services.uiContext)?.items
       const removeStore = store?.subscribe(() => {
-        const snapshot = readNativeWorkspaceSnapshot(context.services.uiContext)
-        const next = JSON.stringify(snapshot?.items.map((item) => [item.workspaceId, item.sessionIds]))
-        if (next === membership) return
-        membership = next ?? ''
+        const raw = store.getSnapshot()
+        if (raw === lastRawSnapshot) return
+        lastRawSnapshot = raw
+        const nextItems = readNativeWorkspaceSnapshot(context.services.uiContext)?.items
+        if (sameWorkspaceMembership(lastMembership, nextItems)) return
+        lastMembership = nextItems
         refreshAdapters()
       })
       globalThis.addEventListener?.('popstate', refreshAdapters)
@@ -388,4 +408,30 @@ async function fetchArchiveTimestamps(
     })
     return {}
   }
+}
+
+/** 仅提取工作区可见性关心的字段，忽略会话运行态/活跃时间等无关变动。 */
+function workspaceVisibilitySnapshotKey(snapshot: NativeWorkspaceSnapshot | undefined): string {
+  if (snapshot === undefined) return ''
+  return snapshot.items
+    .map((item) => `${item.workspaceId}\u0000${item.title}\u0000${item.workspacePath ?? ''}\u0000${item.path ?? ''}`)
+    .join('\n')
+}
+
+/** 比较工作区与会话成员列表是否一致，避免每次 Store 通知都 JSON.stringify 整棵结构。 */
+function sameWorkspaceMembership(
+  previous: readonly NativeWorkspaceRecord[] | undefined,
+  next: readonly NativeWorkspaceRecord[] | undefined,
+): boolean {
+  if (previous === next) return true
+  if (previous === undefined || next === undefined || previous.length !== next.length) return false
+  for (let i = 0; i < previous.length; i += 1) {
+    const a = previous[i]!
+    const b = next[i]!
+    if (a.workspaceId !== b.workspaceId || a.sessionIds.length !== b.sessionIds.length) return false
+    for (let j = 0; j < a.sessionIds.length; j += 1) {
+      if (a.sessionIds[j] !== b.sessionIds[j]) return false
+    }
+  }
+  return true
 }

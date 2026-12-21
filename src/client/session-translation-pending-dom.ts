@@ -50,7 +50,15 @@ export function watchPendingTranslationTargets(
       changed = true
     }
     if (changed) onChange([...targets.values()])
-    if (!disposed) observer.observe(root, { childList: true, subtree: true, characterData: true })
+    if (!disposed) {
+      // 仅在根容器观察 childList，characterData 局部挂到待翻译提交行，
+      // 避免助手流式输出每个文本增量都向 JS 投递 MutationRecord。
+      observer.observe(root, { childList: true, subtree: true })
+      for (const row of rows) {
+        if (row.closest('[data-conversation-session]') !== root) continue
+        observer.observe(row, { characterData: true, subtree: true })
+      }
+    }
   }
   const observer = new Observer((records) => {
     if (disposed || scanQueued) return

@@ -1441,6 +1441,115 @@ test('right-sidebar session preview embeds natively inside DSH SessionPanel and 
   }
 })
 
+test('cloud-computer fallback discovery respects cooldown during streaming and allows explicit refresh without duplicate polls', async () => {
+  const dom = new FakeDocument()
+  const convRoot = dom.createElement('div')
+  convRoot.setAttribute('data-conversation-session', 'dsh-sess-stream')
+  const transcript = dom.createElement('div')
+  const msg = dom.createElement('p')
+  msg.textContent = 'streaming chunk 1'
+  transcript.append(msg)
+  const sessionPanel = dom.createElement('aside')
+  sessionPanel.setAttribute('data-session-panel', '')
+  sessionPanel.setAttribute('id', 'dsh-session-panel-dsh-sess-stream')
+  const envSection = dom.createElement('section')
+  envSection.setAttribute('data-session-panel-section', 'environment')
+  sessionPanel.append(envSection)
+  convRoot.append(transcript, sessionPanel)
+  dom.body.append(convRoot)
+
+  let listCalls = 0
+  let bindingCalls = 0
+  const rpc = {
+    call: async (_channel: string, endpoint: string) => {
+      switch (endpoint) {
+        case 'cloudComputer/session/binding':
+          bindingCalls += 1
+          return { ok: true, value: null }
+        case 'cloudComputer/list':
+          listCalls += 1
+          return {
+            ok: true,
+            value: [{ id: 'cc-1', displayName: '1号', status: 'ready', controlMode: 'agent', activeSessionId: 'sess-recover99' }],
+          }
+        case 'cloudComputer/sessions/list':
+          return {
+            ok: true,
+            value: [{
+              id: 'sess-recover99',
+              name: 'Recover Session',
+              slot: 1,
+              state: 'ready',
+              width: 1280,
+              height: 800,
+              browserRunning: true,
+              viewerCount: 0,
+              lock: { mode: 'idle', holderId: null, holderLabel: null, revision: 1, acquiredAt: null, lastActivityAt: null, expiresAt: null },
+            }],
+          }
+        default:
+          return { ok: true, value: {} }
+      }
+    },
+  }
+
+  const preview = startCloudComputerSessionPreview({
+    document: dom as unknown as Document,
+    rpc: rpc as never,
+    pollIntervalMs: 15,
+    pngPollIntervalMs: 0,
+  })
+
+  try {
+    await flushMicrotasks()
+    assert.equal(listCalls, 1, 'initial discovery runs once for a new session')
+
+    // 流式输出持续增加文本长度：冷却期内轮询不得反复扫描并请求 cloudComputer/list。
+    msg.textContent = 'streaming chunk 1 + chunk 2 + chunk 3'
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    assert.equal(listCalls, 1, 'streaming text growth must not bypass fallback discovery cooldown')
+    assert.ok(bindingCalls >= 2, 'poll timer should have ticked at least once during cooldown')
+  } finally {
+    preview.dispose()
+  }
+
+  // 独立无定时器实例验证显式 refresh() 绕过冷却且切换会话不重复发请求。
+  listCalls = 0
+  bindingCalls = 0
+  msg.textContent = 'streaming chunk 1'
+  convRoot.setAttribute('data-conversation-session', 'dsh-sess-manual')
+  sessionPanel.setAttribute('id', 'dsh-session-panel-dsh-sess-manual')
+  const manualPreview = startCloudComputerSessionPreview({
+    document: dom as unknown as Document,
+    rpc: rpc as never,
+    pollIntervalMs: 0,
+    pngPollIntervalMs: 0,
+  })
+  try {
+    await flushMicrotasks()
+    assert.equal(listCalls, 1)
+    assert.equal(bindingCalls, 1)
+
+    // 显式 refresh() 应绕过冷却立刻发现刚出现的桌面会话 ID。
+    msg.textContent = 'opened desktop session sess-recover99'
+    manualPreview.refresh()
+    await flushMicrotasks()
+    assert.equal(listCalls, 2, 'explicit refresh bypasses cooldown')
+    assert.equal(bindingCalls, 2)
+    assert.ok(sessionPanel.querySelector(`[${CLOUD_COMPUTER_SESSION_PREVIEW_ATTRIBUTE}]`) !== null)
+
+    // 切换会话后显式 refresh() 只发起一次 binding 请求，不重复触发。
+    msg.textContent = 'plain new session'
+    convRoot.setAttribute('data-conversation-session', 'dsh-sess-other')
+    sessionPanel.setAttribute('id', 'dsh-session-panel-dsh-sess-other')
+    manualPreview.refresh()
+    await flushMicrotasks()
+    assert.equal(bindingCalls, 3, 'session switch via refresh must not duplicate pollBinding')
+  } finally {
+    manualPreview.dispose()
+  }
+})
+
 test('cloud-computer panel supports one-click local install, remote docker run generator, edit-dialog delete, and container+volume removal options', async () => {
   const dom = new FakeDocument()
   let computers: Array<Record<string, unknown>> = []
