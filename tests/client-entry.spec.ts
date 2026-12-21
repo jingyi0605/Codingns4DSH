@@ -25,7 +25,7 @@ async function readClientCode(): Promise<string> {
 test('Client 入口以 DSH Loader factory 格式构建', async () => {
   const source = await readFile(clientBundle, 'utf8')
   assert.match(source, /window\.__ModuleLoader__\.load/u)
-  assert.match(source, /id:\s*["']@jingyi0605\/codingns4dsh["']/u)
+  assert.match(source, /id:\s*["']@jingyi0605\/dsh-more-agents["']/u)
   assert.match(source, /factory:\s*\(require\)/u)
   assert.doesNotMatch(source, /require\(["']\.\/[^"']+\.(?:cjs|js)["']\)/u, 'DSH Client 不得依赖 Loader 无法解析的相对分块')
 })
@@ -77,7 +77,7 @@ test('Client Loader factory 在没有 Node process 的浏览器环境中成功�
   assert.equal(runInContext('typeof process', sandbox), 'undefined')
   assert.equal(runInContext('typeof Buffer', sandbox), 'undefined')
   runInContext(source, sandbox, { filename: clientBundle, timeout: 10_000 })
-  const loaded = materialize('@jingyi0605/codingns4dsh')
+  const loaded = materialize('@jingyi0605/dsh-more-agents')
   assert.equal(typeof loaded.apply, 'function')
   assert.ok(Array.isArray(loaded.inject))
 })

@@ -15,7 +15,7 @@ import { DSH_TESTED_VERSION } from '../src/shared/contracts/version.js'
 
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 const stage0Script = join(repositoryRoot, 'scripts/run-dsh-stage0.sh')
-const packageId = '@jingyi0605/codingns4dsh'
+const packageId = '@jingyi0605/dsh-more-agents'
 const unixOnly = { skip: process.platform === 'win32' }
 
 test('Stage0 launcher defaults to the tested DSH runtime without changing persistent data paths', () => {
@@ -236,7 +236,7 @@ test('Stage0 patch 经原生 patch 算法后保留终端隔离并监听 Host 产
     assert.equal(result.find((entry) => entry.id === id)?.disabled, true)
   }
   assert.equal(result.find((entry) => entry.id === 'directory-picker')?.disabled, true)
-  assert.equal(result.filter((entry) => entry.id === 'directory-picker-browse').length, 0, 'directory-picker-browse 由 dsh.bundle.patch 插入，Stage0 补丁不得重复插入')
+  assert.equal(result.filter((entry) => entry.id === 'more-agents-directory-picker').length, 0, 'more-agents-directory-picker 由 dsh.bundle.patch 插入，Stage0 补丁不得重复插入')
   assert.equal(result.filter((entry) => entry.id === 'ui-directory-picker-browse').length, 1, 'DSH >=0.2.3-alpha.4 常驻 ui-directory-picker-browse 不能被重复插入')
   const config = result.find((entry) => entry.id === 'hmr')?.config
   assert.deepEqual(config.root, ['data/build/dist'])

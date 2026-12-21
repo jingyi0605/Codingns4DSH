@@ -18,7 +18,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 
 test('package manifest declares the DSH bundle and client entry', () => {
-  assert.equal(manifest.name, '@jingyi0605/codingns4dsh')
+  assert.equal(manifest.name, '@jingyi0605/dsh-more-agents')
   assert.equal(manifest.type, 'module')
   assert.equal(manifest.dsh.manifestVersion, 1)
   assert.deepEqual(manifest.dsh.bundle, { patch: './dsh.bundle.patch' })
@@ -107,13 +107,16 @@ test('根 Bundle 导出名称与 scoped package 名称一致', async () => {
 
 test('bundle patch and example profile use DSH native shapes', async () => {
   const patch = await readFile(join(root, 'dsh.bundle.patch'), 'utf8')
-  assert.match(patch, /id: '@jingyi0605\/codingns4dsh'/u)
-  assert.match(patch, /name: '@jingyi0605\/codingns4dsh'/u)
+  assert.match(patch, /id: '@jingyi0605\/dsh-more-agents'/u)
+  assert.match(patch, /name: '@jingyi0605\/dsh-more-agents'/u)
+  // 第一层防呆：新包安装时把旧包的两个条目停用。
+  assert.match(patch, /id:\s*'@jingyi0605\/codingns4dsh'\s*\n\s*name:\s*'@jingyi0605\/codingns4dsh'\s*\n\s*disabled:\s*true/u)
+  assert.match(patch, /id:\s*directory-picker-browse\s*\n\s*name:\s*'@jingyi0605\/codingns4dsh\/directory-picker-pin'\s*\n\s*disabled:\s*true/u)
   assert.match(patch, /id:\s*terminal-controller[\s\S]*?name:\s*'@deepseek-ai\/dsh-api-terminal-controller'[\s\S]*?disabled:\s*true/u)
   assert.match(patch, /id:\s*ui-sidebar-terminal[\s\S]*?name:\s*'@deepseek-ai\/dsh-client-ui-sidebar-terminal'[\s\S]*?disabled:\s*true/u)
   assert.match(patch, /id:\s*directory-picker[\s\S]*?name:\s*'@deepseek-ai\/dsh-host-directory-picker-auto'[\s\S]*?disabled:\s*true/u)
   // The Host half is the plugin's own entry, which frees `directoryPicker` before mounting the official browse backend.
-  const pinRow = /id:\s*directory-picker-browse\s*\n\s*name:\s*'([^']+)'/u.exec(patch)
+  const pinRow = /id:\s*more-agents-directory-picker\s*\n\s*name:\s*'([^']+)'/u.exec(patch)
   assert.equal(pinRow?.[1], `${manifest.name}/directory-picker-pin`)
   assert.equal(manifest.exports['./directory-picker-pin'].default, './data/build/dist/host/directory-picker-browse-pin.js')
   assert.doesNotMatch(patch, /name:\s*'@deepseek-ai\/dsh-host-directory-picker-browse'/u, 'Official browse backend must only be mounted through the pin entry')
@@ -123,10 +126,10 @@ test('bundle patch and example profile use DSH native shapes', async () => {
   const profile = JSON.parse(await readFile(join(root, 'profile/package.json'), 'utf8'))
   assert.deepEqual(profile.dsh.profile.bundles, [
     'dsh-multi-model-provider',
-    '@jingyi0605/codingns4dsh',
+    '@jingyi0605/dsh-more-agents',
   ])
   assert.equal(profile.version, manifest.version)
-  assert.equal(profile.dependencies['@jingyi0605/codingns4dsh'], manifest.version)
+  assert.equal(profile.dependencies['@jingyi0605/dsh-more-agents'], manifest.version)
   assert.equal(profile.dependencies['dsh-multi-model-provider'], '0.1.0-rc.11')
   assert.equal(profile.engines.dsh, SUPPORTED_DSH_COMPATIBILITY)
   assert.equal(profile.scripts.preinstall, 'node scripts/check-dsh-install.mjs')
@@ -140,7 +143,9 @@ test('npm 包声明包含工作区会话 Logo 资产', () => {
 })
 
 test('设置入口兼容 scoped Bundle ID', () => {
+  assert.equal(CODINGNS_SETTINGS_ENTRY_IDS[0], '@jingyi0605/dsh-more-agents', '新包 ID 必须排在最前')
   assert.equal(CODINGNS_SETTINGS_ENTRY_IDS.includes('@jingyi0605/codingns4dsh'), true)
+  assert.equal(isCodingNsSettingsEntryId('@jingyi0605/dsh-more-agents'), true)
   assert.equal(isCodingNsSettingsEntryId('@jingyi0605/codingns4dsh'), true)
   assert.equal(isCodingNsSettingsEntryId('unrelated-plugin'), false)
 })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cleanupLegacyAssistantSettings } from '../data/build/dist/host/settings.js'
 
-const namespace = '@jingyi0605/codingns4dsh'
+const namespace = '@jingyi0605/dsh-more-agents'
 
 test('startup cleanup removes only stale assistant keys and preserves unrelated settings', async () => {
   let value: Record<string, unknown> = {

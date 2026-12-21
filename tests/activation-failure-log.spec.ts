@@ -40,7 +40,7 @@ test('组件进入失败状态时记下错误原文和所属条目', () => {
   installActivationFailureLog(ctx, { source: 'host', write, now: fixedNow })
   assert.deepEqual(options, [{ global: true }])
 
-  const entryFiber = { name: '@jingyi0605/codingns4dsh', state: 2, entry: { options: { id: '@jingyi0605/codingns4dsh', name: '@jingyi0605/codingns4dsh' } } }
+  const entryFiber = { name: '@jingyi0605/dsh-more-agents', state: 2, entry: { options: { id: '@jingyi0605/dsh-more-agents', name: '@jingyi0605/dsh-more-agents' } } }
   const error = new Error('service "terminalController" has been registered at <TerminalController>')
   emit({ name: 'inject-child', state: 3, _error: error, parent: { fiber: entryFiber } })
   emit({ name: 'healthy', state: 2 })
@@ -50,7 +50,7 @@ test('组件进入失败状态时记下错误原文和所属条目', () => {
   assert.equal(record?.event, 'failed')
   assert.equal(record?.source, 'host')
   assert.equal(record?.fiber, 'inject-child')
-  assert.equal(record?.entryId, '@jingyi0605/codingns4dsh')
+  assert.equal(record?.entryId, '@jingyi0605/dsh-more-agents')
   assert.equal(record?.error?.message, error.message)
   assert.match(record?.error?.stack ?? '', /has been registered/u)
   assert.equal(record?.time, '2026-12-14T03:11:37.000Z')

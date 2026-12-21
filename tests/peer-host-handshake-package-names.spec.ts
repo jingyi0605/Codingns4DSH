@@ -20,7 +20,7 @@ import {
  * - 版本规则不变：发起连接的一方版本必须不低于对端，所以旧 → 新是 version_mismatch。
  */
 const OLD_VERSION = '0.3.0-rc.5'
-const NEW_VERSION = '0.4.0-rc.1'
+const NEW_VERSION = '0.3.0-rc.6'
 
 type HostKind = 'old' | 'new'
 

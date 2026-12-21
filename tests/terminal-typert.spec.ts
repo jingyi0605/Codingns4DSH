@@ -9,7 +9,7 @@ const expectedMethods = [
 const terminalInvocations = TYPERT.invocations.filter((item) => item.namespace === 'codingnsTerminal')
 
 test('终端 Typert manifest 使用 codingns4dsh 自有 package 和 invocation identity', () => {
-  assert.equal(TYPERT.package, '@jingyi0605/codingns4dsh')
+  assert.equal(TYPERT.package, '@jingyi0605/dsh-more-agents')
   assert.equal(TYPERT.face, 'host')
   assert.deepEqual(terminalInvocations.map((item) => item.method), expectedMethods)
   assert.deepEqual(

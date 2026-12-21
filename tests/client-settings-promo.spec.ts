@@ -15,7 +15,7 @@ function stripComments(source: string): string {
 }
 
 test('推广条常量与 GitHub 仓库地址唯一', async () => {
-  assert.equal(CODINGNS_GITHUB_URL, 'https://github.com/jingyi0605/Codingns4DSH')
+  assert.equal(CODINGNS_GITHUB_URL, 'https://github.com/jingyi0605/dsh-more-agents')
   const section = await readProjectFile('src/client/settings-section.ts')
   // 设置页版本信息与推广按钮必须共用同一个地址，不允许出现第二份字面量。
   assert.doesNotMatch(section, /https:\/\/github\.com\//u, 'settings-section.ts 不得再写死 GitHub 地址')
@@ -110,6 +110,6 @@ test('Client 构建产物包含推广条样式与文案', async () => {
   const bundle = await readProjectFile('data/build/dist/client/bundle.js')
   assert.match(bundle, /codingns4dsh-settings-promo/u)
   assert.match(bundle, /settings\.promo\.starHint/u)
-  assert.match(bundle, /github\.com\/jingyi0605\/Codingns4DSH/u)
+  assert.match(bundle, /github\.com\/jingyi0605\/dsh-more-agents/u)
   assert.match(bundle, /DSH More Agents 推广|DSH More Agents promotion/u)
 })

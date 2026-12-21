@@ -120,7 +120,7 @@ test('renderChunk 返回可序列化的标准源码映射，不向原生桥传�
   assert.ok(Array.isArray(map.names))
   assert.ok(map.x_google_ignoreList === undefined || Array.isArray(map.x_google_ignoreList))
   assert.notEqual(result.map.x_google_ignoreList, null, '原生桥拒绝 null 类型的 ignoreList')
-  assert.match(result.code, /require\("@jingyi0605\/codingns4dsh\/client\.shared\.js"\)/u)
+  assert.match(result.code, /require\("@jingyi0605\/dsh-more-agents\/client\.shared\.js"\)/u)
 })
 
 test('入口拼接读取真实原生源码映射的访问器字段，不能将映射序列化为空对象', () => {

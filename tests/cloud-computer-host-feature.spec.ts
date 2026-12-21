@@ -648,8 +648,8 @@ test('cloudComputer Host feature checks remote/bundled versions and executes loc
     if (url.startsWith('https://api.github.com/')) {
       return new Response(
         JSON.stringify([
-          { tag_name: 'v0.2.3-beta.10', draft: false, html_url: 'https://github.com/jingyi0605/Codingns4DSH/releases/tag/v0.2.3-beta.10' },
-          { tag_name: 'cloud-computer-v0.2.0', draft: false, html_url: 'https://github.com/jingyi0605/Codingns4DSH/releases/tag/cloud-computer-v0.2.0' },
+          { tag_name: 'v0.2.3-beta.10', draft: false, html_url: 'https://github.com/jingyi0605/dsh-more-agents/releases/tag/v0.2.3-beta.10' },
+          { tag_name: 'cloud-computer-v0.2.0', draft: false, html_url: 'https://github.com/jingyi0605/dsh-more-agents/releases/tag/cloud-computer-v0.2.0' },
         ]),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )

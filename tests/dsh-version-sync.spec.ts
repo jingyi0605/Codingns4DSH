@@ -12,7 +12,7 @@ test('release sync repairs stale marketplace metadata and can run again without 
   using fixture = mkdtempDisposableSync(join(tmpdir(), 'codingns-version-sync-'))
   const files = [
     'version.json', 'package.json', 'profile/package.json', 'profile/version.json',
-    'README.md', 'README.en.md', 'profile/README.md',
+    'README.md', 'README.zh-CN.md', 'README.en.md', 'profile/README.md',
     'src/shared/contracts/version.ts', 'src/dsh-capabilities/matrix.ts',
     'scripts/set-dsh-version.mjs', 'scripts/check-version-sync.mjs',
   ]

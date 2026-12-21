@@ -9,7 +9,7 @@ import { DEFAULT_CODINGNS_SETTINGS } from '../data/build/dist/shared/contracts/c
 import { createCodingNsSettingsRpcHandler } from '../src/host/rpc.js'
 import { resolveSessionTranslationOptions } from '../src/shared/contracts/session-translation.js'
 
-const namespace = '@jingyi0605/codingns4dsh'
+const namespace = '@jingyi0605/dsh-more-agents'
 
 /** 真实 SettingsForms 和插件生命周期，配置编辑仅落在测试内存中。 */
 async function fixture(raw = {
