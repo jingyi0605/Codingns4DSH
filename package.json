@@ -4,7 +4,7 @@
   "description": "Use Claude Code, Codex, Cursor, Gemini, Kimi and more in DSH: 17+ coding agents, with remote control from your phone. 在 DSH 里直接用 Claude Code、Codex、Cursor、Gemini、Kimi 等 17+ 个编程 Agent，还能用手机远程操控。",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jingyi0605/Codingns4DSH"
+    "url": "https://github.com/jingyi0605/dsh-more-agents"
   },
   "license": "GPL-3.0-or-later",
   "type": "module",
