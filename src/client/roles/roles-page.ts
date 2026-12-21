@@ -36,7 +36,7 @@ export function RolesPage(props: RolesPageProps): ReactElement {
   const t = useCodingNsTranslator(props.locale)
   const localeCode = props.locale.getSnapshot().active
   const enabled = props.enabled !== false
-  const state = useAgentRoles(props.rpc, localeCode)
+  const state = useAgentRoles(props.rpc, localeCode, enabled)
   const [adapters, setAdapters] = useState<readonly CodingNsCliAdapterDescriptor[]>([
     { id: 'dsh', name: 'DeepSeek Harness', installed: true, enabled: true, version: null, command: null },
   ])

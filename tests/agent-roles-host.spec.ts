@@ -5,9 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FeatureRegistry } from '../src/features/registry.js'
 import { CodingNsRpcTable } from '../src/host/rpc-table.js'
+import { createCodingNsSettingsRpcHandler } from '../src/host/rpc.js'
+import { DEFAULT_CODINGNS_SETTINGS, type CodingNsSettings } from '../src/shared/contracts/config.js'
 import { createAgentRolesFeature } from '../src/host/features/agent-roles.js'
 import { createCliAdaptersFeature } from '../src/host/cli-adapters/feature.js'
 import { CodingNsCliAdapterRegistry } from '../src/host/cli-adapters/registry.js'
+import { setSubagentBridge } from '../src/host/cli-bridge/bridge-holder.js'
+import { startSubagentBridgeServer } from '../src/host/cli-bridge/bridge-server.js'
+import { acpBridgeMcpServers, agentRoleBridgeActive, commandCodeBridgeEnvironment } from '../src/host/cli-bridge/injections.js'
 import type { CodingNsHostServices } from '../src/host/features/types.js'
 import { createRoleAvatarHandler } from '../src/host/roles/avatar-assets.js'
 import { generateRoleAvatar } from '../src/host/roles/avatar-generator.js'
@@ -358,6 +363,307 @@ test('cli/roles lists the Agent Host roles for the picker without sending role i
     assert.deepEqual(Object.keys(listed), ['roles'], 'local role directory paths are not exposed to other Hosts')
   } finally {
     await features.disable('cliAdapters')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('settings whitelist allows toggling modules.agentRoles off and back on', async () => {
+  let storedModules: Record<string, boolean> = {}
+  const settingsHandler = createCodingNsSettingsRpcHandler({
+    writable: true,
+    describe: () => [{ ns: 'codingns', revision: 1, value: { ...DEFAULT_CODINGNS_SETTINGS, modules: storedModules } }],
+    get: () => ({ ...DEFAULT_CODINGNS_SETTINGS, modules: storedModules }),
+    mutate: async (_ns: string, ops: readonly { op: string; path: readonly string[]; value?: unknown }[]) => {
+      for (const op of ops) {
+        if (op.op === 'set' && op.path.join('.') === 'modules.agentRoles') {
+          storedModules = { ...storedModules, agentRoles: op.value === true }
+        }
+      }
+    },
+  } as never)
+
+  const disabled = (await settingsHandler('set', {
+    ops: [{ op: 'set', path: ['modules', 'agentRoles'], value: false }],
+  })) as { value: { modules: Record<string, boolean> } }
+  assert.equal(disabled.value.modules.agentRoles, false)
+
+  const reenabled = (await settingsHandler('set', {
+    ops: [{ op: 'set', path: ['modules', 'agentRoles'], value: true }],
+  })) as { value: { modules: Record<string, boolean> } }
+  assert.equal(reenabled.value.modules.agentRoles, true)
+})
+
+test('disabling agentRoles module stops cli/roles and cli/session/set role resolution while cliAdapters stays active', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-cli-roles-toggle-'))
+  const table = new CodingNsRpcTable()
+  const service = new AgentRoleService({ stateDir: dir, locale: () => 'zh-CN' })
+  await service.refresh()
+  const seeded = (await service.list('zh-CN')).roles
+  assert.ok(seeded.length > 0)
+  const sampleSlug = seeded[0]!.slug
+
+  let currentSettings: CodingNsSettings = {
+    ...DEFAULT_CODINGNS_SETTINGS,
+    modules: { agentRoles: false },
+  }
+  const settingsHandle = {
+    get: () => currentSettings,
+    watch: () => () => undefined,
+  }
+  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const features = new FeatureRegistry<CodingNsHostServices>({
+    rpc: table,
+    agentRoles: service,
+    settings: settingsHandle as never,
+  })
+  features.register(createCliAdaptersFeature({ registry }) as never)
+  try {
+    await features.start('cliAdapters')
+    const rolesRpc = table.resolve('cli/roles')
+    const setSessionRpc = table.resolve('cli/session/set')
+    assert.ok(rolesRpc)
+    assert.ok(setSessionRpc)
+
+    const disabledList = await rolesRpc.handler(rolesRpc.action, { locale: 'zh-CN' }) as { roles: readonly unknown[] }
+    assert.deepEqual(disabledList.roles, [])
+
+    const disabledSession = await setSessionRpc.handler(setSessionRpc.action, {
+      sessionId: 'sess-disabled-role',
+      adapterId: 'codex',
+      roleSlug: sampleSlug,
+      roleSnapshot: {
+        slug: sampleSlug,
+        name: seeded[0]!.name,
+        avatar: seeded[0]!.avatar,
+        accentColor: seeded[0]!.accentColor,
+        adapterId: 'codex',
+      },
+    }) as { roleSlug?: string; roleSnapshot?: unknown }
+    assert.equal(disabledSession.roleSlug, undefined)
+    assert.equal(disabledSession.roleSnapshot, undefined)
+
+    // Explicit clear (roleSlug: '') remains allowed while disabled so legacy sessions can drop their role binding.
+    registry.setSession('sess-legacy-role', { adapterId: 'codex', roleSlug: sampleSlug })
+    const clearedSession = await setSessionRpc.handler(setSessionRpc.action, {
+      sessionId: 'sess-legacy-role',
+      adapterId: 'codex',
+      roleSlug: '',
+    }) as { roleSlug?: string; roleSnapshot?: unknown }
+    assert.equal(clearedSession.roleSlug, undefined)
+    assert.equal(clearedSession.roleSnapshot, undefined)
+
+    currentSettings = {
+      ...DEFAULT_CODINGNS_SETTINGS,
+      modules: { agentRoles: true },
+    }
+    const enabledList = await rolesRpc.handler(rolesRpc.action, { locale: 'zh-CN' }) as { roles: readonly { slug: string }[] }
+    assert.ok(enabledList.roles.some((role) => role.slug === sampleSlug))
+
+    const enabledSession = await setSessionRpc.handler(setSessionRpc.action, {
+      sessionId: 'sess-enabled-role',
+      adapterId: 'codex',
+      roleSlug: sampleSlug,
+    }) as { roleSnapshot?: { slug: string } }
+    assert.equal(enabledSession.roleSnapshot?.slug, sampleSlug)
+  } finally {
+    await features.disable('cliAdapters')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('toggling agentRoles off mid-flight prevents cli/session/set and prompt-assembly from applying the resolved role', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-role-midflight-'))
+  const table = new CodingNsRpcTable()
+  const baseService = new AgentRoleService({ stateDir: dir, locale: () => 'zh-CN' })
+  await baseService.refresh()
+  const seeded = (await baseService.list('zh-CN')).roles
+  const sampleRole = seeded[0]!
+
+  let currentSettings: CodingNsSettings = {
+    ...DEFAULT_CODINGNS_SETTINGS,
+    modules: { agentRoles: true },
+  }
+  const settingsHandle = {
+    get: () => currentSettings,
+    watch: () => () => undefined,
+  }
+
+  let releaseGet: (() => void) | undefined
+  let onGetStarted: (() => void) | undefined
+  const delayedService = {
+    list: baseService.list.bind(baseService),
+    getCached: () => undefined,
+    get: async (slug: string) => {
+      onGetStarted?.()
+      await new Promise<void>((resolve) => { releaseGet = resolve })
+      return baseService.get(slug)
+    },
+  } as unknown as AgentRoleService
+
+  const promptHooks: Array<(assembly: { sections: Array<{ name: string; order?: number; text: string }> }, scope: { sessionId: string }) => Promise<{ sections: Array<{ name: string; order?: number; text: string }> }>> = []
+  const fakeDshContext = {
+    prompt: {
+      addSection: () => () => undefined,
+      transform: (fn: (typeof promptHooks)[number]) => {
+        promptHooks.push(fn)
+        return () => undefined
+      },
+    },
+    on: (name: string, listener: (typeof promptHooks)[number]) => {
+      if (name === 'agent/prompt-assembly' || name === 'session/prompt-assembly') promptHooks.push(listener)
+      return () => undefined
+    },
+    get: (name: string) => (name === 'prompt' ? fakeDshContext.prompt : undefined),
+  }
+
+  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const features = new FeatureRegistry<CodingNsHostServices>({
+    rpc: table,
+    agentRoles: delayedService,
+    settings: settingsHandle as never,
+    dshContext: fakeDshContext as never,
+    dshVersion: '0.2.3-alpha.4',
+  })
+  features.register(createCliAdaptersFeature({ registry }) as never)
+  try {
+    await features.start('cliAdapters')
+    const setSessionRpc = table.resolve('cli/session/set')
+    assert.ok(setSessionRpc)
+
+    // 1. Disabling agentRoles while cli/session/set is awaiting roles.get() must not attach roleSnapshot.
+    const started = new Promise<void>((resolve) => { onGetStarted = resolve })
+    const pendingSet = setSessionRpc.handler(setSessionRpc.action, {
+      sessionId: 'sess-race',
+      adapterId: 'codex',
+      roleSlug: sampleRole.slug,
+    }) as Promise<{ roleSnapshot?: unknown }>
+    await started
+    currentSettings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { agentRoles: false } }
+    releaseGet?.()
+    const raceResult = await pendingSet
+    assert.equal((raceResult as { roleSlug?: unknown }).roleSlug, undefined)
+    assert.equal(raceResult.roleSnapshot, undefined)
+
+    // 2. Existing DSH session with a saved roleSlug must not receive role instructions after disabling.
+    registry.setSession('sess-existing-dsh', { adapterId: 'dsh', roleSlug: sampleRole.slug })
+    const baseAssembly = { sections: [{ name: 'system', order: 100, text: 'base' }] }
+    for (const hook of promptHooks) {
+      const result = await hook(baseAssembly, { sessionId: 'sess-existing-dsh' })
+      assert.equal(result.sections.some((section) => section.name === 'codingns-role'), false)
+    }
+
+    // 3. Re-enable before prompt-assembly starts, then disable while awaiting roles.get().
+    currentSettings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { agentRoles: true } }
+    for (const hook of promptHooks) {
+      const hookStarted = new Promise<void>((resolve) => { onGetStarted = resolve })
+      const pendingAssembly = hook(baseAssembly, { sessionId: 'sess-existing-dsh' })
+      await hookStarted
+      currentSettings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { agentRoles: false } }
+      releaseGet?.()
+      const result = await pendingAssembly
+      assert.equal(result.sections.some((section) => section.name === 'codingns-role'), false)
+    }
+  } finally {
+    await features.disable('cliAdapters')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('agentRoleBridgeActive, CLI bridge injections, and /v1/roles immediately respect modules.agentRoles toggle', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codingns-role-bridge-toggle-'))
+  const table = new CodingNsRpcTable()
+  const service = new AgentRoleService({ stateDir: dir, locale: () => 'zh-CN' })
+  let currentSettings: CodingNsSettings = {
+    ...DEFAULT_CODINGNS_SETTINGS,
+    modules: { agentRoles: true },
+  }
+  const watchers = new Set<() => void>()
+  const settingsHandle = {
+    get: () => currentSettings,
+    watch: (listener: () => void) => {
+      watchers.add(listener)
+      return () => { watchers.delete(listener) }
+    },
+  }
+  const registeredTools = new Map<string, { execute: (input: unknown, exec: Record<string, unknown>) => Promise<Record<string, unknown>> }>()
+  const fakeDshContext = {
+    inject: (services: readonly string[], callback: (scoped: Record<string, unknown>) => void) => {
+      if (services.includes('tools')) {
+        callback({
+          tools: {
+            register: (tool: { name: string; execute: (input: unknown, exec: Record<string, unknown>) => Promise<Record<string, unknown>> }) => {
+              registeredTools.set(tool.name, tool)
+              return () => { registeredTools.delete(tool.name) }
+            },
+          },
+        })
+      }
+      return { dispose: () => { registeredTools.clear() } }
+    },
+  }
+  const features = new FeatureRegistry<CodingNsHostServices>({
+    rpc: table,
+    agentRoles: service,
+    settings: settingsHandle as never,
+    dshContext: fakeDshContext as never,
+  })
+  features.register(createAgentRolesFeature({ service }))
+  const server = await startSubagentBridgeServer({
+    subagentEnabled: () => false,
+    dispatch: async () => ({ ok: false, error: 'unused' }),
+  })
+  setSubagentBridge(server.runtime)
+  try {
+    await features.start('agentRoles')
+    assert.equal(agentRoleBridgeActive('sess-bridge-1'), true)
+    assert.equal(commandCodeBridgeEnvironment('sess-bridge-1', 'command-code').CODINGNS_AGENT_ROLES_ENABLED, '1')
+    assert.ok(acpBridgeMcpServers('sess-bridge-1', 'kimi').length > 0)
+    assert.ok(registeredTools.has('agent_role_list'))
+    const nativeEnabledResult = await registeredTools.get('agent_role_list')!.execute({}, {})
+    assert.equal(nativeEnabledResult.ok, true)
+    const rolesListRpc = table.resolve('roles/list')
+    assert.ok(rolesListRpc)
+    await rolesListRpc.handler(rolesListRpc.action, {})
+
+    const enabledResp = await fetch(`${server.runtime.baseUrl}/v1/roles`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${server.runtime.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ sessionId: 'sess-bridge-1', toolName: 'agent_role_list', args: {} }),
+    })
+    assert.equal(enabledResp.status, 200)
+
+    // Flip setting to false even before FeatureRegistry finishes disposing agentRoles.
+    currentSettings = { ...DEFAULT_CODINGNS_SETTINGS, modules: { agentRoles: false } }
+    for (const listener of watchers) listener()
+
+    assert.equal(agentRoleBridgeActive('sess-bridge-1'), false)
+    assert.equal(commandCodeBridgeEnvironment('sess-bridge-1', 'command-code').CODINGNS_AGENT_ROLES_ENABLED, undefined)
+    assert.deepEqual(acpBridgeMcpServers('sess-bridge-1', 'kimi'), [])
+
+    const nativeDisabledResult = await registeredTools.get('agent_role_list')!.execute({}, {})
+    assert.equal(nativeDisabledResult.ok, false)
+    assert.equal(nativeDisabledResult.errorCode, 'ROLE_MODULE_DISABLED')
+    await assert.rejects(
+      () => rolesListRpc.handler(rolesListRpc.action, {}),
+      (error: unknown) => (error as { code?: string })?.code === 'ROLE_MODULE_DISABLED',
+    )
+
+    const disabledResp = await fetch(`${server.runtime.baseUrl}/v1/roles`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${server.runtime.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ sessionId: 'sess-bridge-1', toolName: 'agent_role_list', args: {} }),
+    })
+    assert.equal(disabledResp.status, 503)
+  } finally {
+    await features.dispose('agentRoles')
+    setSubagentBridge(undefined)
+    await server.close()
     await rm(dir, { recursive: true, force: true })
   }
 })

@@ -345,11 +345,16 @@ export function createCliAdaptersFeature(options: {
       const teamInputs = new TeamInputTracker()
       context.resources.add(() => teamInputs.clear())
       let teamAdapter: DshAgentTeamAdapter | undefined
+      const activeAgentRoles = () => (
+        context.services.settings?.get().modules.agentRoles === false
+          ? undefined
+          : context.services.agentRoles
+      )
       const teamDispatcher = new CodingNsTeamDispatcher({
         adapter: () => teamAdapter,
         registry,
         enabled: () => !lifetime.signal.aborted && normalizeSubagentBridgeSettings(context.services.settings?.get().subagentBridge).enabled,
-        agentRoles: context.services.agentRoles,
+        agentRoles: activeAgentRoles,
       })
       const versionSupported = context.services.dshVersion !== undefined && !createDshCapabilityRegistry(context.services.dshVersion, 'host', {}).getProfile({}).diagnostics.some(item => item.capability === 'agent-team.external-member' && item.code === 'CAPABILITY_VERSION_UNSUPPORTED')
       const teamCatalog = (catalog: readonly import('../../shared/contracts/cli-adapter.js').CodingNsCliAdapterDescriptor[]) => withTeamSupport(catalog,
@@ -537,11 +542,13 @@ export function createCliAdaptersFeature(options: {
         if (adapter !== undefined) {
           context.resources.add(adapter.install((assembly, scope) => promptTranslation.translateAssembly(assembly, scope)))
           if (context.services.agentRoles !== undefined) {
-            const roles = context.services.agentRoles
             context.resources.add(adapter.install(async (assembly, scope) => {
+              const roles = activeAgentRoles()
+              if (roles === undefined) return assembly
               const session = registry.getSession(scope.sessionId)
               if (session.adapterId !== 'dsh' || !session.roleSlug || session.roleInstructionsDelivered === true) return assembly
               const role = roles.getCached(session.roleSlug) ?? await roles.get(session.roleSlug)
+              if (activeAgentRoles() === undefined) return assembly
               if (role === null || role.instructions.trim() === '') return assembly
               if (assembly.sections.some((section) => section.name === 'codingns-role')) return assembly
               const maxOrder = assembly.sections.reduce<number | undefined>(
@@ -586,7 +593,7 @@ export function createCliAdaptersFeature(options: {
           ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
         return resolveParentAdapter(registry, session, providerId, () => readSessionModelSource(nativeSessions, sessionId), undefined, liveSelection !== undefined)
       }
-      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs, context.services.agentRoles)
+      registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs, activeAgentRoles)
       const interactionTranslation = createInteractionTranslation(translation, sessionId => registry.getSession(sessionId))
       context.resources.add(() => interactionTranslation.dispose())
       const codexProgress = new CodexProgressService(sessionStore)
@@ -682,7 +689,8 @@ export function createCliAdaptersFeature(options: {
             // Agent 下拉按 Agent 所在 Host 列出角色；跨 Host 会话借 cli 命名空间转发到目标 Host。
             // 只读，且不回传角色指令正文，指令仍由运行 Agent 的 Host 按 roleSlug 自行读取。
             const locale = asRecord(payload)?.locale
-            const listed = await context.services.agentRoles?.list(typeof locale === 'string' ? locale : undefined)
+            const listed = await activeAgentRoles()?.list(typeof locale === 'string' ? locale : undefined)
+            if (activeAgentRoles() === undefined) return { roles: [] }
             return { roles: (listed?.roles ?? []).map((role) => ({ ...role, instructions: '' })) }
           }
           case 'translation/models': return context.services.sessionTranslation?.catalog() ?? { models: [], default: null, errors: ['翻译模型目录不可用'] }
@@ -725,9 +733,18 @@ export function createCliAdaptersFeature(options: {
                 `Adapter "${config.adapterId}" does not support cross-host remote workspace tool bridging.`,
               )
             }
-            if (config.roleSlug && config.roleSlug !== '' && config.roleSnapshot === undefined && context.services.agentRoles !== undefined) {
-              const role = context.services.agentRoles.getCached(config.roleSlug) ?? await context.services.agentRoles.get(config.roleSlug)
-              if (role !== null) {
+            const roles = activeAgentRoles()
+            if (roles === undefined) {
+              if (config.roleSlug !== '' || config.roleSnapshot !== undefined) {
+                const { roleSlug: _ignoredSlug, roleSnapshot: _ignoredSnapshot, ...rest } = config
+                config = config.roleSlug === '' ? { ...rest, roleSlug: '' } : rest
+              }
+            } else if (config.roleSlug && config.roleSlug !== '' && config.roleSnapshot === undefined) {
+              const role = roles.getCached(config.roleSlug) ?? await roles.get(config.roleSlug)
+              if (activeAgentRoles() === undefined) {
+                const { roleSlug: _ignoredSlug, roleSnapshot: _ignoredSnapshot, ...rest } = config
+                config = rest
+              } else if (role !== null) {
                 config = { ...config, roleSnapshot: createRoleSnapshot(role) }
               }
             }
@@ -832,7 +849,7 @@ export function createCliAdaptersFeature(options: {
             return dispatchDelegateSubagent(request, {
               agents: readOptionalContextService(context.services.dshContext, 'agents') as DelegateAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
-              agentRoles: context.services.agentRoles,
+              agentRoles: activeAgentRoles,
               resolveParentAdapter: resolveDelegateParent,
               locale: delegationLocale(),
             })
@@ -945,11 +962,12 @@ export function createCliAdaptersFeature(options: {
       let bridgeSync: Promise<void> = Promise.resolve()
       let subagentBridgeDesired = false
       const syncBridgeServer = async (): Promise<void> => {
+        const agentRoleBridge = getAgentRoleBridge()
         const enabled = !lifetime.signal.aborted && (
           subagentBridgeDesired
           || getCloudComputerBridge() !== undefined
           || getPeerWorkspaceBridge() !== undefined
-          || getAgentRoleBridge() !== undefined
+          || (agentRoleBridge !== undefined && agentRoleBridge.available?.() !== false)
           || getTerminalBridge() !== undefined
           || connectors !== undefined
           || computerUse !== undefined
@@ -971,7 +989,7 @@ export function createCliAdaptersFeature(options: {
             dispatch: (request) => dispatchBridgeSubagent(request, {
               agents: agents as BridgeAgentRegistry | undefined,
               nativeSessions: context.services.nativeSessions,
-              agentRoles: context.services.agentRoles,
+              agentRoles: activeAgentRoles,
             }),
             search: (input, signal) => dispatchBridgeSearch(input, {
               web: readOptionalContextService(context.services.dshContext, 'web'),
@@ -1209,9 +1227,11 @@ export function createCliAdaptersFeature(options: {
             && !registry.inheritsHistoryFromMessages(config.adapterId)
             ? (formatForkHistoryPrompt(turnInput.priorMessages, userPrompt) ?? userPrompt)
             : userPrompt
-          const pendingRole = config.roleSlug && config.roleInstructionsDelivered !== true && context.services.agentRoles !== undefined
-            ? (context.services.agentRoles.getCached(config.roleSlug) ?? await context.services.agentRoles.get(config.roleSlug))
+          const roles = activeAgentRoles()
+          const fetchedRole = config.roleSlug && config.roleInstructionsDelivered !== true && roles !== undefined
+            ? (roles.getCached(config.roleSlug) ?? await roles.get(config.roleSlug))
             : null
+          const pendingRole = activeAgentRoles() !== undefined ? fetchedRole : null
           const formattedRoleInstructions = pendingRole !== null && pendingRole.instructions.trim() !== ''
             ? formatRoleInstructions(pendingRole)
             : undefined
@@ -1419,7 +1439,7 @@ export function createCliAdaptersFeature(options: {
           try {
             if (isDelegation) checkDelegation()
             if (hasCarrier) {
-              const resolveRole = (slug: string) => context.services.agentRoles?.getCached(slug)
+              const resolveRole = (slug: string) => activeAgentRoles()?.getCached(slug)
               const catalog = await registry.catalogForUse(delegationAdapterIds(messages, resolveRole))
               checkDelegation()
               const delegation = rewriteDelegationMessages(messages, catalog, delegationLocale(), resolveRole)
@@ -1548,7 +1568,7 @@ function registerDelegationAgentHooks(
   readRouteSession: (sessionId: string) => CodingNsCliSessionConfig,
   nativeSessions?: CodingNsHostServices['nativeSessions'],
   teamInputs?: TeamInputTracker,
-  agentRoles?: CodingNsHostServices['agentRoles'],
+  agentRoles?: CodingNsHostServices['agentRoles'] | (() => CodingNsHostServices['agentRoles']),
 ): void {
   if (dshContext === undefined || typeof dshContext.on !== 'function') return
   const disposers: Array<() => void> = []
@@ -1658,7 +1678,8 @@ function registerDelegationAgentHooks(
       if (hasCarrier) {
         // Use accepted content and retain any attachment or metadata added by another pre-step hook.
         const claimed = decision.messages.filter((_message, index) => positions[index]! >= 0)
-        const resolveRole = (slug: string) => agentRoles?.getCached(slug)
+        const currentAgentRoles = typeof agentRoles === 'function' ? agentRoles() : agentRoles
+        const resolveRole = (slug: string) => currentAgentRoles?.getCached(slug)
         const catalog = await registry.catalogForUse(delegationAdapterIds(claimed, resolveRole))
         if (stale()) return { kind: 'reject' }
         if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision

@@ -18,7 +18,7 @@ export interface BridgeAgentRegistry {
 export interface SubagentBridgeDispatchDeps {
   readonly agents?: BridgeAgentRegistry | undefined
   readonly nativeSessions?: CodingNsNativeSessionBridge | undefined
-  readonly agentRoles?: AgentRoleService | undefined
+  readonly agentRoles?: AgentRoleService | (() => AgentRoleService | undefined) | undefined
 }
 
 /**
@@ -98,9 +98,12 @@ export async function dispatchBridgeSubagent(
       ? sessionDelegatedTargets[0]
       : undefined
   const requestedRoleSlug = request.role?.trim() || (request.agent?.trim() ? undefined : authorizedTarget?.roleSlug)
-  const resolvedRole = requestedRoleSlug === undefined
+  const resolveAgentRoles = () => (typeof deps.agentRoles === 'function' ? deps.agentRoles() : deps.agentRoles)
+  const agentRoles = resolveAgentRoles()
+  const fetchedRole = requestedRoleSlug === undefined
     ? undefined
-    : (deps.agentRoles?.getCached(requestedRoleSlug) ?? await deps.agentRoles?.get(requestedRoleSlug) ?? undefined)
+    : (agentRoles?.getCached(requestedRoleSlug) ?? await agentRoles?.get(requestedRoleSlug) ?? undefined)
+  const resolvedRole = resolveAgentRoles() === undefined ? undefined : fetchedRole
   if (requestedRoleSlug !== undefined && resolvedRole === undefined) {
     return bridgeFailure(`ROLE_NOT_FOUND: custom role "${requestedRoleSlug}" was not found.`)
   }

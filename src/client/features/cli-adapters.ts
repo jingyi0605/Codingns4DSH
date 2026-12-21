@@ -177,6 +177,7 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
         rpc: context.services.rpc,
         locale: context.services.locale,
         dshVersion: context.services.dshVersion,
+        settings: context.services.settings,
       }))
     }
     context.resources.add(registerZcodeWorkflowUi(context.services))

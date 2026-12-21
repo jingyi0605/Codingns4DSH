@@ -9,6 +9,7 @@ export interface AgentRoleBridgeRequest {
 }
 
 export interface AgentRoleBridgeAccess {
+  readonly available?: () => boolean
   readonly execute: (request: AgentRoleBridgeRequest) => Promise<AgentRoleToolResult>
 }
 
@@ -34,5 +35,15 @@ export function subscribeAgentRoleBridge(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
+  }
+}
+
+export function notifyAgentRoleBridgeChanged(): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {
+      // Ignore listener errors during feature start/stop transitions.
+    }
   }
 }

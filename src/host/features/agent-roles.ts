@@ -9,7 +9,7 @@ import type {
   SaveAgentRoleInput,
 } from '../../shared/contracts/agent-role.js'
 import { getAdapterRegistry } from '../cli-adapters/registry-holder.js'
-import { setAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
+import { notifyAgentRoleBridgeChanged, setAgentRoleBridge } from '../cli-bridge/agent-role-bridge-holder.js'
 import { CodingNsRpcError } from '../rpc-table.js'
 import {
   AgentRoleToolExecutor,
@@ -69,7 +69,32 @@ export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}):
       context.resources.add(() => approvals.dispose())
 
       const toolExecutor = new AgentRoleToolExecutor(service, approvals)
-      setAgentRoleBridge(toolExecutor)
+      const isAgentRolesAvailable = (): boolean => !lifetime.signal.aborted
+        && context.services.settings?.get().modules.agentRoles !== false
+      const executeRoleTool: AgentRoleToolExecutor['execute'] = async (request) => {
+        if (!isAgentRolesAvailable()) {
+          return {
+            ok: false,
+            errorCode: 'ROLE_MODULE_DISABLED',
+            message: 'Custom Agent Roles module is disabled.',
+          }
+        }
+        return toolExecutor.execute(request)
+      }
+      setAgentRoleBridge({
+        available: isAgentRolesAvailable,
+        execute: executeRoleTool,
+      })
+      if (typeof context.services.settings?.watch === 'function') {
+        let previousAvailable = isAgentRolesAvailable()
+        context.resources.add(context.services.settings.watch(() => {
+          const nextAvailable = isAgentRolesAvailable()
+          if (nextAvailable !== previousAvailable) {
+            previousAvailable = nextAvailable
+            notifyAgentRoleBridgeChanged()
+          }
+        }))
+      }
       context.resources.add(() => {
         setAgentRoleBridge(undefined)
       })
@@ -96,7 +121,7 @@ export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}):
             | undefined
           if (!tools || typeof tools.register !== 'function') return
           const registered: Array<() => void> = []
-          for (const tool of createNativeAgentRoleTools(toolExecutor)) {
+          for (const tool of createNativeAgentRoleTools({ execute: executeRoleTool })) {
             const dispose = tools.register(tool)
             if (typeof dispose === 'function') {
               registered.push(dispose as () => void)
@@ -132,6 +157,9 @@ export function createAgentRolesFeature(options: AgentRolesFeatureOptions = {}):
       }
 
       const unregister = context.services.rpc.register('roles', async (action, payload, rpcContext) => {
+        if (!isAgentRolesAvailable()) {
+          throw new CodingNsRpcError('ROLE_MODULE_DISABLED', 'Custom Agent Roles module is disabled.')
+        }
         const record = isRecord(payload) ? payload : {}
         switch (action) {
           case 'list':

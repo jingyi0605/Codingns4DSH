@@ -264,7 +264,8 @@ async function handleRequest(
   }
   if (agentRolesRoute) {
     const bridgeAccess = getAgentRoleBridge()
-    const handler = options.agentRoles ?? (bridgeAccess === undefined ? undefined : bridgeAccess.execute.bind(bridgeAccess))
+    const availableBridge = bridgeAccess !== undefined && bridgeAccess.available?.() !== false ? bridgeAccess : undefined
+    const handler = options.agentRoles ?? (availableBridge === undefined ? undefined : availableBridge.execute.bind(availableBridge))
     if (handler === undefined) {
       respondJson(response, 503, {
         ok: false,
