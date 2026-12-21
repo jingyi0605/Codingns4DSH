@@ -1,6 +1,8 @@
 import { lstat, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { join, relative, isAbsolute } from 'node:path'
-import { zstdDecompressSync } from 'node:zlib'
+import { StringDecoder } from 'node:string_decoder'
+import { promisify } from 'node:util'
+import { zstdDecompress, zstdDecompressSync } from 'node:zlib'
 import {
   extractAttachmentSha256,
   type DshAttachmentCleanupAdapter,
@@ -11,21 +13,81 @@ import type {
 } from '../../shared/contracts/session-cleanup.js'
 import { isEnoent, isGenerationLogFilename } from '../session-deletion/target-locator.js'
 
+const zstdDecompressAsync = promisify(zstdDecompress)
+
 const ZSTD_FRAME_MAGIC = 0xFD2FB528
 const ZSTD_SKIPPABLE_MAGIC_MASK = 0xFFFFFFF0
 const ZSTD_SKIPPABLE_MAGIC_PREFIX = 0x184D2A50
+const EVENT_LOOP_SLICE_MS = 8
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve)
+  })
+}
+
+async function maybeYield(lastYieldAt: { value: number }, signal?: AbortSignal): Promise<void> {
+  if (performance.now() - lastYieldAt.value >= EVENT_LOOP_SLICE_MS) {
+    await yieldToEventLoop()
+    signal?.throwIfAborted()
+    lastYieldAt.value = performance.now()
+  }
+}
 
 /**
  * Decode a DSH JSONL session log, supporting both plain `.jsonl` and multi-frame
- * RFC 8878 `.jsonl.zstd` files.
+ * RFC 8878 `.jsonl.zstd` files without blocking the Node.js event loop.
  */
 export async function readDshSessionLogText(filePath: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
   const bytes = await readFile(filePath, signal === undefined ? undefined : { signal })
   if (filePath.endsWith('.zstd') || filePath.endsWith('.zst')) {
-    return decodeMultiFrameZstd(bytes)
+    return decodeMultiFrameZstdAsync(bytes, signal)
   }
   return bytes.toString('utf8')
+}
+
+export async function decodeMultiFrameZstdAsync(bytes: Buffer, signal?: AbortSignal): Promise<string> {
+  const chunks: Buffer[] = []
+  await forEachZstdFrameAsync(bytes, (decoded) => {
+    chunks.push(decoded)
+    return true
+  }, signal)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function forEachZstdFrameAsync(
+  bytes: Buffer,
+  onFrame: (decoded: Buffer) => boolean | Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const lastYieldAt = { value: performance.now() }
+  let offset = 0
+  while (offset + 4 <= bytes.length) {
+    signal?.throwIfAborted()
+    const magic = bytes.readUInt32LE(offset)
+    if (((magic & ZSTD_SKIPPABLE_MAGIC_MASK) >>> 0) === ZSTD_SKIPPABLE_MAGIC_PREFIX) {
+      if (offset + 8 > bytes.length) break
+      const frameSize = bytes.readUInt32LE(offset + 4)
+      const end = offset + 8 + frameSize
+      if (end > bytes.length) break
+      offset = end
+      continue
+    }
+    if (magic !== ZSTD_FRAME_MAGIC) {
+      throw new Error(`Invalid zstd frame magic at offset ${offset}`)
+    }
+    const end = scanZstdFrameEnd(bytes, offset)
+    if (end === null) {
+      throw new Error(`Truncated or malformed zstd frame at offset ${offset}`)
+    }
+    const decoded = await zstdDecompressAsync(bytes.subarray(offset, end))
+    signal?.throwIfAborted()
+    const keepGoing = await onFrame(decoded)
+    if (!keepGoing) return
+    offset = end
+    await maybeYield(lastYieldAt, signal)
+  }
 }
 
 export function decodeMultiFrameZstd(bytes: Buffer): string {
@@ -96,53 +158,148 @@ export async function extractUserAttachmentsFromLog(
   filePath: string,
   signal?: AbortSignal,
 ): Promise<readonly SessionTrashAttachmentRef[]> {
-  const text = await readDshSessionLogText(filePath, signal)
-  return extractUserAttachmentsFromText(text)
+  signal?.throwIfAborted()
+  const bytes = await readFile(filePath, signal === undefined ? undefined : { signal })
+  const byId = new Map<string, SessionTrashAttachmentRef>()
+  const lastYieldAt = { value: performance.now() }
+
+  if (filePath.endsWith('.zstd') || filePath.endsWith('.zst')) {
+    const decoder = new StringDecoder('utf8')
+    let pending = ''
+    await forEachZstdFrameAsync(bytes, async (decoded) => {
+      const chunk = pending + decoder.write(decoded)
+      const lines = chunk.split(/\r?\n/u)
+      pending = lines.pop() ?? ''
+      await extractUserAttachmentsFromLinesAsync(lines, byId, lastYieldAt, signal)
+      return true
+    }, signal)
+    const tail = pending + decoder.end()
+    if (tail.trim() !== '') {
+      extractUserAttachmentsFromLine(tail, byId)
+    }
+    return [...byId.values()]
+  }
+
+  const text = bytes.toString('utf8')
+  if (!text.includes('sha256:')) return []
+  await extractUserAttachmentsFromLinesAsync(text.split(/\r?\n/u), byId, lastYieldAt, signal)
+  return [...byId.values()]
 }
 
 export function extractUserAttachmentsFromText(text: string): readonly SessionTrashAttachmentRef[] {
   if (!text.includes('sha256:')) return []
   const byId = new Map<string, SessionTrashAttachmentRef>()
   for (const rawLine of text.split(/\r?\n/u)) {
-    const line = rawLine.trim()
-    if (line === '' || !line.includes('sha256:')) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (!isRecord(parsed) || parsed.type !== 'user/message') continue
-    const data = isRecord(parsed.data) ? parsed.data : undefined
-    if (data === undefined) continue
-    // Only user-authored messages qualify; exclude plugin, subagent, skill, or system injections.
-    const source = isRecord(data.source) ? data.source : undefined
-    if (source !== undefined && typeof source.kind === 'string' && source.kind !== 'user') continue
-    const content = data.content
-    if (!Array.isArray(content)) continue
-    for (const part of content) {
-      if (!isRecord(part)) continue
-      const kind = part.type
-      if (kind !== 'image' && kind !== 'file') continue
-      const attachment = isRecord(part.attachment) ? part.attachment : undefined
-      if (attachment === undefined || typeof attachment.attachmentId !== 'string') continue
-      if (extractAttachmentSha256(attachment.attachmentId) === undefined) continue
-      if (byId.has(attachment.attachmentId)) continue
-      const name = typeof attachment.name === 'string' && attachment.name.trim() !== ''
-        ? attachment.name.trim()
-        : undefined
-      const bytes = typeof attachment.bytes === 'number' && Number.isSafeInteger(attachment.bytes) && attachment.bytes >= 0
-        ? attachment.bytes
-        : undefined
-      byId.set(attachment.attachmentId, {
-        attachmentId: attachment.attachmentId,
-        kind,
-        ...(name === undefined ? {} : { name }),
-        ...(bytes === undefined ? {} : { bytes }),
-      })
-    }
+    extractUserAttachmentsFromLine(rawLine, byId)
   }
   return [...byId.values()]
+}
+
+async function extractUserAttachmentsFromLinesAsync(
+  lines: readonly string[],
+  byId: Map<string, SessionTrashAttachmentRef>,
+  lastYieldAt: { value: number },
+  signal?: AbortSignal,
+): Promise<void> {
+  for (let i = 0; i < lines.length; i += 1) {
+    extractUserAttachmentsFromLine(lines[i]!, byId)
+    if ((i & 63) === 63) {
+      await maybeYield(lastYieldAt, signal)
+    }
+  }
+}
+
+function extractUserAttachmentsFromLine(
+  rawLine: string,
+  byId: Map<string, SessionTrashAttachmentRef>,
+): void {
+  const line = rawLine.trim()
+  if (line === '' || !line.includes('sha256:')) return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    return
+  }
+  if (!isRecord(parsed) || parsed.type !== 'user/message') return
+  const data = isRecord(parsed.data) ? parsed.data : undefined
+  if (data === undefined) return
+  // Only user-authored messages qualify; exclude plugin, subagent, skill, or system injections.
+  const source = isRecord(data.source) ? data.source : undefined
+  if (source !== undefined && typeof source.kind === 'string' && source.kind !== 'user') return
+  const content = data.content
+  if (!Array.isArray(content)) return
+  for (const part of content) {
+    if (!isRecord(part)) continue
+    const kind = part.type
+    if (kind !== 'image' && kind !== 'file') continue
+    const attachment = isRecord(part.attachment) ? part.attachment : undefined
+    if (attachment === undefined || typeof attachment.attachmentId !== 'string') continue
+    if (extractAttachmentSha256(attachment.attachmentId) === undefined) continue
+    if (byId.has(attachment.attachmentId)) continue
+    const name = typeof attachment.name === 'string' && attachment.name.trim() !== ''
+      ? attachment.name.trim()
+      : undefined
+    const bytes = typeof attachment.bytes === 'number' && Number.isSafeInteger(attachment.bytes) && attachment.bytes >= 0
+      ? attachment.bytes
+      : undefined
+    byId.set(attachment.attachmentId, {
+      attachmentId: attachment.attachmentId,
+      kind,
+      ...(name === undefined ? {} : { name }),
+      ...(bytes === undefined ? {} : { bytes }),
+    })
+  }
+}
+
+/**
+ * Stream-scan a session log file for any candidate `sha256:...` attachment IDs.
+ * Matches are removed from `uniqueCandidates` in place and return early once empty.
+ */
+async function scanLogForCandidateAttachments(
+  logPath: string,
+  uniqueCandidates: Set<string>,
+  signal?: AbortSignal,
+): Promise<number> {
+  signal?.throwIfAborted()
+  if (uniqueCandidates.size === 0) return 0
+  const bytes = await readFile(logPath, signal === undefined ? undefined : { signal })
+  let matched = 0
+  let maxCandidateLen = 0
+  for (const id of uniqueCandidates) {
+    if (id.length > maxCandidateLen) maxCandidateLen = id.length
+  }
+
+  const checkChunk = (chunk: string): void => {
+    if (!chunk.includes('sha256:')) return
+    for (const candidateId of [...uniqueCandidates]) {
+      if (chunk.includes(candidateId)) {
+        uniqueCandidates.delete(candidateId)
+        matched += 1
+      }
+    }
+  }
+
+  if (logPath.endsWith('.zstd') || logPath.endsWith('.zst')) {
+    const decoder = new StringDecoder('utf8')
+    let overlap = ''
+    await forEachZstdFrameAsync(bytes, (decoded) => {
+      const piece = overlap + decoder.write(decoded)
+      checkChunk(piece)
+      overlap = maxCandidateLen > 1 && piece.length >= maxCandidateLen
+        ? piece.slice(-(maxCandidateLen - 1))
+        : piece
+      return uniqueCandidates.size > 0
+    }, signal)
+    if (uniqueCandidates.size > 0) {
+      const tail = overlap + decoder.end()
+      if (tail !== '') checkChunk(tail)
+    }
+    return matched
+  }
+
+  checkChunk(bytes.toString('utf8'))
+  return matched
 }
 
 /** Extract deduplicated user-sent attachments across all generation log files in a session directory. */
@@ -264,9 +421,8 @@ export async function gcOrphanedUserAttachments(
           if (uniqueCandidates.size === 0) break
           signal?.throwIfAborted()
           const logPath = join(sessionPath, logFile.name)
-          let text: string
           try {
-            text = await readDshSessionLogText(logPath, signal)
+            skippedShared += await scanLogForCandidateAttachments(logPath, uniqueCandidates, signal)
           } catch (error) {
             if (isEnoent(error)) continue
             warnings.push(`Failed to scan surviving session log "${logPath}": ${error instanceof Error ? error.message : String(error)}`)
@@ -280,14 +436,8 @@ export async function gcOrphanedUserAttachments(
               warnings,
             }
           }
-          if (!text.includes('sha256:')) continue
-          for (const candidateId of [...uniqueCandidates]) {
-            if (text.includes(candidateId)) {
-              uniqueCandidates.delete(candidateId)
-              skippedShared += 1
-            }
-          }
         }
+        await yieldToEventLoop()
       }
     }
   } catch (error) {
