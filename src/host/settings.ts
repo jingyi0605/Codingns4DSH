@@ -6,6 +6,7 @@ import type { CodingNsSettingsOperation } from '../dsh-capabilities/settings-sto
 import {
   CODINGNS_SETTINGS_NAMESPACE,
   isCodingNsSettingsEntryId,
+  pickCodingNsSettingsEntry,
   DEFAULT_CODINGNS_SETTINGS,
   MOBILE_VIEWPORT_MAX_PX_LIMITS,
   SIDEBAR_GESTURE_DISTANCE_PERCENT_LIMITS,
@@ -20,6 +21,16 @@ import {
 import { DEFAULT_SESSION_TRANSLATION_SETTINGS } from '../shared/contracts/session-translation.js'
 import { DEFAULT_GIT_MANAGEMENT_SETTINGS, MAX_GIT_COMMIT_PROMPT_CHARS } from '../shared/contracts/git.js'
 import { debugInfo } from '../shared/debug.js'
+import {
+  createLegacyMigrationController,
+  getActiveLegacyMigration,
+  planLegacyMigration,
+  resolveLegacyPatchPaths,
+  setActiveLegacyMigration,
+  writeLegacyMigrationMarker,
+  type LegacyMigrationController,
+} from './legacy-package-migration.js'
+import { resolveStateDirectory } from './state-directory.js'
 
 /**
  * DSH 设置服务使用的 Codingns4DSH namespace schema。
@@ -244,6 +255,52 @@ export function registerCodingNsSettings(
   return createConfigSettingsScope(ctx, settings, readRuntimeConfig)
 }
 
+/**
+ * 在读取任何设置之前，决定要不要把旧包名（`@jingyi0605/codingns4dsh`）的设置迁到新条目。
+ *
+ * 必须早于终端 controller 的安装：终端增强开关只在启动时读取一次。
+ * 这个函数不会抛错；迁移是增强，不能让 Host 因为读不了旧 YAML 而起不来。
+ */
+export async function prepareLegacySettingsMigration(
+  ctx: Context,
+  options: { readonly stateDirectory?: string; readonly env?: NodeJS.ProcessEnv } = {},
+): Promise<LegacyMigrationController | undefined> {
+  try {
+    const profileContext = Reflect.get(ctx as object, 'profileContext') as { name?: unknown; patchPath?: unknown; home?: unknown } | undefined
+    const profileName = typeof profileContext?.name === 'string' && profileContext.name !== '' ? profileContext.name : 'default'
+    const stateDirectory = options.stateDirectory ?? resolveStateDirectory(options.env === undefined ? {} : { env: options.env })
+    const plan = await planLegacyMigration({
+      profileName,
+      patchPaths: resolveLegacyPatchPaths(profileContext, options.env),
+      stateDirectory,
+    })
+    if (plan.status === 'blocked-js' || plan.status === 'unreadable') {
+      console.warn(`DSH More Agents: 无法自动继承旧版设置。${plan.message ?? ''}`)
+    }
+    if (plan.status === 'new-configured') {
+      // 新条目已经有自己的配置：留下标记，以后用户重置设置时不要再把旧配置灌回来。
+      await writeLegacyMigrationMarker(stateDirectory, profileName, 'new-configured').catch(() => undefined)
+    }
+    if (plan.status !== 'pending') return undefined
+    const controller = createLegacyMigrationController({
+      plan,
+      profileName,
+      stateDirectory,
+      normalize: (raw) => (CodingNsSettingsSchema as unknown as (value: unknown) => CodingNsSettings)(raw),
+    })
+    setActiveLegacyMigration(controller)
+    ctx.effect?.(() => () => {
+      controller.dispose()
+      if (getActiveLegacyMigration() === controller) setActiveLegacyMigration(undefined)
+    }, 'codingns4dsh: 旧版设置迁移')
+    debugInfo('codingns4dsh: legacy settings migration pending', { from: plan.sourcePath })
+    return controller
+  } catch (error) {
+    console.warn('DSH More Agents: 旧版设置迁移检查失败，已跳过', error)
+    return undefined
+  }
+}
+
 export interface LegacyAssistantSettingsCleanupResult {
   readonly status: 'cleaned' | 'unchanged' | 'skipped'
   readonly reason?: 'missing' | 'readonly' | 'unsupported'
@@ -335,10 +392,13 @@ function createConfigSettingsScope(
     },
     update: async (patch) => {
       if (typeof provider.update !== 'function') throw new Error('DSH ConfigForms 不支持 update')
+      // 旧配置还没写进新条目时，用户的修改先排队，避免被随后的迁移写入覆盖。
+      await getActiveLegacyMigration()?.settled()
       await provider.update(resolveConfigSettingsNamespace(provider), patch)
     },
     replace: async (section) => {
       if (typeof provider.replace !== 'function') throw new Error('DSH ConfigForms 不支持 replace')
+      await getActiveLegacyMigration()?.settled()
       await provider.replace(resolveConfigSettingsNamespace(provider), section)
     },
   }
@@ -348,6 +408,11 @@ function readConfigSettings(
   settings: Pick<DshHostSettingsProvider, 'describe'>,
   readRuntimeConfig?: () => unknown,
 ): CodingNsSettings {
+  // 老用户从旧包名升级、新条目还没有自己的配置时，先按旧配置生效。
+  // 终端开关只在启动时读取一次，所以这里必须在新条目写入完成之前就能给出旧值。
+  const legacyFallback = getActiveLegacyMigration()?.fallbackSettings()
+  if (legacyFallback !== undefined) return legacyFallback
+
   const descriptor = findConfigSettingsDescriptor(settings)
   if (descriptor !== undefined) return descriptor.value as CodingNsSettings
 
@@ -377,7 +442,8 @@ function findConfigSettingsDescriptor(settings: Pick<DshHostSettingsProvider, 'd
     lastConfigDescriptorSignature = signature
     debugInfo('codingns4dsh: host ConfigForms descriptors', JSON.parse(signature) as unknown)
   }
-  return descriptors.find((item) => isCodingNsSettingsNamespace(item.ns))
+  // 按固定优先级选条目，不依赖 DSH 返回顺序；Client 端用同一份优先级。
+  return pickCodingNsSettingsEntry(descriptors)
 }
 
 function resolveConfigSettingsNamespace(settings: Pick<DshHostSettingsProvider, 'describe'>): string {

@@ -3,7 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { admitCodingNsPeer, isCodingNsOwnerPeer } from '../dsh-capabilities/host/connection-peer-adapter.js'
-import { CODINGNS_SETTINGS_NAMESPACE, isCodingNsSettingsEntryId, type CodingNsSettings } from '../shared/contracts/config.js'
+import { CODINGNS_SETTINGS_NAMESPACE, pickCodingNsSettingsEntry, type CodingNsSettings } from '../shared/contracts/config.js'
+import { getActiveLegacyMigration } from './legacy-package-migration.js'
 import { MagpieInstallDetectionService } from './cli-adapters/magpie-detection.js'
 import type { MagpieInstallDetection } from '../shared/contracts/magpie-management.js'
 import { debugInfo, debugWarn } from '../shared/debug.js'
@@ -436,10 +437,13 @@ export function createCodingNsSettingsRpcHandler(
       const input = parseSettingsMutation(payload)
       await assertMagpieInstalled(input.ops, detectMagpie)
       await assertWorkspaceMcpKeyConfigured(input.ops, options.workspaceMcpApiKeyConfigured)
+      // 旧配置还在往新条目迁移时先排队；迁移会推进条目版本号，之前读到的版本号随之作废。
+      const waitedForMigration = await getActiveLegacyMigration()?.settled() === true
+      const expectedRevision = waitedForMigration ? undefined : input.expectedRevision
       if (typeof provider.mutate === 'function') {
-        await provider.mutate(resolveCodingNsSettingsNamespace(provider), input.ops, input.expectedRevision)
+        await provider.mutate(resolveCodingNsSettingsNamespace(provider), input.ops, expectedRevision)
       } else if (typeof provider.update === 'function') {
-        await provider.update(resolveCodingNsSettingsNamespace(provider), operationsToPatch(input.ops), input.expectedRevision)
+        await provider.update(resolveCodingNsSettingsNamespace(provider), operationsToPatch(input.ops), expectedRevision)
       } else {
         throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'DSH More Agents 设置提供器不支持写入')
       }
@@ -451,6 +455,12 @@ export function createCodingNsSettingsRpcHandler(
 
 function readCodingNsSettings(provider: DshHostSettingsProvider): { value: CodingNsSettings; revision: number } {
   const descriptor = findCodingNsSettingsDescriptor(provider)
+  const legacyFallback = getActiveLegacyMigration()?.fallbackSettings()
+  if (legacyFallback !== undefined) {
+    // 迁移进行中：浏览器看到的也是旧配置，和 Host 实际生效的保持一致。
+    const { cliSessions: _sessions, zcodeInstallDirectory: _zcode, ...clientValue } = legacyFallback
+    return { value: clientValue, revision: descriptor?.revision ?? 0 }
+  }
   if (descriptor === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'DSH More Agents 设置尚未注册')
   // 0.1.7 的 ConfigForm namespace 由 Bundle entry id 决定。包名改为 scoped 后，
   // descriptor.ns 可能是 `@jingyi0605/codingns4dsh`，不能继续固定读取旧的 `codingns`。
@@ -465,7 +475,7 @@ function readCodingNsSettings(provider: DshHostSettingsProvider): { value: Codin
 }
 
 function findCodingNsSettingsDescriptor(provider: Pick<DshHostSettingsProvider, 'describe'>) {
-  return provider.describe({ redactSecrets: true }).find((item) => isCodingNsSettingsEntryId(item.ns))
+  return pickCodingNsSettingsEntry(provider.describe({ redactSecrets: true }))
 }
 
 function resolveCodingNsSettingsNamespace(provider: Pick<DshHostSettingsProvider, 'describe'>): string {

@@ -12,7 +12,7 @@ import { HOST_FEATURES, createHostFeatures } from './features/index.js'
 import type { CodingNsHostServices } from './features/types.js'
 import { registerCodingNsRpc } from './rpc.js'
 import { CodingNsRpcError, CodingNsRpcTable } from './rpc-table.js'
-import { cleanupLegacyAssistantSettings, registerCodingNsSettings } from './settings.js'
+import { cleanupLegacyAssistantSettings, prepareLegacySettingsMigration, registerCodingNsSettings } from './settings.js'
 import { createCodingNsNativeSessionBridge } from './native-session-bridge.js'
 import { createSessionTranslationService } from './features/session-translation-service.js'
 import { installTerminalController } from './terminal/startup.js'
@@ -197,8 +197,13 @@ export async function apply(ctx?: Context): Promise<void> {
     }
     hostCtx.effect(() => disposeCleanupSubscription, 'codingns4dsh: stale assistant settings cleanup')
     await cleanupLegacySettings()
+    // 老用户升级包名：必须在任何设置读取（尤其是只在启动时读一次的终端开关）之前，
+    // 先决定是否按旧包名的配置生效。
+    const legacyMigration = await prepareLegacySettingsMigration(hostCtx)
     // 注入回调是子 Fiber；配置必须从拥有插件 Config 的入口 Fiber 读取。
     const settings = registerCodingNsSettings(settingsContext, () => ctx.fiber.config)
+    // 新条目激活后，把旧配置写进去；期间用户的设置写入会排队等它完成。
+    legacyMigration?.start(settingsContext.settings)
     indexInjectionSettings = settings
     debugInfo('codingns4dsh: host settings registered')
     hostCtx.effect(() => registerProviderIconRoutes(hostCtx.connection.fetch), 'codingns4dsh: 提供商图标资源')
