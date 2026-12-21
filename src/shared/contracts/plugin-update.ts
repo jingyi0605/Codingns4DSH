@@ -1,5 +1,5 @@
-export const CODINGNS_PACKAGE_NAME = '@jingyi0605/codingns4dsh' as const
-export const CODINGNS_GITHUB_REPOSITORY = 'jingyi0605/Codingns4DSH' as const
+export const CODINGNS_PACKAGE_NAME = '@jingyi0605/dsh-more-agents' as const
+export const CODINGNS_GITHUB_REPOSITORY = 'jingyi0605/dsh-more-agents' as const
 export const CODINGNS_NPM_REGISTRY = 'https://registry.npmjs.org' as const
 
 export type PluginUpdateChannelKind = 'latest' | 'next' | 'exact'

@@ -15,7 +15,7 @@ import { CODINGNS_VERSION } from '../shared/contracts/version.js'
 import { installSettingsPromoStyles, settingsPromoClass } from './settings-promo-styles.js'
 
 /** Codingns4DSH 的 GitHub 仓库；设置页的版本信息与推广按钮共用同一个地址。 */
-export const CODINGNS_GITHUB_URL = 'https://github.com/jingyi0605/Codingns4DSH'
+export const CODINGNS_GITHUB_URL = 'https://github.com/jingyi0605/dsh-more-agents'
 
 export interface SettingsPromoProps {
   readonly locale: CodingNsLocale

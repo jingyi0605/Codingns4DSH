@@ -48,6 +48,6 @@ export function registerProviderIconRoutes(registry: HostConnectionFetch): () =>
 }
 
 async function readInstalledIcon(filename: string): Promise<Uint8Array<ArrayBuffer>> {
-  const root = dirname(createRequire(import.meta.url).resolve('@jingyi0605/codingns4dsh/package.json'))
+  const root = dirname(createRequire(import.meta.url).resolve('@jingyi0605/dsh-more-agents/package.json'))
   return new Uint8Array(await readFile(join(root, 'assets', 'provider-icons', filename)))
 }

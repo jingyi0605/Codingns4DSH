@@ -8,7 +8,7 @@ const DEFAULT_POLL_INTERVAL_MS = 500
 /** Browser performs a full page reload instead of modules.entries.reload to avoid stale terminal registrations. */
 export const reloadScript = `(() => {
   const source = new EventSource('plugins/events');
-  const packageId = '@jingyi0605/codingns4dsh';
+  const packageId = '@jingyi0605/dsh-more-agents';
   let revision;
   let timer;
   source.addEventListener('message', (event) => {

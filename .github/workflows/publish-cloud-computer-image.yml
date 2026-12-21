@@ -166,7 +166,7 @@ jobs:
             org.opencontainers.image.description=Isolated Linux desktop, browser, terminal, and snapshot container for CodingNS4DSH
             org.opencontainers.image.version=${{ steps.meta.outputs.cc_version }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.source=https://github.com/jingyi0605/Codingns4DSH
+            org.opencontainers.image.source=https://github.com/jingyi0605/dsh-more-agents
             org.opencontainers.image.licenses=GPL-3.0-or-later
           cache-from: type=gha,scope=cloud-computer
           cache-to: type=gha,mode=max,scope=cloud-computer

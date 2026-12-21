@@ -98,7 +98,7 @@ async function readInstalledBuiltinRoleAvatar(avatarId: string): Promise<Builtin
   const contentType = asset?.contentType ?? 'image/svg+xml'
   const ext = contentType === 'image/webp' ? 'webp' : 'svg'
   try {
-    const root = dirname(createRequire(import.meta.url).resolve('@jingyi0605/codingns4dsh/package.json'))
+    const root = dirname(createRequire(import.meta.url).resolve('@jingyi0605/dsh-more-agents/package.json'))
     const buffer = await readFile(join(root, 'assets', 'role-avatars', `${avatarId}.${ext}`))
     const bytes = new Uint8Array(buffer.byteLength)
     bytes.set(buffer)

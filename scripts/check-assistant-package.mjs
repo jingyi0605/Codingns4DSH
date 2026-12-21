@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // The standalone package is checked separately; this script only checks the donor.
 const root = await realpath(resolve(process.argv[2] ?? fileURLToPath(new URL('../', import.meta.url))))
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-assert.equal(manifest.name, '@jingyi0605/codingns4dsh', 'target must be the CodingNS donor package')
+assert.equal(manifest.name, '@jingyi0605/dsh-more-agents', 'target must be the CodingNS donor package')
 
 const forbiddenInActiveFiles = [
   'globalVoiceAssistant',

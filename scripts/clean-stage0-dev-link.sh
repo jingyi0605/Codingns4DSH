@@ -28,8 +28,10 @@ fi
 dsh_home=${DSH_STAGE0_HOME:-${DSH_HOME:-"$HOME/.dsh-stage0-020"}}
 profile_root="$dsh_home/profiles/stage0"
 
-# 新包名是 scoped package；旧的 dsh-codingns 是历史开发链接名，保留兼容清理。
+# 新包名是 scoped package；改名前的 @jingyi0605/codingns4dsh 和更早的 dsh-codingns
+# 都是历史开发链接名，保留兼容清理，避免新旧包在同一个 Profile 里同时被加载。
 link_paths=(
+  "$profile_root/node_modules/@jingyi0605/dsh-more-agents"
   "$profile_root/node_modules/@jingyi0605/codingns4dsh"
   "$profile_root/node_modules/dsh-codingns"
 )

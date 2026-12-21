@@ -111,7 +111,7 @@ export interface CloudComputerServiceOptions {
 }
 
 const DEFAULT_CLOUD_COMPUTER_RELEASES_API_URL =
-  'https://api.github.com/repos/jingyi0605/Codingns4DSH/releases?per_page=20'
+  'https://api.github.com/repos/jingyi0605/dsh-more-agents/releases?per_page=20'
 const REMOTE_RELEASE_CACHE_TTL_MS = 5 * 60_000
 
 interface CachedRemoteRelease {

@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import ts from 'typescript'
 import { Rolldown } from 'tsdown'
 
-export const CLIENT_PLUGIN_ID = '@jingyi0605/codingns4dsh'
+export const CLIENT_PLUGIN_ID = '@jingyi0605/dsh-more-agents'
 export const CLIENT_CHUNK_PATTERN = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/u
 const FACTORY = 'factory: (require) => {'
 export const CLIENT_EXTERNALS = new Set([

@@ -25,7 +25,7 @@ await writeJson('package.json', manifest)
 const profile = await readJson('profile/package.json')
 profile.version = nextVersion
 delete profile.dependencies.codingns4dsh
-profile.dependencies['@jingyi0605/codingns4dsh'] = nextVersion
+profile.dependencies['@jingyi0605/dsh-more-agents'] = nextVersion
 await writeJson('profile/package.json', profile)
 const profileVersion = await readJson('profile/version.json')
 profileVersion.pluginVersion = nextVersion
@@ -43,8 +43,8 @@ for (const relativePath of ['README.md', 'README.zh-CN.md', 'README.en.md', 'pro
   const document = await readFile(documentPath, 'utf8')
   if (typeof previousVersion === 'string' && previousVersion !== nextVersion) {
     const updatedDocument = document
-      .replaceAll(`@jingyi0605/codingns4dsh@${previousVersion}`, `@jingyi0605/codingns4dsh@${nextVersion}`)
-      .replaceAll(`jingyi0605-codingns4dsh-${previousVersion}`, `jingyi0605-codingns4dsh-${nextVersion}`)
+      .replaceAll(`@jingyi0605/dsh-more-agents@${previousVersion}`, `@jingyi0605/dsh-more-agents@${nextVersion}`)
+      .replaceAll(`jingyi0605-dsh-more-agents-${previousVersion}`, `jingyi0605-dsh-more-agents-${nextVersion}`)
       .replaceAll(`v${previousVersion}`, `v${nextVersion}`)
       .replaceAll(`插件版本为 \`${previousVersion}\``, `插件版本为 \`${nextVersion}\``)
       .replaceAll(`当前插件版本为 \`${previousVersion}\``, `当前插件版本为 \`${nextVersion}\``)
@@ -52,5 +52,5 @@ for (const relativePath of ['README.md', 'README.zh-CN.md', 'README.en.md', 'pro
   }
 }
 
-console.log(`已将 Codingns4DSH 插件版本切换为 ${nextVersion}`)
+console.log(`已将 DSH More Agents 插件版本切换为 ${nextVersion}`)
 console.log('请随后运行 pnpm run version:check')
