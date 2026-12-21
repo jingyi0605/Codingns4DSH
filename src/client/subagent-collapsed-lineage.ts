@@ -1,3 +1,4 @@
+import { watchAnchorLayout } from './layout-frame.js'
 import { createElement, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, MouseEvent, ReactElement } from 'react'
 import { createPortal } from 'react-dom'
@@ -784,9 +785,7 @@ function CatalogDropdown(props: CatalogDropdownProps): ReactElement | null {
       const trigger = triggerRef.current
       if (trigger !== null) setPosition(menuPosition(trigger))
     }
-    window.addEventListener('resize', placeMenu)
-    document.addEventListener('scroll', placeMenu, true)
-    return () => { window.removeEventListener('resize', placeMenu); document.removeEventListener('scroll', placeMenu, true) }
+    return watchAnchorLayout(() => triggerRef.current, placeMenu)
   }, [open])
   useEffect(() => () => { cancelHoverOpen(); cancelHoverClose() }, [])
   useEffect(() => () => {

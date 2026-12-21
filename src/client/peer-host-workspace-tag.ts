@@ -99,6 +99,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
       if (workspaceId !== previous.workspaceId || tags.get(workspaceId)?.disconnected !== true || row.isConnected === false) restoreRow(row)
     }
     for (const row of dom.querySelectorAll<HTMLElement>(WORKSPACE_ROW_SELECTOR)) {
+      if (row.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
       const virtualWorkspaceId = resolveWorkspaceIdFromRow(row)
       const tag = virtualWorkspaceId === undefined ? undefined : tags.get(virtualWorkspaceId)
       if (tag === undefined || virtualWorkspaceId === undefined) {
@@ -157,6 +158,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
   const observer = Observer === undefined ? undefined : new Observer((records = []) => {
     if (disposed || (tags.size === 0 && disconnectedRows.size === 0 && !hasInjectedTags && getCrossHostBindings().length === 0)) return
     const relevant = records.some(record => {
+      if ((record.target as Element)?.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) return false
       if (isWorkspaceDecorationMutation(record)) return false
       if (record.type === 'attributes') return record.attributeName === 'aria-expanded' || record.attributeName === 'data-row-key'
       if (touchesWorkspaceRow(record.target, true)) return true
@@ -202,6 +204,7 @@ export function startPeerHostWorkspaceTag(options: PeerHostWorkspaceTagOptions =
 }
 
 function touchesWorkspaceRow(node: Node, ancestors: boolean): boolean {
+  if (!ancestors && (node as Element).matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) return false
   let element = node as Element | null
   while (element !== null) {
     if (typeof element.getAttribute === 'function' && element.getAttribute('role') === 'treeitem') return true
@@ -307,6 +310,7 @@ function scanCrossHostSessionBadges(
   const agentHosts = new Map(getCrossHostAgentHosts().map((host) => [host.hostId, host]))
   let injectedAny = false
   for (const row of dom.querySelectorAll<HTMLElement>(SESSION_ROW_SELECTOR)) {
+    if (row.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
     const sessionId = resolveSessionIdFromRow(row)
     const binding = sessionId === undefined ? undefined : bySession.get(sessionId)
     if (binding === undefined || sessionId === undefined) {

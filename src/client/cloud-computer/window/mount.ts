@@ -138,7 +138,8 @@ export function mountCloudComputerWindow(params: CloudComputerWindowParams): Clo
     if (state.activePopover !== null) hooks.setActivePopover(null)
   }
   const onWindowResize = (): void => {
-    if (!state.disposed) layoutController.applyResponsiveLayout()
+    if (state.disposed) return
+    if (view.isMobile !== isCloudComputerMobileViewport(dom)) layoutController.applyResponsiveLayout()
   }
   dom.defaultView?.addEventListener('keydown', onWindowKeyDown)
   dom.defaultView?.addEventListener('resize', onWindowResize)

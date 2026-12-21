@@ -215,6 +215,7 @@ export function startMobileSidebarGestures(options: MobileSidebarGestureOptions)
   const hostWindow = options.window ?? (globalThis as unknown as { window?: SidebarGestureWindowLike }).window
   const hostDocument = options.document ?? (globalThis as unknown as { document?: SidebarGestureDocumentLike }).document
   let active = false
+  let lastDiagnostic: string | undefined
   let samples: TouchSample[] = []
   let tracking = false
   let claimed = false
@@ -460,17 +461,16 @@ export function startMobileSidebarGestures(options: MobileSidebarGestureOptions)
       hostWindow,
       options.viewportMaxPx ?? DEFAULT_MOBILE_GESTURE_VIEWPORT_MAX_PX,
     )
-    if (settings.sidebarGestures && hasAnyPort && !wanted) {
-      options.onDiagnostic?.(GESTURE_DIAGNOSTIC_NOT_MOBILE)
+    // 桌面拖动内嵌窗口时每个像素都会收到 resize，只在诊断状态变化时输出。
+    let diagnostic: string | undefined
+    if (settings.sidebarGestures) {
+      if (!hasAnyPort || (wanted && (!hasLayout || !hasRight))) diagnostic = GESTURE_DIAGNOSTIC_CAPABILITY_MISSING
+      else if (!wanted) diagnostic = GESTURE_DIAGNOSTIC_NOT_MOBILE
     }
-    if (settings.sidebarGestures && !hasAnyPort) {
-      // 用户打开了手势但布局服务整体不可用：不挂监听，并留下可解释诊断。
-      options.onDiagnostic?.(GESTURE_DIAGNOSTIC_CAPABILITY_MISSING)
-    }
-    if (wanted && !active) {
-      if (!hasLayout || !hasRight) options.onDiagnostic?.(GESTURE_DIAGNOSTIC_CAPABILITY_MISSING)
-      attach()
-    } else if (!wanted && active) detach()
+    if (diagnostic !== undefined && diagnostic !== lastDiagnostic) options.onDiagnostic?.(diagnostic)
+    lastDiagnostic = diagnostic
+    if (wanted && !active) attach()
+    else if (!wanted && active) detach()
     return active
   }
 

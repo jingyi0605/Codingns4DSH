@@ -1,3 +1,4 @@
+import { watchAnchorLayout } from './layout-frame.js'
 import { createElement, useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import { createPortal } from 'react-dom'
@@ -1392,7 +1393,6 @@ export function EnvironmentSubscriptionOverview({
     updatePlacement()
     setNowMs(Date.now())
     const clockTimer = globalThis.setInterval(() => setNowMs(Date.now()), 60_000)
-    const win = dom.defaultView
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') setOpen(false)
     }
@@ -1402,17 +1402,14 @@ export function EnvironmentSubscriptionOverview({
       if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return
       setOpen(false)
     }
-    const onRelayout = (): void => updatePlacement()
+    const stopLayout = watchAnchorLayout(() => triggerRef.current, updatePlacement, dom.defaultView)
     dom.addEventListener('keydown', onKeyDown)
     dom.addEventListener('pointerdown', onPointerDown, true)
-    win?.addEventListener('resize', onRelayout)
-    win?.addEventListener('scroll', onRelayout, true)
     return () => {
       globalThis.clearInterval(clockTimer)
       dom.removeEventListener('keydown', onKeyDown)
       dom.removeEventListener('pointerdown', onPointerDown, true)
-      win?.removeEventListener('resize', onRelayout)
-      win?.removeEventListener('scroll', onRelayout, true)
+      stopLayout()
     }
   }, [dom, open, updatePlacement])
 

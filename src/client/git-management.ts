@@ -1,5 +1,5 @@
 import { startSerialPolling } from './serial-polling.js'
-import { createElement, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { UseSessions } from '@deepseek-ai/dsh-client-ui-session/client'
@@ -18,7 +18,7 @@ import { gitPanelClass, installGitPanelStyles } from './git-panel-styles.js'
 import { resolveCodingNsTranslator, type CodingNsLocale, type CodingNsTranslator } from './locale.js'
 import type { SettingsNotice } from './features/types.js'
 import { notifyGitWorkspaceChanged } from './git-workspace-events.js'
-import { readNativeService, readNativeWorkspaceListStore, readNativeWorkspaceSnapshot } from './native-workspace-store.js'
+import { parseNativeWorkspaceSnapshot, readNativeService, readNativeWorkspaceListStore, readNativeWorkspaceSnapshot } from './native-workspace-store.js'
 import { parseVirtualSessionId, parseVirtualWorkspaceId } from '../shared/contracts/peer-host.js'
 import { uiFontSize } from './font-scale.js'
 import type { GitSessionWorktree, GitWorktreeItem, GitWorktreeSnapshot } from '../shared/contracts/git.js'
@@ -98,6 +98,7 @@ interface GitTreeDirectory {
   readonly kind: 'directory'
   readonly name: string
   readonly path: string
+  readonly fileCount: number
   readonly children: readonly GitTreeNode[]
 }
 
@@ -175,6 +176,24 @@ function GitTabTitle({ useTabInfo, t }: GitTabTitleProps): ReactElement {
   return createElement('span', { title: t('git.panelLabel'), 'aria-label': t('git.panelLabel'), style: tabTitleStyle }, t('git.tabTitle'))
 }
 
+/** Git RPC 和缓存只含 JSON 数据。按字段比较，避免为每次空轮询序列化整个仓库。 */
+function sameGitData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameGitData(item, b[i]))
+  const left = asRecord(a)
+  const right = asRecord(b)
+  if (!left || !right || Array.isArray(b)) return false
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameGitData(left[key], right[key]))
+}
+
+/** 事件回调使用最近一次提交的状态，避免仅因父组件重绘使整棵文件树和历史图失效。 */
+function usePanelAction<Args extends unknown[]>(action: (...args: Args) => void): (...args: Args) => void {
+  const latest = useRef(action)
+  useLayoutEffect(() => { latest.current = action }, [action])
+  return useCallback((...args: Args) => latest.current(...args), [])
+}
+
 function GitPanel(props: GitTabProps): ReactElement {
   const sessionId = String(props.sessionId)
   const t = props.t
@@ -186,16 +205,14 @@ function GitPanel(props: GitTabProps): ReactElement {
   const generationEnabled = settingsSnapshot?.value?.gitManagement?.commitMessageEnabled !== false
   const tabInfo = props.useTabInfo()
   // 聚合摘要晚到时重新解析归属；普通状态更新不应清空已经展开的 Git 视图。
-  useGitWorkspaceSnapshot(props.uiContext)
-  const projectedWorkspaceId = readNativeWorkspaceSnapshot(props.uiContext)?.items.find((item) => item.sessionIds.includes(sessionId))?.workspaceId
+  const projectedWorkspaceId = useGitWorkspaceSnapshot(props.uiContext, sessionId)
   const [workspaceId, setWorkspaceId] = useState<string | undefined>()
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [history, setHistory] = useState<readonly GitHistoryItem[]>([])
   const [branches, setBranches] = useState<GitBranchSnapshot | null>(null)
-  const [subject, setSubject] = useState('')
+  const draft = useRef('')
   const [operationBusy, setBusy] = useState(false)
   const [generating, setGenerating] = useState(false)
-  const draftRequest = useRef<AbortController | null>(null)
   const busy = operationBusy || generating
   const [activeOperation, setActiveOperation] = useState<GitOperation | null>(null)
   const [toast, setToast] = useState<SettingsNotice | null>(null)
@@ -219,12 +236,9 @@ function GitPanel(props: GitTabProps): ReactElement {
   const [historyTotalCount, setHistoryTotalCount] = useState(0)
   const [historyLoadingMore, setHistoryLoadingMore] = useState(false)
   const historyExpanded = useRef(false)
+  const historyRequest = useRef(0)
+  const refreshSucceeded = useRef(false)
   const gridVisible = status !== null && status.snapshot.enabled !== false
-
-  useEffect(() => {
-    setGenerating(false)
-    return () => { draftRequest.current?.abort(); draftRequest.current = null }
-  }, [workspaceId, generationEnabled, sessionId, projectedWorkspaceId])
 
   useEffect(() => {
     if (toast === null) return
@@ -246,27 +260,70 @@ function GitPanel(props: GitTabProps): ReactElement {
     setBranches(null)
     setDiffView(null)
     setFileDiff(null)
+    historyRequest.current++
+    setHistoryLoadingMore(false)
+    let activeScope: string | undefined
+    let previous: GitPanelCache | null = null
+    let previousWorktrees: readonly GitWorktreeItem[] | undefined
+    let previousInferred: string | null | undefined
+    const apply = (next: GitPanelCache, persist: boolean): void => {
+      const statusChanged = !sameGitData(previous?.status, next.status)
+      const historyChanged = !sameGitData(previous?.history, next.history)
+      const countChanged = previous?.historyTotalCount !== next.historyTotalCount
+      const branchesChanged = !sameGitData(previous?.branches, next.branches)
+      if (statusChanged) setStatus(next.status)
+      if (historyChanged) setHistory(next.history)
+      if (countChanged) setHistoryTotalCount(next.historyTotalCount)
+      if (branchesChanged) setBranches(next.branches)
+      previous = next
+      if (persist && activeScope !== undefined && (statusChanged || historyChanged || countChanged || branchesChanged)) writeCache(activeScope, next)
+    }
     const load = async (resolvedWorkspaceId: string, signal: AbortSignal): Promise<boolean | void> => {
+      refreshSucceeded.current = false
       // 旧 Host 没有 git/worktrees：读取失败按「只有主检出」处理。
       const nextWorktrees = await call<GitWorktreeSnapshot>(props.rpc, 'git/worktrees', { workspaceId: resolvedWorkspaceId }, signal).then((value) => value.worktrees, () => [] as readonly GitWorktreeItem[])
       if (disposed) return
-      setWorktrees((current) => sameWorktreeList(current, nextWorktrees) ? current : nextWorktrees)
+      if (!previousWorktrees || !sameWorktreeList(previousWorktrees, nextWorktrees)) {
+        previousWorktrees = nextWorktrees
+        setWorktrees(nextWorktrees)
+      }
       // 只有仓库存在多个检出、且是本机会话时才需要推断；推断失败只是没有额外线索。
       const inferredPath = nextWorktrees.length > 1 && parseVirtualSessionId(sessionId) === null
         ? await call<GitSessionWorktree>(props.rpc, 'git/session-worktree', { workspaceId: resolvedWorkspaceId, sessionId }, signal).then((value) => value.path, () => null)
         : null
       if (disposed) return
-      setInferredWorktreePath((current) => current === inferredPath ? current : inferredPath)
+      if (previousInferred !== inferredPath) {
+        previousInferred = inferredPath
+        setInferredWorktreePath(inferredPath)
+      }
       const targetPath = worktreeRequestPath(pickWorktree(nextWorktrees, { directory: selectionRef.current.follow.directory, inferredPath }, selectionRef.current.manual))
       const cacheScope = cacheId(resolvedWorkspaceId, targetPath)
-      const cached = readCache(cacheScope)
-      // 已经手动展开历史后，定时刷新只能更新状态和分支，不能用首屏缓存覆盖已加载的分页。
-      if (cached !== null && !historyExpanded.current) { setStatus(cached.status); setHistory(cached.history); setHistoryTotalCount(cached.historyTotalCount); setBranches(cached.branches) }
+      if (activeScope !== cacheScope) {
+        activeScope = cacheScope
+        historyRequest.current++
+        setHistoryLoadingMore(false)
+        historyExpanded.current = false
+        previous = null
+        const cached = historyScope === 'all' ? readCache(cacheScope) : null
+        if (cached) apply(cached, false)
+        else {
+          setStatus(null)
+          setHistory([])
+          setHistoryTotalCount(0)
+          setBranches(null)
+        }
+      }
       try {
         const nextStatus = await call<GitStatus>(props.rpc, 'git/status', scoped(resolvedWorkspaceId, targetPath), signal)
         if (disposed) return
         if (nextStatus.snapshot.enabled === false) {
-          setStatus(nextStatus); setHistory([]); setHistoryTotalCount(0); setBranches(null); writeCache(cacheScope, { status: nextStatus, history: [], historyTotalCount: 0, branches: null }); setToast(null)
+          if (historyExpanded.current) {
+            historyExpanded.current = false
+            historyRequest.current++
+            setHistoryLoadingMore(false)
+          }
+          refreshSucceeded.current = true
+          apply({ status: nextStatus, history: [], historyTotalCount: 0, branches: null }, historyScope === 'all')
           return
         }
         const [nextHistory, nextBranches] = await Promise.all([
@@ -274,9 +331,14 @@ function GitPanel(props: GitTabProps): ReactElement {
           call<GitBranchSnapshot>(props.rpc, 'git/branches', scoped(resolvedWorkspaceId, targetPath), signal),
         ])
         if (disposed) return
-        const normalizedBranches = normalizeBranchSnapshot(nextBranches)
-        if (nextHistory !== null) { setHistory(nextHistory.items); setHistoryTotalCount(nextHistory.totalCount); writeCache(cacheScope, { status: nextStatus, history: nextHistory.items, historyTotalCount: nextHistory.totalCount, branches: normalizedBranches }) }
-        setStatus(nextStatus); setBranches(normalizedBranches)
+        const page = historyExpanded.current ? null : nextHistory
+        apply({
+          status: nextStatus,
+          history: page?.items ?? previous?.history ?? [],
+          historyTotalCount: page?.totalCount ?? previous?.historyTotalCount ?? 0,
+          branches: normalizeBranchSnapshot(nextBranches),
+        }, historyScope === 'all')
+        refreshSucceeded.current = true
       } catch (error) {
         if (!disposed) notify('error', error instanceof Error ? error.message : String(error))
         return false
@@ -292,7 +354,7 @@ function GitPanel(props: GitTabProps): ReactElement {
       pollRef.current = poll
       cleanupTimer = () => { pollRef.current = null; poll.dispose() }
     }).catch((error: unknown) => { if (!disposed) notify('error', error instanceof Error ? error.message : String(error)) })
-    return () => { disposed = true; cleanupTimer?.() }
+    return () => { disposed = true; historyRequest.current++; cleanupTimer?.() }
   }, [props.remote, props.rpc, props.uiContext, sessionId, historyScope, projectedWorkspaceId])
 
   useEffect(() => {
@@ -316,25 +378,22 @@ function GitPanel(props: GitTabProps): ReactElement {
       setToast(null)
     }
     const targetWorkspaceId = workspaceId
-    const preserveExpandedHistory = action === 'git/status' && historyExpanded.current
-    if (!preserveExpandedHistory) historyExpanded.current = false
+    const poll = pollRef.current
     try {
-      const value = await call(props.rpc, action, { ...scoped(targetWorkspaceId, worktreePath), ...payload })
-      if (action !== 'git/status') notifyGitWorkspaceChanged(targetWorkspaceId)
-      onSuccess?.(value)
-      const nextStatus = await call<GitStatus>(props.rpc, 'git/status', scoped(targetWorkspaceId, worktreePath))
-      setStatus(nextStatus)
-      if (nextStatus.snapshot.enabled !== false) {
-        const [nextHistory, nextBranches] = await Promise.all([
-          preserveExpandedHistory ? Promise.resolve(null) : call<{ items: readonly GitHistoryItem[]; totalCount: number }>(props.rpc, 'git/history', { ...scoped(targetWorkspaceId, worktreePath), limit: INITIAL_HISTORY_LIMIT, offset: 0, scope: historyScope }),
-          call<GitBranchSnapshot>(props.rpc, 'git/branches', scoped(targetWorkspaceId, worktreePath)),
-        ])
-        const normalizedBranches = normalizeBranchSnapshot(nextBranches)
-        if (nextHistory !== null) { setHistory(nextHistory.items); setHistoryTotalCount(nextHistory.totalCount); writeCache(cacheId(targetWorkspaceId, worktreePath), { status: nextStatus, history: nextHistory.items, historyTotalCount: nextHistory.totalCount, branches: normalizedBranches }) }
-        setBranches(normalizedBranches)
-      } else {
-        setHistory([]); setHistoryTotalCount(0); setBranches(null); writeCache(cacheId(targetWorkspaceId, worktreePath), { status: nextStatus, history: [], historyTotalCount: 0, branches: null })
+      if (action !== 'git/status') {
+        const value = await call(props.rpc, action, { ...scoped(targetWorkspaceId, worktreePath), ...payload })
+        notifyGitWorkspaceChanged(targetWorkspaceId)
+        if (poll !== pollRef.current) return
+        onSuccess?.(value)
+        if (historyExpanded.current) {
+          historyRequest.current++
+          setHistoryLoadingMore(false)
+          historyExpanded.current = false
+          setHistory((current) => current.slice(0, INITIAL_HISTORY_LIMIT))
+        }
       }
+      await poll?.refresh({ afterPending: true })
+      if (poll !== pollRef.current || !refreshSucceeded.current) return
       notify('success', operation === undefined ? t('git.operationCompleted') : t('git.operationDone', { operation: gitOperationLabel(operation, t) }))
     }
     catch (error) { notify('error', error instanceof Error ? error.message : String(error)) }
@@ -346,28 +405,6 @@ function GitPanel(props: GitTabProps): ReactElement {
     }
   }
 
-  const commit = (): void => {
-    const value = subject.trim()
-    if (!value) { notify('error', t('git.commitMessageRequired')); return }
-    void run('git/commit', { subject: value }, () => setSubject(''))
-  }
-  const generateMessage = async (): Promise<void> => {
-    if (!generationEnabled || busy || workspaceId === undefined || draftRequest.current !== null) return
-    const abort = new AbortController()
-    draftRequest.current = abort
-    setGenerating(true)
-    notify('info', t('git.generatingMessage'))
-    try {
-      const draft = await call<GitCommitMessageDraft>(props.rpc, 'git/generate-message', scoped(workspaceId, worktreePath), abort.signal)
-      if (abort.signal.aborted) return
-      setSubject(draft.message)
-      setToast(null)
-    } catch (error) {
-      if (!abort.signal.aborted) notify('error', error instanceof Error ? error.message : String(error))
-    } finally {
-      if (draftRequest.current === abort) { draftRequest.current = null; setGenerating(false) }
-    }
-  }
   const copyCommitHash = (commitHash: string): void => {
     void copyText(commitHash).then((copied) => notify(copied ? 'success' : 'error', copied ? t('git.commitHashCopied') : t('git.copyUnsupported')))
   }
@@ -394,37 +431,63 @@ function GitPanel(props: GitTabProps): ReactElement {
   }
   const loadMoreHistory = (): void => {
     if (workspaceId === undefined || historyLoadingMore || history.length >= historyTotalCount) return
+    const request = ++historyRequest.current
     setHistoryLoadingMore(true)
     historyExpanded.current = true
     void call<{ items: readonly GitHistoryItem[]; totalCount: number }>(props.rpc, 'git/history', { ...scoped(workspaceId, worktreePath), limit: HISTORY_PAGE_SIZE, offset: history.length, scope: historyScope }).then((page) => {
-      setHistory((current) => [...current, ...page.items.filter((item) => !current.some((existing) => existing.commitHash === item.commitHash))])
+      if (request !== historyRequest.current) return
+      setHistory((current) => {
+        const known = new Set(current.map((item) => item.commitHash))
+        return [...current, ...page.items.filter((item) => !known.has(item.commitHash))]
+      })
       setHistoryTotalCount(page.totalCount)
-    }).catch((error: unknown) => { historyExpanded.current = history.length > INITIAL_HISTORY_LIMIT; notify('error', error instanceof Error ? error.message : String(error)) }).finally(() => setHistoryLoadingMore(false))
+    }).catch((error: unknown) => {
+      if (request !== historyRequest.current) return
+      historyExpanded.current = history.length > INITIAL_HISTORY_LIMIT
+      notify('error', error instanceof Error ? error.message : String(error))
+    }).finally(() => { if (request === historyRequest.current) setHistoryLoadingMore(false) })
   }
   // 一个下拉框同时表达分支与检出目录；会话所在目录对应的检出带「自动」标签。
   const followedWorktree = recommendWorktree(worktrees, follow)
-  const branchOptions = buildBranchOptions(branches?.local.map((branch) => branch.name) ?? [], worktrees, followedWorktree)
+  const branchOptions = useMemo(() => buildBranchOptions(branches?.local.map((branch) => branch.name) ?? [], worktrees, followedWorktree), [branches, worktrees, followedWorktree])
   const activeWorktree = selectedWorktree ?? worktrees.find((item) => item.branch !== null && item.branch === branches?.currentBranch) ?? worktrees.find((item) => item.main)
   const branchValue = worktrees.length > 1 && activeWorktree !== undefined ? worktreeOptionValue(activeWorktree) : branchOptionValue(branches?.currentBranch ?? '')
   const switchBranchOption = (value: string): void => {
     const parsed = parseBranchOptionValue(value)
     if (parsed === undefined) return
-    if (parsed.kind === 'branch') { void run('git/switch', { branchName: parsed.key, create: false }, (result) => setBranches(normalizeBranchSnapshot(result as GitBranchSnapshot))); return }
+    if (parsed.kind === 'branch') { void run('git/switch', { branchName: parsed.key, create: false }); return }
     // 选回自动推荐的检出等于恢复跟随会话；选别的检出则只在当前会话目录下有效。
     const next = followedWorktree !== undefined && isSameWorktreePath(parsed.key, followedWorktree.path) ? null : { path: parsed.key, forKey: followKey(follow) }
     selectionRef.current = { follow, manual: next }
     setManualWorktree(next)
     void pollRef.current?.refresh({ afterPending: true })
   }
-  const changes = status?.changes ?? []
-  const staged = changes.filter((item) => hasStagedChanges(item))
-  const unstaged = changes.filter((item) => hasUnstagedChanges(item))
+  const changes = useMemo(() => status?.changes ?? [], [status])
+  const staged = useMemo(() => changes.filter(hasStagedChanges), [changes])
+  const unstaged = useMemo(() => changes.filter(hasUnstagedChanges), [changes])
   const runGitOperation = (action: GitOperation): void => {
-    if (action === 'refresh') { void run('git/status', {}, (value) => setStatus(value as GitStatus), action); return }
+    if (action === 'refresh') { void run('git/status', {}, undefined, action); return }
     void run(`git/${action}`, {}, undefined, action)
   }
   const stageAll = (): void => { void run('git/stage', { targets: unstaged.map((item) => item.path) }) }
   const discardAll = (): void => { void run('git/discard', { targets: changes.map((item) => item.path) }) }
+  const changeActions = {
+    onOpenDiff: usePanelAction(openFileDiff),
+    onAction: usePanelAction((action: string, path: string) => void run(`git/${action}`, { targets: [path] })),
+    onBatchAction: usePanelAction((action: string, paths: readonly string[]) => void run(`git/${action}`, { targets: paths })),
+  }
+  const unstageAll = usePanelAction(() => void run('git/unstage', { targets: staged.map((item) => item.path) }))
+  const stageRemaining = usePanelAction(stageAll)
+  const historyActions = {
+    onLoadMore: usePanelAction(loadMoreHistory),
+    onSwitch: usePanelAction(switchBranchOption),
+    onCopy: usePanelAction(copyCommitHash),
+    onCopyMessage: usePanelAction(copyCommitMessage),
+    onViewDiff: usePanelAction(openCommitDiff),
+    onUndo: usePanelAction(() => runGitOperation('undo')),
+  }
+  const closeDiff = useCallback(() => setDiffView(null), [])
+  const closeFileDiff = useCallback(() => setFileDiff(null), [])
   const panel = createElement('section', { className: gitPanelClass.panel, style: panelStyle, 'data-git-management-panel': 'true' },
     // 面板标题已由 Sidebar 标签页渲染，这里不再重复；只保留单列时的视图切换与摘要行内的操作菜单。
     gridVisible ? createElement('header', { className: gitPanelClass.columnSwitch, style: columnSwitchStyle },
@@ -450,70 +513,123 @@ function GitPanel(props: GitTabProps): ReactElement {
     ) : null,
     status !== null && status.snapshot.enabled !== false ? createElement('div', { className: gitPanelClass.contentGrid, style: contentGridStyle, 'data-active-column': activeColumn },
       createElement('div', { className: gitPanelClass.column, style: columnStyle, 'data-git-column': 'files' },
-        createElement('section', { style: commitSectionStyle },
-          createElement('div', { style: sectionHeaderStyle },
-            createElement('strong', undefined, t('git.commitChanges')),
-            createElement('span', { style: mutedStyle }, staged.length === 0 ? t('git.stagingEmpty') : t('git.stagedCount', { count: staged.length })),
-          ),
-          createElement('div', { style: commitEditorRowStyle },
-            createElement('textarea', { value: subject, disabled: busy || workspaceId === undefined, maxLength: MAX_GIT_COMMIT_MESSAGE_CHARS, className: gitPanelClass.field, onChange: (event: { currentTarget: { value: string } }) => setSubject(event.currentTarget.value), placeholder: t('git.commitPlaceholder'), rows: Math.min(8, subject.split('\n').length), style: commitSubjectStyle }),
-            generationEnabled && createElement('button', { type: 'button', disabled: busy || workspaceId === undefined || staged.length === 0, onClick: () => { void generateMessage() }, className: `${gitPanelClass.button} ${gitPanelClass.field}`, style: draftButtonStyle, title: t(generating ? 'git.generatingMessage' : 'git.draftMessage'), 'aria-label': t('git.draftMessage'), 'aria-busy': generating }, generating ? '…' : '✦'),
-          ),
-          createElement('div', { style: commitActionsStyle },
-            createElement('button', { type: 'button', disabled: busy || workspaceId === undefined, onClick: () => void run('git/status', {}, (value) => setStatus(value as GitStatus)), className: `${gitPanelClass.button} ${gitPanelClass.field}`, style: refreshActionStyle }, t('git.refresh')),
-            createElement('button', { type: 'button', disabled: busy || workspaceId === undefined || staged.length === 0 || subject.trim().length === 0, onClick: commit, className: `${gitPanelClass.button} ${gitPanelClass.buttonPrimary}`, style: submitActionStyle }, t('git.commit')),
-          ),
-        ),
-        staged.length > 0 ? createElement(ChangeSection, { title: t('git.stagedFiles'), staged: true, items: staged, busy, onOpenDiff: openFileDiff, onAction: (action, path) => void run(`git/${action}`, { targets: [path] }), onBatchAction: (action, paths) => void run(`git/${action}`, { targets: paths }), onBulkAction: () => void run('git/unstage', { targets: staged.map((item) => item.path) }), t }) : null,
-        unstaged.length > 0 ? createElement(ChangeSection, { title: t('git.unstagedFiles'), staged: false, items: unstaged, busy, onOpenDiff: openFileDiff, onAction: (action, path) => void run(`git/${action}`, { targets: [path] }), onBatchAction: (action, paths) => void run(`git/${action}`, { targets: paths }), onBulkAction: () => void run('git/stage', { targets: unstaged.map((item) => item.path) }), t }) : null,
+        createElement(CommitEditor, { draft, workspaceId, worktreePath, rpc: props.rpc, stagedCount: staged.length, busy, generating, generationEnabled, setGenerating, setToast, run, t }),
+        staged.length > 0 ? createElement(ChangeSection, { title: t('git.stagedFiles'), staged: true, items: staged, busy, ...changeActions, onBulkAction: unstageAll, t }) : null,
+        unstaged.length > 0 ? createElement(ChangeSection, { title: t('git.unstagedFiles'), staged: false, items: unstaged, busy, ...changeActions, onBulkAction: stageRemaining, t }) : null,
       ),
       createElement('div', { className: gitPanelClass.column, style: columnStyle, 'data-git-column': 'history' },
-        createElement(HistorySection, { history, totalCount: historyTotalCount, hasMore: history.length < historyTotalCount, loadingMore: historyLoadingMore, onLoadMore: loadMoreHistory, branches, branchOptions, branchValue, busy, scope: historyScope, hasRemote: Boolean(status?.snapshot.hasRemote || branches?.remote.length), onScopeChange: setHistoryScope, onSwitch: switchBranchOption, onCopy: copyCommitHash, onCopyMessage: copyCommitMessage, onViewDiff: openCommitDiff, onUndo: () => runGitOperation('undo'), t }),
+        createElement(HistorySection, { history, totalCount: historyTotalCount, hasMore: history.length < historyTotalCount, loadingMore: historyLoadingMore, ...historyActions, branches, branchOptions, branchValue, busy, scope: historyScope, hasRemote: Boolean(status?.snapshot.hasRemote || branches?.remote.length), onScopeChange: setHistoryScope, t }),
       ),
     ) : null,
   )
   // Fixed overlays must stay outside the layout containment used by container queries.
   return createElement(Fragment, undefined, panel,
-    diffView !== null ? createElement(DiffViewer, { diff: diffView, onClose: () => setDiffView(null), t }) : null,
-    fileDiff !== null ? createElement(FileDiffViewer, { path: fileDiff.path, staged: fileDiff.staged, diff: fileDiff.diff, onClose: () => setFileDiff(null), t }) : null,
+    diffView !== null ? createElement(DiffViewer, { diff: diffView, onClose: closeDiff, t }) : null,
+    fileDiff !== null ? createElement(FileDiffViewer, { path: fileDiff.path, staged: fileDiff.staged, diff: fileDiff.diff, onClose: closeFileDiff, t }) : null,
   )
 }
 
-function ChangeSection({ title, staged, items, busy, onOpenDiff, onAction, onBatchAction, onBulkAction, t }: { readonly title: string; readonly staged: boolean; readonly items: readonly GitChangeItem[]; readonly busy: boolean; readonly onOpenDiff: (path: string, staged: boolean) => void; readonly onAction: (action: 'stage' | 'unstage' | 'discard', path: string) => void; readonly onBatchAction: (action: 'stage' | 'unstage' | 'discard', paths: readonly string[]) => void; readonly onBulkAction: () => void; readonly t: CodingNsTranslator }): ReactElement {
-  const [hoveredPath, setHoveredPath] = useState<string | null>(null)
-  const nodes = buildChangeTree(items)
+interface CommitEditorProps {
+  readonly draft: { current: string }
+  readonly workspaceId: string | undefined
+  readonly worktreePath: string | undefined
+  readonly rpc: CodingNsRpcClient
+  readonly stagedCount: number
+  readonly busy: boolean
+  readonly generating: boolean
+  readonly generationEnabled: boolean
+  readonly setGenerating: (value: boolean) => void
+  readonly setToast: (value: SettingsNotice | null) => void
+  readonly run: (action: string, payload: Record<string, unknown>, onSuccess?: () => void) => Promise<void>
+  readonly t: CodingNsTranslator
+}
+
+function CommitEditor(props: CommitEditorProps): ReactElement {
+  const { draft, workspaceId, worktreePath, stagedCount, busy, generating, generationEnabled, setGenerating, setToast, run, t } = props
+  const [subject, updateSubject] = useState(draft.current)
+  const setSubject = (message: string): void => {
+    draft.current = message
+    updateSubject(message)
+  }
+  const draftRequest = useRef<AbortController | null>(null)
+  const notify = (kind: SettingsNotice['kind'], message: string): void => setToast({ kind, message })
+  useEffect(() => {
+    return () => {
+      if (draftRequest.current === null) return
+      draftRequest.current.abort()
+      draftRequest.current = null
+      setGenerating(false)
+    }
+  }, [workspaceId, generationEnabled, worktreePath, setGenerating])
+
+  const commit = (): void => {
+    const value = subject.trim()
+    if (!value) { notify('error', t('git.commitMessageRequired')); return }
+    void run('git/commit', { subject: value }, () => setSubject(''))
+  }
+  const generateMessage = async (): Promise<void> => {
+    if (!generationEnabled || busy || workspaceId === undefined || draftRequest.current !== null) return
+    const abort = new AbortController()
+    draftRequest.current = abort
+    setGenerating(true)
+    notify('info', t('git.generatingMessage'))
+    try {
+      const draft = await call<GitCommitMessageDraft>(props.rpc, 'git/generate-message', scoped(workspaceId, worktreePath), abort.signal)
+      if (abort.signal.aborted) return
+      setSubject(draft.message)
+      setToast(null)
+    } catch (error) {
+      if (!abort.signal.aborted) notify('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      if (draftRequest.current === abort) { draftRequest.current = null; setGenerating(false) }
+    }
+  }
+  return createElement('section', { style: commitSectionStyle },
+    createElement('div', { style: sectionHeaderStyle },
+      createElement('strong', undefined, t('git.commitChanges')),
+      createElement('span', { style: mutedStyle }, stagedCount === 0 ? t('git.stagingEmpty') : t('git.stagedCount', { count: stagedCount })),
+    ),
+    createElement('div', { style: commitEditorRowStyle },
+      createElement('textarea', { value: subject, disabled: busy || workspaceId === undefined, maxLength: MAX_GIT_COMMIT_MESSAGE_CHARS, className: gitPanelClass.field, onChange: (event: { currentTarget: { value: string } }) => setSubject(event.currentTarget.value), placeholder: t('git.commitPlaceholder'), rows: Math.min(8, subject.split('\n').length), style: commitSubjectStyle }),
+      generationEnabled && createElement('button', { type: 'button', disabled: busy || workspaceId === undefined || stagedCount === 0, onClick: () => { void generateMessage() }, className: `${gitPanelClass.button} ${gitPanelClass.field}`, style: draftButtonStyle, title: t(generating ? 'git.generatingMessage' : 'git.draftMessage'), 'aria-label': t('git.draftMessage'), 'aria-busy': generating }, generating ? '…' : '✦'),
+    ),
+    createElement('div', { style: commitActionsStyle },
+      createElement('button', { type: 'button', disabled: busy || workspaceId === undefined, onClick: () => void run('git/status', {}), className: `${gitPanelClass.button} ${gitPanelClass.field}`, style: refreshActionStyle }, t('git.refresh')),
+      createElement('button', { type: 'button', disabled: busy || workspaceId === undefined || stagedCount === 0 || subject.trim().length === 0, onClick: commit, className: `${gitPanelClass.button} ${gitPanelClass.buttonPrimary}`, style: submitActionStyle }, t('git.commit')),
+    ),
+  )
+}
+
+const ChangeSection = memo(function ChangeSection({ title, staged, items, busy, onOpenDiff, onAction, onBatchAction, onBulkAction, t }: { readonly title: string; readonly staged: boolean; readonly items: readonly GitChangeItem[]; readonly busy: boolean; readonly onOpenDiff: (path: string, staged: boolean) => void; readonly onAction: (action: 'stage' | 'unstage' | 'discard', path: string) => void; readonly onBatchAction: (action: 'stage' | 'unstage' | 'discard', paths: readonly string[]) => void; readonly onBulkAction: () => void; readonly t: CodingNsTranslator }): ReactElement {
+  const nodes = useMemo(() => buildChangeTree(items), [items])
   const renderNode = (node: GitTreeNode, depth: number): ReactElement => {
     if (node.kind === 'directory') {
-      const directoryKey = `dir:${node.path}`
-      const directoryTargets = collectTreeTargets(node)
-      const isHovered = hoveredPath === directoryKey
       return createElement('details', { key: `dir:${node.path}`, open: true, style: treeDirectoryStyle },
-        createElement('summary', { className: gitPanelClass.row, style: { ...treeRowStyle, paddingLeft: 8 + depth * 14 }, onMouseEnter: () => setHoveredPath(directoryKey), onMouseLeave: () => setHoveredPath(null) },
-          createElement('span', { style: treeChevronStyle }, '⌄'), createElement('span', { style: folderIconStyle }, '▰'), createElement('span', { style: fileNameStyle, title: node.path }, node.name), createElement('span', { style: mutedStyle }, countTreeFiles(node)),
-          isHovered ? createElement('div', { style: rowActionsStyle },
-            createElement('button', { type: 'button', disabled: busy, onClick: (event: { stopPropagation: () => void; preventDefault: () => void }) => { event.preventDefault(); event.stopPropagation(); onBatchAction(staged ? 'unstage' : 'stage', directoryTargets) }, className: gitPanelClass.action, style: iconActionStyle, title: staged ? t('git.unstageDirectory') : t('git.stageDirectory'), 'aria-label': staged ? t('git.unstageDirectory') : t('git.stageDirectory') }, staged ? '↶' : '+'),
-            !staged ? createElement('button', { type: 'button', disabled: busy, onClick: (event: { stopPropagation: () => void; preventDefault: () => void }) => { event.preventDefault(); event.stopPropagation(); onBatchAction('discard', directoryTargets) }, className: `${gitPanelClass.action} ${gitPanelClass.actionDanger}`, style: iconActionStyle, title: t('git.discardDirectory'), 'aria-label': t('git.discardDirectory') }, '×') : null,
-          ) : null,
+        createElement('summary', { className: gitPanelClass.row, style: { ...treeRowStyle, paddingLeft: 8 + depth * 14 } },
+          createElement('span', { style: treeChevronStyle }, '⌄'), createElement('span', { style: folderIconStyle }, '▰'), createElement('span', { style: fileNameStyle, title: node.path }, node.name), createElement('span', { style: mutedStyle }, node.fileCount),
+          createElement('div', { className: gitPanelClass.rowActions, style: rowActionsStyle },
+            createElement('button', { type: 'button', disabled: busy, onClick: (event: { stopPropagation: () => void; preventDefault: () => void }) => { event.preventDefault(); event.stopPropagation(); onBatchAction(staged ? 'unstage' : 'stage', collectTreeTargets(node)) }, className: gitPanelClass.action, style: iconActionStyle, title: staged ? t('git.unstageDirectory') : t('git.stageDirectory'), 'aria-label': staged ? t('git.unstageDirectory') : t('git.stageDirectory') }, staged ? '↶' : '+'),
+            !staged ? createElement('button', { type: 'button', disabled: busy, onClick: (event: { stopPropagation: () => void; preventDefault: () => void }) => { event.preventDefault(); event.stopPropagation(); onBatchAction('discard', collectTreeTargets(node)) }, className: `${gitPanelClass.action} ${gitPanelClass.actionDanger}`, style: iconActionStyle, title: t('git.discardDirectory'), 'aria-label': t('git.discardDirectory') }, '×') : null,
+          ),
         ),
         createElement('div', undefined, ...node.children.map((child) => renderNode(child, depth + 1))),
       )
     }
-    const isHovered = hoveredPath === node.path
-    return createElement('div', { key: `file:${node.path}`, className: gitPanelClass.row, style: { ...treeRowStyle, paddingLeft: 28 + depth * 14 }, onMouseEnter: () => setHoveredPath(node.path), onMouseLeave: () => setHoveredPath(null), onDoubleClick: () => onOpenDiff(node.path, staged) },
+    return createElement('div', { key: `file:${node.path}`, className: gitPanelClass.row, style: { ...treeRowStyle, paddingLeft: 28 + depth * 14 }, onDoubleClick: () => onOpenDiff(node.path, staged) },
       createElement('span', { style: fileIconStyle }, fileIcon(node.name)),
       createElement('span', { title: node.path, style: fileNameStyle }, node.name),
       createElement('span', { style: fileStatusStyle }, changeStatus(node.item, staged)),
-      isHovered ? createElement('div', { style: rowActionsStyle },
+      createElement('div', { className: gitPanelClass.rowActions, style: rowActionsStyle },
         createElement('button', { type: 'button', disabled: busy, onClick: () => onAction(staged ? 'unstage' : 'stage', node.path), className: gitPanelClass.action, style: iconActionStyle, title: staged ? t('git.unstageFile') : t('git.stageFile'), 'aria-label': staged ? t('git.unstageFile') : t('git.stageFile') }, staged ? '↶' : '+'),
         !staged ? createElement('button', { type: 'button', disabled: busy, onClick: () => onAction('discard', node.path), className: `${gitPanelClass.action} ${gitPanelClass.actionDanger}`, style: iconActionStyle, title: t('git.discardFile'), 'aria-label': t('git.discardFile') }, '×') : null,
-      ) : null,
+      ),
     )
   }
   return createElement('section', { style: sectionStyle },
     createElement('div', { style: sectionHeaderStyle }, createElement('strong', undefined, `${title} (${items.length})`), createElement('button', { type: 'button', disabled: busy, onClick: onBulkAction, className: gitPanelClass.action, style: iconActionStyle, title: staged ? t('git.unstageAll') : t('git.addAllToStaging'), 'aria-label': staged ? t('git.unstageAll') : t('git.addAllToStaging') }, staged ? '↶' : '+')),
     createElement('div', { style: treeStyle }, ...nodes.map((node) => renderNode(node, 0))),
   )
-}
+})
 
 function GitOperationsMenu({ busy, activeOperation, hasRemote, canUndo, hasMoreVersions, stagedCount, unstagedCount, onStageAll, onDiscardAll, onLoadMore, onOperation, t }: { readonly busy: boolean; readonly activeOperation: GitOperation | null; readonly hasRemote: boolean; readonly canUndo: boolean; readonly hasMoreVersions: boolean; readonly stagedCount: number; readonly unstagedCount: number; readonly onStageAll: () => void; readonly onDiscardAll: () => void; readonly onLoadMore: () => void; readonly onOperation: (action: GitOperation) => void; readonly t: CodingNsTranslator }): ReactElement {
   const [open, setOpen] = useState(false)
@@ -547,9 +663,8 @@ interface ParsedDiffLine {
   readonly newLineNo: number | null
 }
 
-function DiffViewer({ diff, onClose, t }: { readonly diff: GitCommitDiff; readonly onClose: () => void; readonly t: CodingNsTranslator }): ReactElement {
-  const providedFiles = diff.files ?? []
-  const files = providedFiles.length > 0 ? providedFiles : parseDiffFiles(diff.content)
+const DiffViewer = memo(function DiffViewer({ diff, onClose, t }: { readonly diff: GitCommitDiff; readonly onClose: () => void; readonly t: CodingNsTranslator }): ReactElement {
+  const files = useMemo(() => diff.files?.length ? diff.files : parseDiffFiles(diff.content), [diff.files, diff.content])
   return createElement('div', { style: diffOverlayStyle, onPointerDown: backdropPointerDownHandler(onClose) },
     createElement('section', { role: 'dialog', 'aria-modal': true, 'aria-label': t('git.commitDiff'), style: diffStyle },
       createElement('div', { style: sectionHeaderStyle }, createElement('strong', undefined, t('git.commitDiffTitle', { hash: diff.commitHash.slice(0, 8) })), createElement('button', { type: 'button', onClick: onClose, className: gitPanelClass.action, style: iconActionStyle, title: t('git.closeDiff'), 'aria-label': t('git.closeDiff') }, '×')),
@@ -565,15 +680,15 @@ function DiffViewer({ diff, onClose, t }: { readonly diff: GitCommitDiff; readon
       ),
     ),
   )
-}
+})
 
-function DiffLines({ content, t }: { readonly content: string; readonly t: CodingNsTranslator }): ReactElement {
-  const lines = parseDiffLines(content)
+const DiffLines = memo(function DiffLines({ content, t }: { readonly content: string; readonly t: CodingNsTranslator }): ReactElement {
+  const lines = useMemo(() => parseDiffLines(content), [content])
   if (lines.length === 0) return createElement('div', { style: diffEmptyStyle }, t('git.noTextDiff'))
   return createElement('div', { style: diffLinesStyle }, ...lines.map((line, index) => createElement('div', { key: `${index}:${line.kind}:${line.text}`, style: diffLineStyle(line.kind) }, createElement('span', { style: diffLineNumberStyle }, line.oldLineNo === null ? '' : String(line.oldLineNo)), createElement('span', { style: diffLineNumberStyle }, line.newLineNo === null ? '' : String(line.newLineNo)), createElement('code', { style: diffCodeStyle }, `${diffLinePrefix(line.kind)}${line.text}`))))
-}
+})
 
-function FileDiffViewer({ path, staged, diff, onClose, t }: { readonly path: string; readonly staged: boolean; readonly diff: GitDiff; readonly onClose: () => void; readonly t: CodingNsTranslator }): ReactElement {
+const FileDiffViewer = memo(function FileDiffViewer({ path, staged, diff, onClose, t }: { readonly path: string; readonly staged: boolean; readonly diff: GitDiff; readonly onClose: () => void; readonly t: CodingNsTranslator }): ReactElement {
   return createElement('div', { style: diffOverlayStyle, onPointerDown: backdropPointerDownHandler(onClose) },
     createElement('section', { role: 'dialog', 'aria-modal': true, 'aria-label': t('git.fileDiff'), style: diffStyle },
       createElement('div', { style: sectionHeaderStyle },
@@ -595,7 +710,7 @@ function FileDiffViewer({ path, staged, diff, onClose, t }: { readonly path: str
       ),
     ),
   )
-}
+})
 
 function parseDiffLines(content: string): readonly ParsedDiffLine[] {
   const lines: ParsedDiffLine[] = []
@@ -649,11 +764,12 @@ function diffLineStyle(kind: ParsedDiffLine['kind']): CSSProperties {
   return diffLineBaseStyle
 }
 
-function HistorySection({ history, totalCount, hasMore, loadingMore, onLoadMore, branches, busy, scope, hasRemote, onScopeChange, branchOptions, branchValue, onSwitch, onCopy, onCopyMessage, onViewDiff, onUndo, t }: { readonly history: readonly GitHistoryItem[]; readonly totalCount: number; readonly hasMore: boolean; readonly loadingMore: boolean; readonly onLoadMore: () => void; readonly branches: GitBranchSnapshot | null; readonly busy: boolean; readonly scope: GitHistoryScope; readonly hasRemote: boolean; readonly onScopeChange: (scope: GitHistoryScope) => void; readonly branchOptions: readonly BranchOption[]; readonly branchValue: string; readonly onSwitch: (value: string) => void; readonly onCopy: (commitHash: string) => void; readonly onCopyMessage: (message: string) => void; readonly onViewDiff: (commitHash: string) => void; readonly onUndo: () => void; readonly t: CodingNsTranslator }): ReactElement {
-  const graph = buildHistoryGraph(history)
+const HistorySection = memo(function HistorySection({ history, totalCount, hasMore, loadingMore, onLoadMore, branches, busy, scope, hasRemote, onScopeChange, branchOptions, branchValue, onSwitch, onCopy, onCopyMessage, onViewDiff, onUndo, t }: { readonly history: readonly GitHistoryItem[]; readonly totalCount: number; readonly hasMore: boolean; readonly loadingMore: boolean; readonly onLoadMore: () => void; readonly branches: GitBranchSnapshot | null; readonly busy: boolean; readonly scope: GitHistoryScope; readonly hasRemote: boolean; readonly onScopeChange: (scope: GitHistoryScope) => void; readonly branchOptions: readonly BranchOption[]; readonly branchValue: string; readonly onSwitch: (value: string) => void; readonly onCopy: (commitHash: string) => void; readonly onCopyMessage: (message: string) => void; readonly onViewDiff: (commitHash: string) => void; readonly onUndo: () => void; readonly t: CodingNsTranslator }): ReactElement {
+  const graph = useMemo(() => buildHistoryGraph(history), [history])
+  const groups = useMemo(() => groupHistoryByDate(history, t), [history, t])
   const graphWidth = graph.laneCount * GRAPH_LANE_WIDTH
   const rows: ReactElement[] = []
-  for (const group of groupHistoryByDate(history, t)) {
+  for (const group of groups) {
     const firstIndex = group.items[0]?.index ?? 0
     rows.push(createElement('div', { key: `date:${group.key}`, style: historyDateHeaderStyle },
       createElement(GitGraphRails, { lanes: graph.rows[firstIndex]?.top ?? [], width: graphWidth, minHeight: 16 }),
@@ -690,7 +806,7 @@ function HistorySection({ history, totalCount, hasMore, loadingMore, onLoadMore,
       : createElement('div', { style: historyListStyle }, ...rows),
     hasMore ? createElement('button', { type: 'button', disabled: busy || loadingMore, onClick: onLoadMore, className: `${gitPanelClass.button} ${gitPanelClass.field}`, style: loadMoreButtonStyle }, loadingMore ? t('git.loading') : t('git.loadMoreVersions')) : null,
   )
-}
+})
 
 const EMPTY_GRAPH_ROW: GitGraphRow = { lane: 0, color: 0, through: [], merges: [], branches: [], top: [], bottom: [] }
 
@@ -840,7 +956,12 @@ function buildChangeTree(items: readonly GitChangeItem[]): readonly GitTreeNode[
 }
 
 function finalizeChangeTree(nodes: Map<string, MutableGitTreeDirectory | GitTreeFile>): readonly GitTreeNode[] {
-  return [...nodes.values()].map((node) => node.kind === 'directory' ? { kind: 'directory' as const, name: node.name, path: node.path, children: finalizeChangeTree(node.children) } : node).sort((left, right) => left.kind === right.kind ? left.name.localeCompare(right.name) : left.kind === 'directory' ? -1 : 1)
+  return [...nodes.values()].map((node) => {
+    if (node.kind === 'file') return node
+    const children = finalizeChangeTree(node.children)
+    const fileCount = children.reduce((total, child) => total + (child.kind === 'file' ? 1 : child.fileCount), 0)
+    return { kind: 'directory' as const, name: node.name, path: node.path, children, fileCount }
+  }).sort((left, right) => left.kind === right.kind ? left.name.localeCompare(right.name) : left.kind === 'directory' ? -1 : 1)
 }
 
 /** 将只有一个子目录的连续路径合并，复用父仓库的 compactSessionTreeNodes 语义。 */
@@ -860,7 +981,7 @@ function compactChangeTreeNodes(nodes: readonly GitTreeNode[]): readonly GitTree
       children = child.children
     }
 
-    return { kind: 'directory', name, path, children }
+    return { kind: 'directory', name, path, children, fileCount: node.fileCount }
   })
 }
 
@@ -869,7 +990,6 @@ function collectTreeTargets(node: GitTreeNode): readonly string[] {
   return node.children.flatMap((child) => collectTreeTargets(child))
 }
 
-function countTreeFiles(node: GitTreeNode): number { return node.kind === 'file' ? 1 : node.children.reduce((total, child) => total + countTreeFiles(child), 0) }
 function hasStagedChanges(item: GitChangeItem): boolean { return item.staged || item.stagedStatus !== null }
 function hasUnstagedChanges(item: GitChangeItem): boolean { return !item.staged || item.worktreeStatus !== null }
 function changeStatus(item: GitChangeItem, staged: boolean): string { return staged ? item.stagedStatus ?? item.status : item.worktreeStatus ?? item.status }
@@ -885,7 +1005,15 @@ const workspaceBySession = new Map<string, string>()
 const closingWorkspaces = new Set<string>()
 
 function GitWorkspaceRecovery({ useSessions, remote, uiContext, sidebarRight }: GitWorkspaceRecoveryProps): ReactElement | null {
-  const sessionsSnapshot = useSessions((value: unknown) => value)
+  const selectSessionIds = useMemo(() => {
+    let ids: readonly string[] = []
+    return (value: unknown) => {
+      const next = readSessionIds(value)
+      if (ids.length !== next.length || next.some((id, index) => id !== ids[index])) ids = next
+      return ids
+    }
+  }, [])
+  const sessionIds = useSessions(selectSessionIds)
   const workspaceSnapshot = useGitWorkspaceSnapshot(uiContext)
   const [workspaceRevision, setWorkspaceRevision] = useState(0)
   const openTabs = readGitOpenTabs(sidebarRight)
@@ -894,42 +1022,65 @@ function GitWorkspaceRecovery({ useSessions, remote, uiContext, sidebarRight }: 
     openTabs?.getSnapshot ?? noOpenTabs,
     openTabs?.getSnapshot ?? noOpenTabs,
   )
-  const sessionIds = [...new Set([...readSessionIds(sessionsSnapshot), ...openTabSnapshot.map((tab) => String(tab.sessionId))].filter(Boolean))]
   useEffect(() => {
     if (typeof window === 'undefined') return
+    const win = window
     const refresh = (): void => setWorkspaceRevision((value) => value + 1)
-    window.addEventListener(GIT_WORKSPACE_STATE_EVENT, refresh)
-    window.addEventListener('storage', refresh)
-    return () => { window.removeEventListener(GIT_WORKSPACE_STATE_EVENT, refresh); window.removeEventListener('storage', refresh) }
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key.startsWith(GIT_WORKSPACE_OPEN_PREFIX)) refresh()
+    }
+    win.addEventListener(GIT_WORKSPACE_STATE_EVENT, refresh)
+    win.addEventListener('storage', onStorage)
+    return () => { win.removeEventListener(GIT_WORKSPACE_STATE_EVENT, refresh); win.removeEventListener('storage', onStorage) }
   }, [])
   useEffect(() => {
     if (typeof sidebarRight.openTabIn !== 'function') return
     let disposed = false
     const recover = async (): Promise<void> => {
-      const workspaceItems = await readWorkspaceItems((remote as GitRemote | undefined)?.workspace, uiContext)
+      const api = remote as GitRemote | undefined
+      const workspaceItems = await readWorkspaceItems(api?.workspace, uiContext)
       if (disposed) return
-      const allSessionIds = [...new Set([...sessionIds, ...workspaceItems.flatMap((item) => item.sessionIds)])]
+      const direct = new Map<string, string>()
+      for (const item of workspaceItems) {
+        for (const id of item.sessionIds) if (!direct.has(id)) direct.set(id, item.workspaceId)
+      }
+      const tabs = new Map<string, GitSidebarTab[]>()
+      for (const tab of openTabSnapshot) {
+        const id = String(tab.sessionId)
+        if (!id) continue
+        const group = tabs.get(id) ?? []
+        group.push({ id: String(tab.tabId), kind: tab.kind })
+        tabs.set(id, group)
+      }
+      let fallback: ReturnType<typeof createWorkspaceFallback> | undefined
+      const preferences = new Map<string, boolean | undefined>()
+      const allSessionIds = new Set([...sessionIds, ...tabs.keys(), ...direct.keys()])
       for (const sessionId of allSessionIds) {
         // Store 增量会启动下一轮恢复；旧任务必须停止，不能继续为剩余会话发请求。
         if (disposed) return
-        const workspaceId = await resolveGitWorkspaceId(remote, sessionId, uiContext).catch(() => undefined)
+        let workspaceId = direct.get(sessionId)
+        if (workspaceId === undefined) {
+          fallback ??= createWorkspaceFallback(api?.session, workspaceItems, uiContext)
+          workspaceId = await fallback(sessionId).catch(() => undefined)
+        }
         if (disposed) return
         if (workspaceId === undefined) continue
         rememberGitWorkspaceSession(sessionId, workspaceId)
-        const existing = readGitTabs(sidebarRight, sessionId, openTabSnapshot)
-        const openState = readGitWorkspaceOpen(workspaceId)
+        if (!preferences.has(workspaceId)) preferences.set(workspaceId, readGitWorkspaceOpen(workspaceId))
+        const openState = preferences.get(workspaceId)
+        if (openState === undefined) continue
+        const existing = readGitTabs(sidebarRight, sessionId, tabs.get(sessionId) ?? [])
         if (openState === false) {
           for (const tab of existing) if (tab.kind === GIT_KIND) sidebarRight.closeIn?.(sessionId, tab.id)
           continue
         }
-        if (openState !== true) continue
         if (existing.some((tab) => tab.kind === GIT_KIND)) continue
         sidebarRight.openTabIn?.(sessionId, GIT_KIND)
       }
     }
-    void recover()
+    void recover().catch((error: unknown) => { if (!disposed) debugWarn('Git workspace recovery failed', error) })
     return () => { disposed = true }
-  }, [openTabSnapshot, remote, uiContext, sessionIds.join('|'), sidebarRight, workspaceRevision, workspaceSnapshot])
+  }, [openTabSnapshot, remote, uiContext, sessionIds, sidebarRight, workspaceRevision, workspaceSnapshot])
   return null
 }
 
@@ -984,11 +1135,11 @@ function writeGitWorkspaceOpen(workspaceId: string, open: boolean): void {
 function readGitOpenTabs(sidebar: GitSidebarRuntime): GitSidebarOpenTabs | undefined {
   try { return sidebar.openTabs } catch { return undefined }
 }
-function readGitTabs(sidebar: GitSidebarRuntime, sessionId: string, snapshot: readonly { readonly sessionId: string; readonly tabId: string; readonly kind: string }[]): readonly GitSidebarTab[] {
+function readGitTabs(sidebar: GitSidebarRuntime, sessionId: string, fallback: readonly GitSidebarTab[]): readonly GitSidebarTab[] {
   try {
     if (typeof sidebar.tabsIn === 'function') return sidebar.tabsIn(sessionId)
   } catch { /* 旧版没有已装配的 Session store，回退到全局索引。 */ }
-  return snapshot.filter((tab) => String(tab.sessionId) === sessionId).map((tab) => ({ id: String(tab.tabId), kind: tab.kind }))
+  return fallback
 }
 function readSessionIds(value: unknown): readonly string[] {
   const record = asRecord(value)
@@ -1015,36 +1166,64 @@ function noSubscribe(): () => void { return () => undefined }
 const EMPTY_GIT_OPEN_TABS: readonly { readonly sessionId: string; readonly tabId: string; readonly kind: string }[] = []
 function noOpenTabs(): readonly { readonly sessionId: string; readonly tabId: string; readonly kind: string }[] { return EMPTY_GIT_OPEN_TABS }
 
-function useGitWorkspaceSnapshot(uiContext: Context | undefined): unknown {
+function useGitWorkspaceSnapshot(uiContext: Context | undefined, sessionId?: string): string | undefined {
   const store = readNativeWorkspaceListStore(uiContext)
-  return useSyncExternalStore(
-    (listener) => store?.subscribe(listener) ?? noSubscribe(),
-    () => store?.getSnapshot(),
-    () => undefined,
-  )
+  const projection = useMemo(() => {
+    let previous: unknown
+    let result: string | undefined
+    return {
+      subscribe: (listener: () => void) => store?.subscribe(listener) ?? noSubscribe(),
+      read: () => {
+        const raw = store?.getSnapshot()
+        if (previous === raw) return result
+        previous = raw
+        const items = parseNativeWorkspaceSnapshot(raw)?.items
+        result = sessionId === undefined
+          ? JSON.stringify(items?.map(({ workspaceId, path, sessionIds }) => [workspaceId, path, sessionIds]))
+          : items?.find((item) => item.sessionIds.includes(sessionId))?.workspaceId
+        return result
+      },
+    }
+  }, [store, uiContext, sessionId])
+  return useSyncExternalStore(projection.subscribe, projection.read, () => undefined)
 }
 
 export async function resolveGitWorkspaceId(remote: unknown, sessionId: string, uiContext?: Context): Promise<string | undefined> {
   const api = remote as GitRemote | undefined
   const workspaces = await readWorkspaceItems(api?.workspace, uiContext)
   const direct = workspaces.find((item) => item.sessionIds.includes(sessionId))
-  if (direct !== undefined) return direct.workspaceId
+  return direct?.workspaceId ?? createWorkspaceFallback(api?.session, workspaces, uiContext)(sessionId)
+}
 
-  // 虚拟会话必须由聚合列表确定工作区，不能按同名目录或唯一的本机工作区猜测。
-  if (parseVirtualSessionId(sessionId) !== null) return undefined
-  const localWorkspaces = workspaces.filter((item) => parseVirtualWorkspaceId(item.workspaceId) === null)
-
-  const session = await readCurrentSession(api?.session, sessionId, uiContext)
-  if (session?.workspaceId !== undefined) return session.workspaceId
-  const sessionCwd = session?.cwd
-  if (sessionCwd !== undefined) {
-    const byPath = localWorkspaces
-      .filter((item) => item.path !== undefined && isPathWithin(sessionCwd, item.path))
-      .sort((left, right) => (right.path?.length ?? 0) - (left.path?.length ?? 0))[0]
-    if (byPath !== undefined) return byPath.workspaceId
+/** 缺失直接映射的旧会话共用一次列表读取，目录从当前层向上查找最近的本机工作区。 */
+function createWorkspaceFallback(api: GitSessionApi | undefined, workspaces: readonly WorkspaceItem[], uiContext?: Context) {
+  let sessions: Promise<(id: string) => SessionItem | undefined> | undefined
+  const local = workspaces.filter((item) => parseVirtualWorkspaceId(item.workspaceId) === null)
+  const paths = new Map<string, WorkspaceItem>()
+  for (const item of local) {
+    if (item.path === undefined) continue
+    const path = normalizePath(item.path)
+    const previous = paths.get(path)
+    if (!previous || item.path.length > (previous.path?.length ?? 0)) paths.set(path, item)
   }
-  if (localWorkspaces.length === 1) return localWorkspaces[0]?.workspaceId
-  return undefined
+  return async (sessionId: string): Promise<string | undefined> => {
+    // 虚拟会话必须由聚合列表确定工作区，不能按同名目录或唯一的本机工作区猜测。
+    if (parseVirtualSessionId(sessionId) !== null) return undefined
+    sessions ??= readSessionLookup(api, uiContext)
+    const session = (await sessions)(sessionId)
+    if (session?.workspaceId !== undefined) return session.workspaceId
+    if (session?.cwd !== undefined) {
+      let path = normalizePath(session.cwd)
+      while (path) {
+        const match = paths.get(path)
+        if (match) return match.workspaceId
+        const slash = path.lastIndexOf('/')
+        if (slash <= 0) break
+        path = path.slice(0, slash)
+      }
+    }
+    return local.length === 1 ? local[0]?.workspaceId : undefined
+  }
 }
 
 async function readWorkspaceItems(api: GitWorkspaceApi | undefined, uiContext?: Context): Promise<readonly WorkspaceItem[]> {
@@ -1074,23 +1253,21 @@ async function readWorkspaceItems(api: GitWorkspaceApi | undefined, uiContext?: 
 
 interface WorkspaceItem { readonly workspaceId: string; readonly path?: string; readonly sessionIds: readonly string[] }
 interface SessionItem { readonly workspaceId?: string; readonly cwd?: string }
-async function readCurrentSession(api: GitSessionApi | undefined, sessionId: string, uiContext?: Context): Promise<SessionItem | undefined> {
+async function readSessionLookup(api: GitSessionApi | undefined, uiContext?: Context): Promise<(id: string) => SessionItem | undefined> {
   const store = asRecord(readNativeService(uiContext, 'sessions', 'list'))
-  if (typeof store?.getSnapshot === 'function') {
-    // 原生列表已经执行首次 session/list，并持续消费 Remote 增量。未知 ID 也由
-    // 这份快照决定；不能为了一个未挂工作区的子会话再次读取整个 Host 的列表。
-    const snapshot = asRecord(store.getSnapshot())
-    const byId = asRecord(snapshot?.byId)
-    if (byId !== undefined) return sessionItem(asRecord(byId[sessionId]))
-    const items = Array.isArray(snapshot?.items) ? snapshot.items : []
-    return sessionItem(asRecord(items.find((item) => asRecord(item)?.sessionId === sessionId)))
+  // 原生 Store 缺少某个会话也不应再向 Host 拉取完整列表。
+  const snapshot = typeof store?.getSnapshot === 'function'
+    ? asRecord(store.getSnapshot())
+    : api?.list === undefined ? undefined : await readLegacySessionList(api)
+  const byId = asRecord(snapshot?.byId)
+  if (byId) return (id) => sessionItem(asRecord(byId[id]))
+  const sessions = new Map<string, SessionItem>()
+  for (const item of Array.isArray(snapshot?.items) ? snapshot.items : []) {
+    const record = asRecord(item)
+    const id = record?.sessionId
+    if (typeof id === 'string' && !sessions.has(id)) sessions.set(id, sessionItem(record) ?? {})
   }
-  if (api?.list === undefined) return undefined
-  // 旧宿主没有原生 Store 时才拉取基线；同一恢复批次的所有会话共享一次请求，
-  // 短时间重复恢复也复用快照，避免按会话数量放大完整列表读取。
-  const result = await readLegacySessionList(api)
-  const items = Array.isArray(result?.items) ? result.items : []
-  return sessionItem(asRecord(items.find((item) => asRecord(item)?.sessionId === sessionId)))
+  return (id) => sessions.get(id)
 }
 
 /**
@@ -1139,11 +1316,6 @@ async function readLegacySessionList(api: GitSessionApi): Promise<Record<string,
     if (legacySessionLists.get(api)?.promise === promise) legacySessionLists.delete(api)
     throw error
   }
-}
-function isPathWithin(candidate: string, parent: string): boolean {
-  const normalizedCandidate = normalizePath(candidate)
-  const normalizedParent = normalizePath(parent)
-  return normalizedCandidate === normalizedParent || normalizedCandidate.startsWith(`${normalizedParent}/`)
 }
 function normalizePath(value: string): string {
   const normalized = value.replaceAll('\\', '/').replace(/\/+/u, '/')

@@ -13,7 +13,7 @@ export const CREDENTIAL_MENU_PROXY_ATTRIBUTE = 'data-codingns-credential-proxy'
 
 const MENU_OPTION_SELECTOR = '[role="option"]'
 const MENU_LISTBOX_SELECTOR = '[role="listbox"]'
-const EXCLUDED = '[data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
+const EXCLUDED = '[data-sidebar-right-panel], .workbench-auxiliary, [data-chat-flow-kind], [class*="assistantRow"], [class*="userRow"], [data-sidebar-list-area], [role="tree"], [role="treeitem"]'
 const MENU_OPTION_ID_PREFIX = 'dsh-slash-option-'
 const ITEM_NAME_SELECTOR = '[class*="itemName"]'
 const SECTION_TITLE_SELECTOR = '[class*="sectionTitle"]'
@@ -92,6 +92,7 @@ export function startCredentialUiDom(options: CredentialUiDomOptions): () => voi
 
 function credentialMutationTouches(node: Node, ancestors: boolean): boolean {
   if (node.nodeType != null && node.nodeType !== 1) return false
+  if (!ancestors && (node as Element).matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) return false
   const selectors = ['input', MENU_LISTBOX_SELECTOR, MENU_OPTION_SELECTOR]
   let element = node as Element | null
   while (element !== null) {

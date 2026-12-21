@@ -1,3 +1,4 @@
+import { watchAnchorLayout } from './layout-frame.js'
 import { createElement, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, ReactElement, RefObject } from 'react'
@@ -160,12 +161,7 @@ export function MagpieContextMeter({ rpc, sessionId, locale, useSession, useProj
   useEffect(() => {
     if (!open) return
     updatePlacement()
-    window.addEventListener('resize', updatePlacement)
-    window.addEventListener('scroll', updatePlacement, true)
-    return () => {
-      window.removeEventListener('resize', updatePlacement)
-      window.removeEventListener('scroll', updatePlacement, true)
-    }
+    return watchAnchorLayout(() => anchorRef.current, updatePlacement)
   }, [open])
   useDismissOnOutsidePointer(anchorRef, open, () => setOpen(false), { portal: panelRef })
   useEffect(() => {

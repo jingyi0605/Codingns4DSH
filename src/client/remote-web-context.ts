@@ -658,17 +658,43 @@ function createBridgeScript(): string {
     // DSH 完成状态更新，也能触发 OnboardingModal 恢复 #root.inert。
     const welcomeTitles = new Set(['内测声明', 'Welcome Notice', 'Beta Notice', 'Internal Testing Notice']);
     const welcomeButtons = new Set(['继续', 'Continue']);
-    const normalizeText = (value) => String(value || '').replace(/\s+/gu, ' ').trim();
+    const normalizeText = (value) => String(value || '').replace(/\\s+/gu, ' ').trim();
     const welcomeTitle = (root) => normalizeText(root.querySelector('h1,h2,h3,[role="heading"],[data-testid="modal-title"]')?.textContent || root.getAttribute('aria-label'));
-    const welcomeRoots = () => {
-      const roots = new Set(document.querySelectorAll('[role="dialog"],dialog,[class*="onboardingOverlay"]'));
+    const welcomeDialog = '[role="dialog"],dialog,[class*="onboardingOverlay"]';
+    const welcomeHeading = 'h1,h2,h3,[role="heading"]';
+    const pendingHeadings = new Set();
+    const welcomeRoots = (records) => {
+      const roots = new Set();
+      const headings = new Set(pendingHeadings);
+      pendingHeadings.clear();
+      const collect = (node) => {
+        if (node.matches?.(welcomeDialog)) roots.add(node);
+        if (node.matches?.(welcomeHeading)) headings.add(node);
+        if (node.childElementCount === 0) return;
+        for (const child of node.querySelectorAll(welcomeDialog + ',' + welcomeHeading)) {
+          if (child.matches(welcomeDialog)) roots.add(child);
+          if (child.matches(welcomeHeading)) headings.add(child);
+        }
+      };
+      if (!records) collect(document);
+      else for (const record of records) {
+        if (!record.addedNodes.length) continue;
+        const dialog = record.target.closest?.(welcomeDialog);
+        if (dialog) roots.add(dialog);
+        const heading = record.target.closest?.(welcomeHeading);
+        if (heading) headings.add(heading);
+        for (const node of record.addedNodes) if (node.nodeType === 1) collect(node);
+      }
       // 兼容没有 role/aria-modal 的旧版 Modal：从标题向上找到包含按钮的最近容器。
-      for (const heading of document.querySelectorAll('h1,h2,h3,[role="heading"]')) {
+      for (const heading of headings) {
+        if (heading.isConnected === false) continue;
         if (!welcomeTitles.has(normalizeText(heading.textContent))) continue;
+        pendingHeadings.add(heading);
         let root = heading;
         for (let depth = 0; depth < 8 && root; depth += 1, root = root.parentElement) {
           if (root.querySelector('button')) {
             roots.add(root);
+            pendingHeadings.delete(heading);
             break;
           }
         }
@@ -683,8 +709,8 @@ function createBridgeScript(): string {
       const appRoot = document.getElementById('root');
       if (appRoot) appRoot.inert = false;
     };
-    const acknowledgeRemoteWelcome = () => {
-      for (const root of welcomeRoots()) {
+    const acknowledgeRemoteWelcome = (records) => {
+      for (const root of welcomeRoots(records)) {
         if (!welcomeTitles.has(welcomeTitle(root))) continue;
         const button = [...root.querySelectorAll('button')].find((candidate) => !candidate.disabled && welcomeButtons.has(normalizeText(candidate.textContent)));
         if (!button || button.dataset.dshCodingnsAutoAcknowledged === '1') {

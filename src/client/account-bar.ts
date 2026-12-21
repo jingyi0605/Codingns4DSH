@@ -1,3 +1,4 @@
+import { createLayoutFrame } from './layout-frame.js'
 import type { CodingNsAuthSessionSnapshot } from '../shared/contracts/auth.js'
 import type { CodingNsSettings } from '../shared/contracts/config.js'
 import type { DshHostStatus } from '../shared/contracts/host-status.js'
@@ -64,6 +65,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
   let observer: MutationObserver | undefined
   let observeDom = true
   let resizeObserver: ResizeObserver | undefined
+  let layoutFrame: ReturnType<typeof createLayoutFrame> | undefined
   let renderQueued = false
   let rendering = false
   let closeMenuDismiss: (() => void) | undefined
@@ -122,6 +124,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
         removeAccountBar()
       }
       resizeObserver?.disconnect()
+      layoutFrame?.dispose()
       mountedButton = null
       observeDom = false
       return
@@ -170,14 +173,13 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
     container.dataset.codingnsAccountRow = 'true'
     updateAccountLayout(container, match.node, button, match.kind)
     resizeObserver?.disconnect()
-    if (typeof ResizeObserver !== 'undefined') {
-      // 观察真正参与布局的那一层：槽位出口是 `display: contents`，自身没有尺寸，
-      // 观察它拿不到宽度变化。
-      const observed = match.kind === 'launcher-slot' ? container.parentElement ?? container : container
-      resizeObserver ??= new ResizeObserver(() => {
+    layoutFrame?.dispose()
+    if (match.kind !== 'launcher-slot' && typeof ResizeObserver !== 'undefined') {
+      layoutFrame = createLayoutFrame(root.defaultView, () => {
         if (!disposed) updateAccountLayout(container, match.node, button, match.kind)
       })
-      resizeObserver.observe(observed)
+      resizeObserver = new ResizeObserver(layoutFrame.schedule)
+      resizeObserver.observe(container)
     }
     renderButton(button)
   }
@@ -265,6 +267,7 @@ export function startCodingNsAccountBar(rpc: CodingNsRpcClient, dom?: Document, 
       if (loginRefreshTimer !== undefined) clearInterval(loginRefreshTimer)
       observer?.disconnect()
       resizeObserver?.disconnect()
+      layoutFrame?.dispose()
       unsubscribeSettings?.()
       root.defaultView?.removeEventListener(LOGIN_PROTECTION_SESSION_EVENT, onLoginProtectionSessionChanged)
       closeMenu()

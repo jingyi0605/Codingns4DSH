@@ -1,3 +1,5 @@
+import { createLayoutFrame } from './layout-frame.js'
+
 /** 右侧栏宽度比例的本地存储键；宽度属于浏览器布局，不应同步到 Host。 */
 export const WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY = 'codingns4dsh.workspace.rightbar-ratio.v1'
 
@@ -41,24 +43,26 @@ export function startWorkspaceSessionRightbarDom(
     ?? (typeof MutationObserver === 'undefined' ? undefined : MutationObserver)
   const storage = options.storage ?? resolveStorage()
   let disposed = false
-  let scanQueued = false
   let desiredShare = readStoredShare(storage)
   let lastWrittenShare = desiredShare
-  let userInteracting = false
+  let dragPointer: number | 'mouse' | undefined
+  let dragStyle: HTMLStyleElement | undefined
+  let resizeTimer: number | undefined
   let userCommitPending = false
   let applying = false
   let lastRestore: { readonly handle: HTMLElement; readonly containerWidth: number; readonly share: number } | undefined
 
   const scan = (): void => {
-    if (disposed || dom === undefined || win === undefined) return
+    if (disposed || dragPointer !== undefined || applying || resizeTimer !== undefined || dom === undefined || win === undefined) return
+    const commit = userCommitPending
+    userCommitPending = false
     const handle = findRightbarHandle(dom)
     if (handle === undefined) { lastRestore = undefined; return }
 
-    if (applying) return
-    const share = readRightbarShare(handle, win)
+    const container = resolveContainerRect(handle, win.innerWidth)
+    const share = readRightbarShare(handle, container)
     if (share === undefined) return
-    if (userCommitPending) {
-      userCommitPending = false
+    if (commit) {
       desiredShare = share
       lastRestore = undefined
       persistShare(share)
@@ -66,11 +70,10 @@ export function startWorkspaceSessionRightbarDom(
     }
     // DSH may clamp the requested width. Restore once per handle/container size;
     // content mutations must not keep replaying a resize the host cannot honor.
-    if (!userInteracting && desiredShare !== undefined && !sharesMatch(share, desiredShare)) {
-      applyShare(handle, desiredShare, win)
+    if (desiredShare !== undefined && !sharesMatch(share, desiredShare)) {
+      applyShare(handle, desiredShare, win, container)
       return
     }
-    if (userInteracting) return
     desiredShare = share
     persistShare(share)
   }
@@ -81,43 +84,78 @@ export function startWorkspaceSessionRightbarDom(
     lastWrittenShare = share
   }
 
+  const frame = createLayoutFrame(win ?? null, scan)
   const scheduleScan = (): void => {
-    if (disposed || scanQueued) return
-    scanQueued = true
-    queueMicrotask(() => {
-      scanQueued = false
-      scan()
-    })
+    if (dragPointer === undefined && !applying && resizeTimer === undefined) frame.schedule()
   }
 
   const observer = dom === undefined || Observer === undefined
     ? undefined
     : new Observer((records = []) => {
+      if (dragPointer !== undefined || applying) return
       if (records.length === 0 || records.some(isRightbarMutationRelevant)) scheduleScan()
     })
   if (observer !== undefined && dom !== undefined) {
     observer.observe(dom.documentElement ?? dom, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'data-sidebar-right-open'], attributeOldValue: true })
   }
 
-  const onPointerStart = (): void => {
-    if (applying) return
-    userInteracting = true
+  const onPointerStart = (event: MouseEvent): void => {
+    if (applying || dragPointer !== undefined || event.button !== 0 || event.isTrusted === false) return
+    const target = event.target as Element | null
+    const handle = target?.closest?.(RIGHTBAR_HANDLE_SELECTOR)
+    if (!handle) return
+    dragPointer = 'pointerId' in event ? (event as PointerEvent).pointerId : 'mouse'
+    // 宿主未捕获指针时，跨过 iframe 会丢失抬起事件。临时样式不改写页面的行内值。
+    if (!dom?.head) return
+    queueMicrotask(() => {
+      if (disposed || dragPointer === undefined || dragStyle) return
+      if (dragPointer !== 'mouse' && handle.hasPointerCapture?.(dragPointer)) return
+      dragStyle = dom.createElement('style')
+      dragStyle.textContent = '[data-sidebar-right-panel] iframe, .workbench-auxiliary iframe { pointer-events: none !important; }'
+      dom.head.appendChild(dragStyle)
+    })
   }
-  const onPointerEnd = (): void => {
-    if (applying) return
-    userInteracting = false
+  const clearDrag = (): void => {
+    dragPointer = undefined
+    dragStyle?.remove()
+    dragStyle = undefined
+  }
+  const onPointerEnd = (event: Event): void => {
+    if (dragPointer === undefined || applying) return
+    if (event.type === 'mouseup' && (event as MouseEvent).button !== 0) return
+    if (event.type !== 'blur') {
+      const pointer = 'pointerId' in event ? event.pointerId : 'mouse'
+      if (pointer !== dragPointer) return
+    }
+    clearDrag()
+    if (resizeTimer !== undefined) win?.clearTimeout(resizeTimer)
+    resizeTimer = undefined
     userCommitPending = true
     scheduleScan()
   }
+  // 内嵌 Stage0 每个像素都会收到 resize。等外层拖拽稳定后再恢复内层比例，避免逐帧合成拖拽。
   const onResize = (): void => {
-    if (disposed || win === undefined || dom === undefined) return
-    desiredShare = readStoredShare(storage) ?? desiredShare
-    scheduleScan()
+    if (!win || dragPointer !== undefined) return
+    if (win.parent && win.parent !== win && desiredShare !== undefined) {
+      if (resizeTimer !== undefined) win.clearTimeout(resizeTimer)
+      resizeTimer = win.setTimeout(() => {
+        resizeTimer = undefined
+        scheduleScan()
+      }, 100)
+    } else scheduleScan()
+  }
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key !== WORKSPACE_RIGHTBAR_RATIO_STORAGE_KEY && event.key !== null) return
+    desiredShare = readStoredShare(storage)
+    lastWrittenShare = desiredShare
   }
   dom?.addEventListener('mousedown', onPointerStart, true)
   dom?.addEventListener('pointerdown', onPointerStart, true)
   dom?.addEventListener('mouseup', onPointerEnd, true)
   dom?.addEventListener('pointerup', onPointerEnd, true)
+  dom?.addEventListener('pointercancel', onPointerEnd, true)
+  win?.addEventListener('blur', onPointerEnd)
+  win?.addEventListener('storage', onStorage)
   win?.addEventListener('resize', onResize)
   scheduleScan()
 
@@ -126,21 +164,26 @@ export function startWorkspaceSessionRightbarDom(
     dispose() {
       if (disposed) return
       disposed = true
+      clearDrag()
+      frame.dispose()
+      if (resizeTimer !== undefined) win?.clearTimeout(resizeTimer)
       observer?.disconnect()
       dom?.removeEventListener('mousedown', onPointerStart, true)
       dom?.removeEventListener('pointerdown', onPointerStart, true)
       dom?.removeEventListener('mouseup', onPointerEnd, true)
       dom?.removeEventListener('pointerup', onPointerEnd, true)
+      dom?.removeEventListener('pointercancel', onPointerEnd, true)
+      win?.removeEventListener('blur', onPointerEnd)
+      win?.removeEventListener('storage', onStorage)
       win?.removeEventListener('resize', onResize)
     },
   }
 
-  function applyShare(handle: HTMLElement, share: number, targetWindow: Window): void {
-    const containerWidth = resolveContainerWidth(handle, targetWindow)
+  function applyShare(handle: HTMLElement, share: number, targetWindow: Window, container: ContainerRect): void {
+    const containerWidth = container.width
     if (lastRestore?.handle === handle && Math.abs(lastRestore.containerWidth - containerWidth) < 1 && sharesMatch(lastRestore.share, share)) return
     lastRestore = { handle, containerWidth, share }
     const rightWidth = containerWidth * share
-    const container = resolveContainerRect(handle, targetWindow.innerWidth)
     const targetClientX = container.left + containerWidth - rightWidth
     applying = true
     try {
@@ -166,10 +209,19 @@ export function startWorkspaceSessionRightbarDom(
 function isRightbarMutationRelevant(record: MutationRecord): boolean {
   const node = record.target
   const target = node.nodeType == null || node.nodeType === 1 ? node as Element : node.parentElement
-  if (record.attributeName === 'data-sidebar-right-open' || target?.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
+  if (record.attributeName === 'data-sidebar-right-open' || target?.matches?.(RIGHTBAR_HANDLE_SELECTOR)) return true
+  if (record.type === 'attributes' && target?.matches?.(RIGHTBAR_LAYOUT_SELECTOR)) return true
   // class 被移除后，仍需识别原先参与布局的节点。
   if (record.attributeName === 'class' && /(?:^|\s)workbench-(?:shell|auxiliary|side-resizer)(?:\s|$)/u.test(record.oldValue ?? '')) return true
   if (target?.closest?.('[data-conversation-session], [role="tree"]') != null) return false
+  if (target?.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) {
+    if (record.type !== 'childList') return false
+    return [...record.addedNodes, ...record.removedNodes].some(node => {
+      const element = node as Element
+      return element.matches?.(RIGHTBAR_HANDLE_SELECTOR) === true
+        || (element.childElementCount > 0 && element.querySelector(RIGHTBAR_HANDLE_SELECTOR) !== null)
+    })
+  }
   if (record.type === 'childList') {
     return [...record.addedNodes, ...record.removedNodes].some((node) => {
       if (node.nodeType != null && node.nodeType !== 1) return false
@@ -242,20 +294,18 @@ function findRightbarHandle(dom: Document): HTMLElement | undefined {
   return dom.querySelector<HTMLElement>(RIGHTBAR_HANDLE_SELECTOR) ?? undefined
 }
 
-function readRightbarShare(handle: HTMLElement, win: Window): number | undefined {
-  const viewportWidth = win.innerWidth
-  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return undefined
+interface ContainerRect { left: number; right: number; width: number }
 
-  const containerWidth = resolveContainerWidth(handle, win)
-  const rightWidth = resolveRightbarWidth(handle, viewportWidth)
-  if (!Number.isFinite(containerWidth) || containerWidth <= 0 || !Number.isFinite(rightWidth) || rightWidth <= 0) return undefined
-  return clamp(rightWidth / containerWidth, MIN_RIGHTBAR_SHARE, MAX_RIGHTBAR_SHARE)
+function readRightbarShare(handle: HTMLElement, container: ContainerRect): number | undefined {
+  if (!Number.isFinite(container.width) || container.width <= 0) return undefined
+  const rightWidth = resolveRightbarWidth(handle, container)
+  if (!Number.isFinite(rightWidth) || rightWidth <= 0) return undefined
+  return clamp(rightWidth / container.width, MIN_RIGHTBAR_SHARE, MAX_RIGHTBAR_SHARE)
 }
 
-function resolveRightbarWidth(handle: HTMLElement, viewportWidth: number): number {
-  const containerWidth = resolveContainerWidth(handle, { innerWidth: viewportWidth } as Window)
+function resolveRightbarWidth(handle: HTMLElement, container: ContainerRect): number {
   const inlineLeft = Number.parseFloat(handle.style.left)
-  if (Number.isFinite(inlineLeft)) return containerWidth - inlineLeft
+  if (Number.isFinite(inlineLeft)) return container.width - inlineLeft
 
   const shell = handle.closest<HTMLElement>('.workbench-shell')
   const cssWidth = shell?.style.getPropertyValue('--workbench-right-width')
@@ -267,15 +317,10 @@ function resolveRightbarWidth(handle: HTMLElement, viewportWidth: number): numbe
   if (measuredWidth > 0) return measuredWidth
 
   const boundary = handle.getBoundingClientRect().left
-  const container = resolveContainerRect(handle, viewportWidth)
   return boundary > container.left ? container.right - boundary : 0
 }
 
-function resolveContainerWidth(handle: HTMLElement, targetWindow: Window): number {
-  return Math.max(1, resolveContainerRect(handle, targetWindow.innerWidth).width)
-}
-
-function resolveContainerRect(handle: HTMLElement, viewportWidth: number): { left: number; right: number; width: number } {
+function resolveContainerRect(handle: HTMLElement, viewportWidth: number): ContainerRect {
   const positioningParent = handle.offsetParent
   const parentRect = positioningParent?.getBoundingClientRect()
   if (parentRect !== undefined && parentRect.width > 0) {

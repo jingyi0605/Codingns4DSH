@@ -232,6 +232,7 @@ export function SessionChangedFilesView(props: SessionChangedFilesViewProps): Re
     if (selectedPath === undefined || !changes.some((item) => item.path === selectedPath)) setMobileDiffOpen(false)
   }, [changes, compactLayout, selectedPath])
 
+  const diffLines = useMemo(() => diff?.content ? renderDiff(diff.content) : null, [diff?.content])
   const tree = useMemo(() => buildTree(changes), [changes])
   const unstaged = changes.filter((item) => !item.staged)
   const stageTargets = async (targets: readonly string[], action: 'stage' | 'unstage' | 'discard'): Promise<void> => {
@@ -294,7 +295,7 @@ export function SessionChangedFilesView(props: SessionChangedFilesViewProps): Re
       !compactLayout && hasChanges ? createElement('div', { style: diffPaneStyle },
         selectedPath === undefined ? createElement('div', { style: emptyStyle }, t('sessionFiles.selectFile'))
           : diffLoading ? createElement('div', { style: emptyStyle }, t('sessionFiles.loadingDiff'))
-            : diff?.content ? createElement('pre', { style: diffStyle }, renderDiff(diff.content))
+            : diff?.content ? createElement('pre', { style: diffStyle }, diffLines)
             : createElement('div', { style: emptyStyle }, t('sessionFiles.noDiff')),
       ) : null,
     ),
@@ -313,7 +314,7 @@ export function SessionChangedFilesView(props: SessionChangedFilesViewProps): Re
     ),
     createElement('div', { style: mobileDiffBodyStyle },
       diffLoading ? createElement('div', { style: emptyStyle }, t('sessionFiles.loadingDiff'))
-        : diff?.content ? createElement('pre', { style: diffStyle }, renderDiff(diff.content))
+        : diff?.content ? createElement('pre', { style: diffStyle }, diffLines)
           : createElement('div', { style: emptyStyle }, t('sessionFiles.noDiff')),
     ),
     )) : null,

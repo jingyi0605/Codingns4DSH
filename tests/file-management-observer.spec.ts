@@ -26,7 +26,7 @@ test('聊天增量不触发全页预览扫描，新增和局部更新只检查�
     for (let index = 0; index < 100; index++) mutate([{ target: chat, addedNodes: [{ nodeType: 3 }] }])
     assert.equal(fullScans, 1, '100 次聊天增量不应增加全页扫描')
     const chunk = { ...chat, querySelectorAll: () => assert.fail('流式消息和侧栏子树不应查询预览') }
-    for (const marker of ['[data-chat-flow-kind]', '[class*="assistantRow"]', '[class*="userRow"]', '[data-sidebar-list-area]', '[role="tree"]']) {
+    for (const marker of ['[data-chat-flow-kind]', '[class*="assistantRow"]', '[class*="userRow"]', '[data-sidebar-list-area]', '[role="tree"]', '[data-git-management-panel]', '.xterm']) {
       const target = { nodeType: 1, closest: (selector: string) => selector.includes(marker) ? chat : null }
       mutate([{ target, addedNodes: [chunk] }])
     }
@@ -42,6 +42,10 @@ test('聊天增量不触发全页预览扫描，新增和局部更新只检查�
     // 新增节点本身和同批次内部更新指向同一预览，只检查一次。
     mutate([{ target: chat, addedNodes: [preview] }, { target: preview, addedNodes: [] }])
     assert.equal(previewChecks, 1)
+    Object.assign(preview.dataset, { fileManagementEditor: 'true' })
+    mutate([{ target: preview, addedNodes: [chunk] }])
+    assert.equal(previewChecks, 1)
+    Reflect.deleteProperty(preview.dataset, 'fileManagementEditor')
     const container = { ...chat, querySelectorAll: () => [preview] }
     mutate([{ target: chat, addedNodes: [container] }])
     assert.equal(previewChecks, 2, '预览作为新增子树的后代也能被发现')

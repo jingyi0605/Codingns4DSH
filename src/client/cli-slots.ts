@@ -1,3 +1,4 @@
+import { createLayoutFrame } from './layout-frame.js'
 import { registerZcodeWorkflowApprovalPresentation } from './zcode-workflow-approval-card.js'
 import { canChangeNativeApproval, nativeApprovalCatalog, nativeApprovalHintKey, nativeApprovalModeForValue, nativeApprovalCurrentValue } from './native-approval-selector.js'
 import { registerAgentPermissionPresentation } from '../dsh-capabilities/client/agent-permission-presentation-adapter.js'
@@ -1059,9 +1060,13 @@ function AgentHostCarousel(props: {
   useEffect(() => {
     const scroller = scrollerRef.current
     if (scroller === null || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => scrollToHost(latest.current.focusedHostId, false))
+    const frame = createLayoutFrame(scroller.ownerDocument.defaultView, () => scrollToHost(latest.current.focusedHostId, false))
+    const observer = new ResizeObserver(frame.schedule)
     observer.observe(scroller)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      frame.dispose()
+    }
   }, [])
 
   const commit = (hostId: string): void => {
@@ -1456,10 +1461,14 @@ function ModelName({ label, loading }: ModelNameProps): ReactElement {
     }
     updateOverflow()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateOverflow)
+    const frame = createLayoutFrame(window, updateOverflow)
+    const observer = new ResizeObserver(frame.schedule)
     if (viewportRef.current !== null) observer.observe(viewportRef.current)
     if (contentRef.current !== null) observer.observe(contentRef.current)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      frame.dispose()
+    }
   }, [label])
 
   const contentStyle = {
@@ -1713,15 +1722,17 @@ function ModelSlot(props: CliSlotProps): ReactElement | null {
       ))
     }
     updateMenuPosition()
-    window.addEventListener('resize', updateMenuPosition)
-    window.addEventListener('scroll', updateMenuPosition, true)
-    window.visualViewport?.addEventListener('resize', updateMenuPosition)
-    window.visualViewport?.addEventListener('scroll', updateMenuPosition)
+    const frame = createLayoutFrame(window, updateMenuPosition)
+    window.addEventListener('resize', frame.schedule)
+    window.addEventListener('scroll', frame.schedule, true)
+    window.visualViewport?.addEventListener('resize', frame.schedule)
+    window.visualViewport?.addEventListener('scroll', frame.schedule)
     return () => {
-      window.removeEventListener('resize', updateMenuPosition)
-      window.removeEventListener('scroll', updateMenuPosition, true)
-      window.visualViewport?.removeEventListener('resize', updateMenuPosition)
-      window.visualViewport?.removeEventListener('scroll', updateMenuPosition)
+      frame.dispose()
+      window.removeEventListener('resize', frame.schedule)
+      window.removeEventListener('scroll', frame.schedule, true)
+      window.visualViewport?.removeEventListener('resize', frame.schedule)
+      window.visualViewport?.removeEventListener('scroll', frame.schedule)
     }
   }, [open, pane])
 

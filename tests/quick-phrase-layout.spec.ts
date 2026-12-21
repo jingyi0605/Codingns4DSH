@@ -244,12 +244,17 @@ test('快捷短语关闭时不监听滚动；打开时只合并相关滚动的�
 
   // ResizeObserver 与窗口 resize 继续同步工具栏大小和弹层宽度。
   addButton.getBoundingClientRect = () => { sizeReads++; return { width: 34, height: 34 } }
-  for (const observer of observers) if (observer.targets.has(addButton)) observer.callback()
+  const beforeResize = sizeReads
+  for (let i = 0; i < 20; i++) {
+    for (const observer of observers) if (observer.targets.has(addButton)) observer.callback()
+    for (const callback of windowListeners.get('resize')) callback()
+  }
+  assert.equal(sizeReads, beforeResize)
+  assert.equal(frames.size, 2, '按钮尺寸与浮层定位各排一帧')
+  flushFrames()
+  assert.equal(sizeReads, beforeResize + 2, '按钮与图标各测量一次')
   tree = renderer.render()
   assert.equal(tree.props.children[0].props.style.width, 34)
-  for (const callback of windowListeners.get('resize')) callback()
-  assert.equal(frames.size, 1)
-  flushFrames()
 
   scroll(tools)
   tree.props.children[0].props.onClick()
@@ -276,6 +281,7 @@ test('快捷短语关闭时不监听滚动；打开时只合并相关滚动的�
   assert.equal(tree.props.children[1], false)
   assert.equal(documentListeners.has('scroll'), true)
   scroll(tools)
+  for (const callback of windowListeners.get('resize')) callback()
   renderer.dispose()
   assert.equal(frames.size, 0)
   assert.equal(documentListeners.has('scroll'), false)

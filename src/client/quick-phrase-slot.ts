@@ -1,3 +1,4 @@
+import { createLayoutFrame } from './layout-frame.js'
 import { createElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -118,16 +119,18 @@ function QuickPhraseSlot(props: QuickPhraseSlotProps): ReactElement | null {
       setTriggerMargin((current) => (current === nextMargin ? current : nextMargin))
     }
     update()
+    const frame = createLayoutFrame(window, update)
     const observer = typeof globalThis.ResizeObserver === 'function'
-      ? new globalThis.ResizeObserver(update)
+      ? new globalThis.ResizeObserver(frame.schedule)
       : undefined
     observer?.observe(addButton)
     // 工具栏宽度变化会切换宿主的容器查询 gap，间距要跟着重算。
     if (order.container !== null) observer?.observe(order.container)
-    window.addEventListener('resize', update)
+    window.addEventListener('resize', frame.schedule)
     return () => {
       observer?.disconnect()
-      window.removeEventListener('resize', update)
+      window.removeEventListener('resize', frame.schedule)
+      frame.dispose()
       order.dispose()
     }
   }, [draft.length === 0])

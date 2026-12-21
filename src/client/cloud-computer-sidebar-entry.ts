@@ -320,7 +320,14 @@ export function startCloudComputerSidebarEntry(
     scheduleSync()
   }
 
-  const onResize = (): void => { scheduleSync() }
+  let mobileViewport = isCloudComputerMobileViewport(dom)
+  const onResize = (): void => {
+    const nextMobile = isCloudComputerMobileViewport(dom)
+    // 同一断点内由侧栏自身的 ResizeObserver 处理实际宽度变化。
+    if (nextMobile === mobileViewport && observedResizeTarget !== null) return
+    mobileViewport = nextMobile
+    scheduleSync()
+  }
   dom.defaultView?.addEventListener('resize', onResize)
 
   observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(onMutation)

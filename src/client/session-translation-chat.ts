@@ -1,3 +1,4 @@
+import { watchAnchorLayout } from './layout-frame.js'
 import { createElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -132,12 +133,7 @@ export function TranslationAction(props: TranslationActionProps): ReactElement |
       })
     }
     updatePosition()
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
-    }
+    return watchAnchorLayout(() => buttonRef.current, updatePosition)
   }, [open, props.popupAlign])
 
   const record = output.record

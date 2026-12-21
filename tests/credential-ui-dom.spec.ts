@@ -50,7 +50,7 @@ test('credential observer ignores streaming and batches input/menu changes with 
   const assistant = new FakeElement('DIV')
   let subtreeQueries = 0
   const chunk = { nodeType: 1, querySelector: () => { subtreeQueries++; return null } }
-  for (const marker of ['[class*="assistantRow"]', '[class*="userRow"]', '[data-chat-flow-kind]', '[role="tree"]', '[data-sidebar-list-area]']) {
+  for (const marker of ['[class*="assistantRow"]', '[class*="userRow"]', '[data-chat-flow-kind]', '[role="tree"]', '[data-sidebar-list-area]', '[data-sidebar-right-panel]', '.workbench-auxiliary']) {
     const parent = { closest: (selector: string) => selector.includes(marker) ? body : null }
     callback([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [chunk], removedNodes: [chunk] }])
   }
