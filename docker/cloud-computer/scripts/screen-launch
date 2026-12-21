@@ -12,7 +12,7 @@ case "${1:-}" in
     for browser_arg do
       case "$browser_arg" in
         --headless|--headless=*)
-          exec "$TOOLS_DIR/google-chrome" --no-sandbox --disable-dev-shm-usage "$@"
+          exec "$TOOLS_DIR/google-chrome" --no-sandbox --disable-dev-shm-usage --enable-unsafe-swiftshader "$@"
           ;;
       esac
     done
@@ -23,6 +23,7 @@ case "${1:-}" in
       --no-sandbox \
       --test-type \
       --disable-dev-shm-usage \
+      --enable-unsafe-swiftshader \
       --no-first-run \
       --disable-default-apps \
       --hide-crash-restore-bubble \

@@ -94,11 +94,13 @@ COPY desktop/config /usr/share/cloud-computer-desktop/config
 COPY config/sudoers-apt /etc/sudoers.d/cloud-computer-apt
 COPY config/apt-keep-installs.conf /etc/apt/apt.conf.d/90cloud-computer-keep-installs
 COPY config/dpkg-keep-installs.cfg /etc/dpkg/dpkg.cfg.d/cloud-computer-keep-installs
+COPY config/chromium-webgl /etc/chromium.d/cloud-computer-webgl
 
 RUN chmod 0755 /usr/lib/cloud-computer/bin/entrypoint /usr/lib/cloud-computer/bin/screen-launch \
   && ln -sf /usr/lib/cloud-computer/bin/screen-launch /usr/bin/cloud-computer-screen-launch \
-  && chown 0:0 /etc/sudoers.d/cloud-computer-apt \
+  && chown 0:0 /etc/sudoers.d/cloud-computer-apt /etc/chromium.d/cloud-computer-webgl \
   && chmod 0440 /etc/sudoers.d/cloud-computer-apt \
+  && chmod 0644 /etc/chromium.d/cloud-computer-webgl \
   && visudo -c -f /etc/sudoers.d/cloud-computer-apt
 
 # Record baseline packages at the end of image build for snapshot apt diff tracking.

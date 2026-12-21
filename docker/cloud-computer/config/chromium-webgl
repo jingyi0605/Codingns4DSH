@@ -1,0 +1,2 @@
+# Allow SwiftShader software WebGL fallback when no hardware GPU is available in the container.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --enable-unsafe-swiftshader"
