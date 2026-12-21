@@ -321,6 +321,25 @@ test('Antigravity authentication and policy refusals halt retries for 6 hours ev
   }
 })
 
+test('Antigravity policy and 403 refusals cannot be bypassed by forced refresh during cooldown', async () => {
+  for (const message of ['HTTP 403', 'Terms of Service', 'TOS_VIOLATION', 'Verification Required']) {
+    let now = 0
+    let calls = 0
+    const service = reader({ now: () => now, spawn: ((...args: Parameters<typeof spawn>) => {
+      calls += 1
+      return stubUsageSpawn(USAGE_JSON, message)(...args)
+    }) as typeof spawn })
+    assert.equal(await service.read(), null)
+    assert.equal(calls, 1, message)
+    now = 5 * MINUTE
+    assert.equal(await service.read({ refresh: true }), null)
+    assert.equal(calls, 1, `forced refresh must not bypass policy refusal for ${message}`)
+    now = 6 * 60 * MINUTE
+    await service.read({ refresh: true })
+    assert.equal(calls, 2, `policy refusal should clear after 6h cooldown for ${message}`)
+  }
+})
+
 test('Antigravity timeout stops the child, cleans its directory and backs off from one minute', async () => {
   let now = 0
   const children: ReturnType<typeof fakeChild>[] = []

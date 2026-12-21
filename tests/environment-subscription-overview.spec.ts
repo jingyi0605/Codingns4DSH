@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ClaudeCodeSubscriptionService, CodexSubscriptionService } from '../src/host/cli-adapters/provider-subscription.js'
+import { ClaudeCodeSubscriptionService, CodexSubscriptionService, GrokSubscriptionService } from '../src/host/cli-adapters/provider-subscription.js'
 import { SubscriptionOverviewService } from '../src/host/cli-adapters/subscription-overview.js'
 import { CodingNsRpcTable } from '../src/host/rpc-table.js'
 import type { CodingNsCliAdapterDescriptor } from '../src/shared/contracts/cli-adapter.js'
@@ -15,7 +15,7 @@ import {
   type CliSubscriptionOverviewEntry,
   type CliSubscriptionUsage,
 } from '../src/shared/contracts/subscription.js'
-import { createVirtualSessionId } from '../src/shared/contracts/peer-host.js'
+import { createVirtualSessionId, createVirtualWorkspaceId } from '../src/shared/contracts/peer-host.js'
 import {
   AdapterHoverTip,
   areOverviewEntriesEquivalent,
@@ -32,6 +32,7 @@ import {
   presentAdapterOverview,
   pruneOverviewEntries,
   readCachedOverviewSnapshot,
+  resolveEnvironmentSubscriptionHostId,
   writeCachedOverviewSnapshot,
   type OverviewStorageLike,
 } from '../src/client/environment-subscription-strip.js'
@@ -937,4 +938,264 @@ test('SubscriptionOverviewService forwards refresh flag to readSubscription', as
     { adapterId: 'antigravity', refresh: false },
     { adapterId: 'antigravity', refresh: true },
   ])
+})
+
+test('resolveEnvironmentSubscriptionHostId groups local sessions together and isolates PeerHost views', () => {
+  const localSelection = {
+    get: (name: string) => name === 'uiWorkspace'
+      ? { selection: { getSnapshot: () => ({ sessionId: 'local-session-a', workspaceId: 'ws-local' }), subscribe: () => () => undefined } }
+      : undefined,
+  }
+  const peerSessionSelection = {
+    get: (name: string) => name === 'uiWorkspace'
+      ? {
+          selection: {
+            getSnapshot: () => ({
+              sessionId: createVirtualSessionId('peer-win', 'remote-1'),
+              workspaceId: createVirtualWorkspaceId('peer-win', 'ws-1'),
+            }),
+            subscribe: () => () => undefined,
+          },
+        }
+      : undefined,
+  }
+
+  // Two local sessions share the exact same Host cache scope.
+  assert.equal(resolveEnvironmentSubscriptionHostId('local-session-a', { uiContext: localSelection }), 'local')
+  assert.equal(resolveEnvironmentSubscriptionHostId('local-session-b', { uiContext: localSelection }), 'local')
+  assert.equal(
+    environmentSubscriptionCacheKey(resolveEnvironmentSubscriptionHostId('local-session-a', { uiContext: localSelection })),
+    environmentSubscriptionCacheKey(resolveEnvironmentSubscriptionHostId('local-session-b', { uiContext: localSelection })),
+  )
+
+  // Virtual session ID resolves directly to its PeerHost ID.
+  assert.equal(resolveEnvironmentSubscriptionHostId(createVirtualSessionId('peer-win', 'remote-1')), 'peer-win')
+
+  // Ordinary DOM session ID falls back to native selection when viewing a PeerHost session.
+  assert.equal(resolveEnvironmentSubscriptionHostId('native-session-id', { uiContext: peerSessionSelection }), 'peer-win')
+})
+
+test('SubscriptionOverviewService supports dynamic cacheTtlMs provider', async () => {
+  let nowMs = 1_700_000_000_000
+  let ttlMs = 120_000
+  let calls = 0
+  const service = new SubscriptionOverviewService({
+    now: () => nowMs,
+    cacheTtlMs: () => ttlMs,
+    readCatalog: async () => [adapterDescriptor('codex', 'Codex')],
+    readSubscription: async () => {
+      calls += 1
+      return emptyUsage({
+        primary: { usedPercent: 10, remainingPercent: 90, windowDurationMins: 300, resetsAt: null },
+      })
+    },
+  })
+
+  await service.readAdapter('codex')
+  nowMs += 90_000
+  await service.readAdapter('codex')
+  assert.equal(calls, 1)
+
+  nowMs += 31_000
+  ttlMs = 30_000
+  await service.readAdapter('codex')
+  assert.equal(calls, 2)
+})
+
+test('ClaudeCodeSubscriptionService enforces active 429 backoff even on refresh and coalesces concurrent reads', async () => {
+  const prevBaseUrl = process.env.ANTHROPIC_BASE_URL
+  const prevApiKey = process.env.ANTHROPIC_API_KEY
+  const prevAuthToken = process.env.ANTHROPIC_AUTH_TOKEN
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.ANTHROPIC_API_KEY
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  const tempHome = mkdtempSync(join(tmpdir(), 'codingns-claude-backoff-'))
+  try {
+    writeFileSync(join(tempHome, '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: 'token-rate-limit', subscriptionType: 'pro' },
+    }))
+    let nowMs = 1_700_000_000_000
+    let fetchCount = 0
+    let nextStatus = 200
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const service = new ClaudeCodeSubscriptionService({
+      homeDirectory: tempHome,
+      cacheTtlMs: 60_000,
+      now: () => nowMs,
+      readKeychain: async () => null,
+      fetch: async () => {
+        fetchCount += 1
+        if (fetchCount === 1) await firstGate
+        if (nextStatus === 429) return new Response('', { status: 429, headers: { 'retry-after': '90' } })
+        return Response.json({
+          five_hour: { utilization: 25, resets_at: '2026-12-13T05:00:00Z' },
+        })
+      },
+    })
+
+    // Concurrent calls coalesce into a single upstream request.
+    const pendingA = service.read()
+    const pendingB = service.read()
+    releaseFirst()
+    const [resA, resB] = await Promise.all([pendingA, pendingB])
+    assert.equal(fetchCount, 1)
+    assert.equal(resA?.primary?.remainingPercent, 75)
+    assert.equal(resB, resA)
+
+    // Trigger 429 after cache expires.
+    nowMs += 61_000
+    nextStatus = 429
+    const on429 = await service.read()
+    assert.equal(on429, resA)
+    assert.equal(fetchCount, 2)
+
+    // Forced refresh during active 429 backoff for the same account MUST NOT hit Anthropic.
+    nowMs += 10_000
+    const forcedDuringBackoff = await service.read({ refresh: true })
+    assert.equal(forcedDuringBackoff, resA)
+    assert.equal(fetchCount, 2)
+  } finally {
+    if (prevBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL
+    else process.env.ANTHROPIC_BASE_URL = prevBaseUrl
+    if (prevApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = prevApiKey
+    if (prevAuthToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN
+    else process.env.ANTHROPIC_AUTH_TOKEN = prevAuthToken
+    rmSync(tempHome, { recursive: true, force: true })
+  }
+})
+
+test('GrokSubscriptionService caches responses, coalesces concurrent reads, and enforces 429 backoff', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'codingns-grok-cache-'))
+  const authPath = join(tempDir, 'auth.json')
+  try {
+    writeFileSync(authPath, JSON.stringify({
+      'https://auth.x.ai::client-id': { key: 'grok-token-a', email: 'a@example.com' },
+    }))
+    let nowMs = 1_700_000_000_000
+    const resetsAt = Math.floor(nowMs / 1000) + 6 * 86_400
+    const resetVarint: number[] = []
+    let rest = resetsAt
+    while (rest > 0x7f) {
+      resetVarint.push((rest & 0x7f) | 0x80)
+      rest = Math.floor(rest / 128)
+    }
+    resetVarint.push(rest)
+    const floatField = new Uint8Array(4)
+    new DataView(floatField.buffer).setFloat32(0, 20, true)
+    const nested = new Uint8Array(5 + 2 + resetVarint.length)
+    nested.set([0x0d, ...floatField], 0)
+    nested.set([0x2a, resetVarint.length, ...resetVarint], 5)
+    const payload = new Uint8Array(2 + nested.length)
+    payload.set([0x0a, nested.length], 0)
+    payload.set(nested, 2)
+    const frame = new Uint8Array(5 + payload.length)
+    frame.set([0, 0, 0, 0, payload.length], 0)
+    frame.set(payload, 5)
+
+    let billingCalls = 0
+    let return429 = false
+    const service = new GrokSubscriptionService({
+      credentials: [authPath],
+      cacheTtlMs: 60_000,
+      now: () => nowMs,
+      fetch: async (url) => {
+        if (String(url).includes('/v1/settings')) return Response.json({ subscription_tier_display: 'SuperGrok' })
+        billingCalls += 1
+        if (return429) return new Response('', { status: 429, headers: { 'retry-after': '60' } })
+        return new Response(frame, { status: 200 })
+      },
+    })
+
+    const [first, concurrent] = await Promise.all([service.read(), service.read()])
+    assert.equal(billingCalls, 1)
+    assert.equal(first?.primary?.remainingPercent, 80)
+    assert.equal(concurrent, first)
+
+    // Subsequent read within TTL reuses cache without hitting Grok.
+    nowMs += 30_000
+    assert.equal(await service.read(), first)
+    assert.equal(billingCalls, 1)
+
+    // After TTL expires, 429 retains cached snapshot and blocks forced refreshes during backoff.
+    nowMs += 35_000
+    return429 = true
+    assert.equal(await service.read(), first)
+    assert.equal(billingCalls, 2)
+    nowMs += 10_000
+    assert.equal(await service.read({ refresh: true }), first)
+    assert.equal(billingCalls, 2)
+
+    // Switching account credentials clears backoff immediately.
+    return429 = false
+    writeFileSync(authPath, JSON.stringify({
+      'https://auth.x.ai::client-id': { key: 'grok-token-b', email: 'b@example.com' },
+    }))
+    const switched = await service.read()
+    assert.equal(billingCalls, 3)
+    assert.equal(switched?.accountName, 'b@example.com')
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('CodexSubscriptionService caches app-server responses, coalesces concurrent reads, and honors explicit refresh', async () => {
+  const prevBaseUrl = process.env.OPENAI_BASE_URL
+  delete process.env.OPENAI_BASE_URL
+  const tempHome = mkdtempSync(join(tmpdir(), 'codingns-codex-cache-'))
+  try {
+    let nowMs = 1_700_000_000_000
+    let spawnCount = 0
+    const service = new CodexSubscriptionService({
+      homeDirectory: tempHome,
+      binaries: ['codex'],
+      cacheTtlMs: 60_000,
+      now: () => nowMs,
+      spawnSync: (() => ({ status: 0, stdout: 'codex 0.160.0\n', stderr: '' })) as unknown as typeof import('node:child_process').spawnSync,
+      spawn: (() => {
+        spawnCount += 1
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        return {
+          stdout,
+          stderr,
+          stdin: {
+            write(data: string): void {
+              const request = JSON.parse(data) as { id?: number; method?: string }
+              if (typeof request.id !== 'number') return
+              const result = request.method === 'account/rateLimits/read'
+                ? {
+                    rateLimits: {
+                      planType: 'plus',
+                      primary: { usedPercent: 15, windowDurationMins: 300, resetsAt: 1_797_111_091 },
+                    },
+                  }
+                : request.method === 'account/read'
+                  ? { account: { email: 'codex@example.com', planType: 'plus' } }
+                  : {}
+              stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, result })}\n`)
+            },
+          },
+          kill() { stdout.end(); stderr.end(); return true },
+        }
+      }) as unknown as typeof import('node:child_process').spawn,
+    })
+
+    const [a, b] = await Promise.all([service.read('gpt-5'), service.read('gpt-5-mini')])
+    assert.equal(spawnCount, 1)
+    assert.equal(a?.primary?.remainingPercent, 85)
+    assert.equal(b?.primary?.remainingPercent, 85)
+
+    nowMs += 30_000
+    await service.read('gpt-5')
+    assert.equal(spawnCount, 1)
+
+    await service.read('gpt-5', { refresh: true })
+    assert.equal(spawnCount, 2)
+  } finally {
+    if (prevBaseUrl === undefined) delete process.env.OPENAI_BASE_URL
+    else process.env.OPENAI_BASE_URL = prevBaseUrl
+    rmSync(tempHome, { recursive: true, force: true })
+  }
 })
