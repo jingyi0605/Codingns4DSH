@@ -63,12 +63,26 @@ export function getOperationalIdentity(uid = 1000, gid = 1000): { uid?: number; 
   return {}
 }
 
-export function buildSessionEnv(session: DesktopSessionRuntime): NodeJS.ProcessEnv {
-  return {
+const PASSTHROUGH_PROXY_ENV_KEYS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+] as const
+
+export function buildSessionEnv(
+  session: DesktopSessionRuntime,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
     HOME: session.home,
     USER: 'box',
     LOGNAME: 'box',
-    LANG: process.env.LANG || 'C.UTF-8',
+    LANG: sourceEnv.LANG || 'C.UTF-8',
     PATH: '/usr/lib/cloud-computer/node/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     DISPLAY: `:${session.display}`,
     XDG_RUNTIME_DIR: session.runtimeDirectory,
@@ -86,6 +100,13 @@ export function buildSessionEnv(session: DesktopSessionRuntime): NodeJS.ProcessE
     CLOUD_COMPUTER_BROWSER_PROFILE: session.profileDirectory,
     CLOUD_COMPUTER_BROWSER_DEBUG_PORT: String(session.cdpPort),
   }
+  for (const key of PASSTHROUGH_PROXY_ENV_KEYS) {
+    const value = sourceEnv[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      env[key] = value
+    }
+  }
+  return env
 }
 
 async function waitForFile(filePath: string, timeoutMs: number): Promise<boolean> {
