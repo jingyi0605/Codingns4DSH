@@ -1,4 +1,3 @@
-import { homedir } from 'node:os'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { dirname, join } from 'node:path'
@@ -19,6 +18,7 @@ import {
   type CredentialStore,
   type HostCredentialRecord,
 } from './store.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 const MAX_CREDENTIALS = 256
 const MAX_FIELDS = 32
@@ -360,17 +360,17 @@ function normalizePageSize(value: number | undefined): number {
 }
 
 function defaultCredentialPath(): string {
-  const directory = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+  const directory = resolveStateDirectory()
   return join(directory, 'credentials.enc')
 }
 
 function defaultCredentialKeyPath(): string {
-  const directory = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+  const directory = resolveStateDirectory()
   return join(directory, 'credentials.key')
 }
 
 function defaultCredentialPasswordPath(): string {
-  const directory = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+  const directory = resolveStateDirectory()
   return join(directory, 'credentials.password')
 }
 

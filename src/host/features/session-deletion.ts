@@ -1,5 +1,3 @@
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { isCodingNsOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
 import { readService } from '../../dsh-capabilities/host/session-deletion-adapter.js'
 import type { FeatureModule } from '../../shared/contracts/feature.js'
@@ -13,6 +11,7 @@ import {
 import { SessionDeletionService } from '../session-deletion/service.js'
 import { removeCliSessionRecordFromFile, resolveCliSessionsFilePath } from '../cli-adapters/session-store.js'
 import type { CodingNsHostServices } from './types.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 export interface SessionDeletionFeatureOptions {
   readonly stateDirectory?: string
@@ -38,9 +37,7 @@ export function createSessionDeletionFeature(
     async start(context) {
       const host = context.services.dshContext
       const connection = readService(host, 'connection')
-      const stateDirectory = options.stateDirectory
-        ?? process.env.CODINGNS4DSH_STATE_DIR?.trim()
-        ?? join(homedir(), '.config', 'codingns4dsh')
+      const stateDirectory = resolveStateDirectory({ explicit: options.stateDirectory })
 
       const service = new SessionDeletionService({
         dshContext: host,

@@ -5,8 +5,6 @@
  * 资源释放由注册表负责，设置里的模块开关通过 watch 驱动 reconcile。入口本身
  * 只负责装配，不承载任何具体业务逻辑，因此新增模块不需要修改这个文件。
  */
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { FeatureRegistry } from '../features/registry.js'
 import { captureRestartFeatureStates, DEFAULT_SESSION_HANDLE_EVICTION_SETTINGS, enabledFeatureNames, type CodingNsSettings, type SessionHandleEvictionSettings } from '../shared/contracts/config.js'
@@ -243,7 +241,7 @@ export async function apply(ctx?: Context): Promise<void> {
     const credentialBroker = new CredentialBroker({ service: credentialService })
     // Track archive timestamps unconditionally on Host startup so sidebar archive views
     // and cleanup share one durable source without waiting for sessionPersistence capability probes.
-    const archiveTimestampsStateDir = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+    const archiveTimestampsStateDir = resolveStateDirectory()
     const archiveTimestamps = new ArchiveTimestampTracker({
       stateDirectory: archiveTimestampsStateDir,
       dshContext: hostCtx,
@@ -779,3 +777,4 @@ export {
   type PeerHostDiagnosticSink,
   type PeerHostDiagnosticSnapshot,
 } from './modules/peer-host/peer-host-diagnostics.js'
+import { resolveStateDirectory } from './state-directory.js'

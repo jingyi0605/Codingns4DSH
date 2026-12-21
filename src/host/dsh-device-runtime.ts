@@ -1,4 +1,4 @@
-import { homedir, hostname } from 'node:os'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { FeatureResourceScope } from '../shared/contracts/feature.js'
 import type {
@@ -24,6 +24,7 @@ import {
 } from './relay-tunnel-runtime.js'
 import type { DshGatewayFeature } from '../transport/dsh-gateway.js'
 import type { DshTransportDebugLogger } from '../transport/debug.js'
+import { resolveStateDirectory } from './state-directory.js'
 
 export interface DshHostDeviceRuntimeOptions {
   readonly controlClient: Pick<CodingNsControlApiClient, 'registerDshDevice' | 'listDshDevices' | 'heartbeatDshDevice' | 'createDshRelayTicket'>
@@ -197,7 +198,7 @@ function defaultDshCredentialPath(): string { return join(defaultStateDirectory(
 function defaultDtlsPath(): string { return join(defaultStateDirectory(), 'dtls-identity.json') }
 
 function defaultStateDirectory(): string {
-  return process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+  return resolveStateDirectory()
 }
 
 /** 只装饰远端列表展示值；Transport 握手仍使用原始 DSH 版本。 */

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { WorkspaceSessionControlAdapter } from '../../dsh-capabilities/host/workspace-session-control-adapter.js'
 import type { CodingNsHostServices } from '../features/types.js'
 import { WorkspaceMcpHandlerError as QueueError } from './file-handler.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 const MAX_SESSION_QUEUE = 100
 const MAX_PENDING = 256
@@ -379,7 +379,7 @@ export class WorkspaceMcpMessageQueue {
   }
 
   private get path(): string {
-    return this.options.filePath ?? join(process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh'), 'workspace-mcp-messages.json')
+    return this.options.filePath ?? join(resolveStateDirectory(), 'workspace-mcp-messages.json')
   }
 
   private async load(): Promise<void> {

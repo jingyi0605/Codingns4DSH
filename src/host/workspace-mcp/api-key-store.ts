@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { resolveStateDirectory } from '../state-directory.js'
 
 export interface WorkspaceMcpApiKeyStore {
   read(): Promise<string | null>
@@ -58,8 +58,7 @@ export function isWorkspaceMcpApiKey(value: unknown): value is string {
 }
 
 function defaultApiKeyPath(): string {
-  const configured = process.env.CODINGNS4DSH_STATE_DIR?.trim()
-  const stateDirectory = configured || join(homedir(), '.config', 'codingns4dsh')
+  const stateDirectory = resolveStateDirectory()
   return join(stateDirectory, 'workspace-mcp-api-key')
 }
 

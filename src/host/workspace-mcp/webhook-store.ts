@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { resolveStateDirectory } from '../state-directory.js'
 
 export type WorkspaceMcpWebhookEventType =
   | 'session.completed'
@@ -323,8 +323,7 @@ export class FileWorkspaceMcpWebhookStore {
 }
 
 function defaultWebhookStorePath(): string {
-  const configured = process.env.CODINGNS4DSH_STATE_DIR?.trim()
-  const stateDirectory = configured || join(homedir(), '.config', 'codingns4dsh')
+  const stateDirectory = resolveStateDirectory()
   return join(stateDirectory, 'workspace-mcp-webhooks.json')
 }
 

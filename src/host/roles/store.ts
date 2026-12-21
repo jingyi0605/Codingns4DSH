@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, watch, type FSWatcher } from 'node:fs'
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   BUILTIN_ROLE_AVATAR_IDS,
@@ -23,6 +22,7 @@ import {
 } from '../../shared/contracts/agent-role.js'
 import { parseRoleMarkdown, stringifyRoleMarkdown } from './frontmatter.js'
 import { sanitizeRoleAvatarSvg } from './svg-sanitizer.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 const INITIALIZED_MARKER = '.initialized.json'
 const ROLES_DIR_NAME = 'roles'
@@ -125,11 +125,7 @@ export interface StoredCustomAvatar {
 }
 
 export function resolveCodingNsRoleStateDir(explicitStateDir?: string): string {
-  const explicit = explicitStateDir?.trim()
-  if (explicit) return explicit
-  const envDir = process.env.CODINGNS4DSH_STATE_DIR?.trim()
-  if (envDir) return envDir
-  return join(homedir(), '.config', 'codingns4dsh')
+  return resolveStateDirectory({ explicit: explicitStateDir })
 }
 
 export class RoleStore {

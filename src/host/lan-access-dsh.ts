@@ -2,7 +2,6 @@ import { connect, createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { PassThrough, Transform, type TransformCallback } from 'node:stream'
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { homedir } from 'node:os'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { CodingNsSettings, LanAccessDshLoginSettings, LanAccessDshPwaSettings, LanAccessDshSettings, LoginProtectionScopes } from '../shared/contracts/config.js'
@@ -14,6 +13,7 @@ import type { DshHostSettingsScope } from '../dsh-capabilities/host/config-forms
 import { createLoginAttemptContext, LoginAttemptGuard, type LoginAttemptContext } from './login-attempt-guard.js'
 import { hostBrowserText, resolveAcceptLanguageLocale, resolveHostPushLocale, type HostLocale } from './browser-text.js'
 import { isPeerHostHttpRoute } from '../shared/peer-host-http-routes.js'
+import { resolveStateDirectory } from './state-directory.js'
 
 export interface LanAccessDshStream {
   pipe(destination: LanAccessDshStream): LanAccessDshStream
@@ -145,8 +145,7 @@ export class FileLanAccessDshLoginStore implements LanAccessDshLoginStore {
 }
 
 function defaultStateDir(): string {
-  const configured = process.env.CODINGNS4DSH_STATE_DIR?.trim()
-  return configured === undefined || configured === '' ? join(homedir(), '.config', 'codingns4dsh') : configured
+  return resolveStateDirectory()
 }
 
 const LISTEN_HOSTS = new Set(['127.0.0.1', '0.0.0.0', '::1', '::'])

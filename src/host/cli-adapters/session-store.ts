@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import { extractDelegationTitle } from '../../shared/delegation-instruction.js'
@@ -22,6 +21,7 @@ import { isCredentialReference, type CredentialReference } from '../../shared/co
 import { isValidRoleSlug, parseSessionRoleSnapshot, sameRoleSnapshot, type SessionRoleSnapshot } from '../../shared/contracts/agent-role.js'
 import { inspectLegacySessionAdapter, type LegacySessionAdapterEvidence } from './legacy-session-adapter.js'
 import { readLegacyImportedSessionRecords } from './legacy-session-settings.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 const DEFAULT_PERSIST_DEBOUNCE_MS = 200
 const MAX_SESSION_TITLE_CHARS = 240
@@ -46,8 +46,7 @@ export interface CodingNsCliSessionStoreOptions {
 }
 
 export function resolveCliSessionsFilePath(stateDirectory?: string): string {
-  const configured = stateDirectory?.trim() || process.env.CODINGNS4DSH_STATE_DIR?.trim()
-  const baseDirectory = configured && configured !== '' ? configured : join(homedir(), '.config', 'codingns4dsh')
+  const baseDirectory = resolveStateDirectory({ explicit: stateDirectory })
   return join(baseDirectory, CLI_SESSIONS_FILENAME)
 }
 

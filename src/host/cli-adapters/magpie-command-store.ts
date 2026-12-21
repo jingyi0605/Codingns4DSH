@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { normalizeCustomCommand } from './magpie-detection.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 export interface MagpieCommandStore {
   read(): Promise<string | null>
@@ -12,7 +12,7 @@ export interface MagpieCommandStore {
 /** Host-local state, never exported through settings or copied to PeerHosts. */
 export class FileMagpieCommandStore implements MagpieCommandStore {
   constructor(private readonly filePath = join(
-    process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh'),
+    resolveStateDirectory(),
     'magpie-command',
   )) {}
 

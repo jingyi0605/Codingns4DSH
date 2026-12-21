@@ -1,4 +1,3 @@
-import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { isCodingNsOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
 import {
@@ -28,6 +27,7 @@ import {
 } from '../modules/cloud-computer/store.js'
 import { CodingNsRpcError } from '../rpc-table.js'
 import type { CodingNsHostServices } from './types.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 export interface CloudComputerFeatureOptions {
   readonly stateDirectory?: string
@@ -54,10 +54,7 @@ export function createCloudComputerFeature(
       runtime: 'host',
     },
     async start(context) {
-      const stateDirectory =
-        options.stateDirectory ??
-        process.env.CODINGNS4DSH_STATE_DIR?.trim() ??
-        join(homedir(), '.config', 'codingns4dsh')
+      const stateDirectory = resolveStateDirectory({ explicit: options.stateDirectory })
       const encryptionKey =
         options.encryptionKey ??
         (await loadCloudComputerKey(join(stateDirectory, 'cloud-computer-key.bin')))

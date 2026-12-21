@@ -7,8 +7,8 @@
  */
 import { createCipheriv, createECDH, createHmac, createPrivateKey, hkdfSync, randomBytes, sign } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { resolveStateDirectory } from '../../state-directory.js'
 
 export interface PwaPushSubscriptionInput {
   readonly endpoint: string
@@ -46,7 +46,7 @@ export interface PwaPushSendResult {
 }
 
 export interface PwaPushServiceOptions {
-  /** 状态目录，默认 `~/.config/codingns4dsh`。 */
+  /** 状态目录；缺省按 `state-directory.ts` 的规则解析。 */
   readonly stateDir?: string
   readonly fetchImpl?: typeof fetch
   /** VAPID subject（JWT sub），默认 mailto 指向本机。 */
@@ -67,8 +67,7 @@ export class PwaPushService {
   private vapidCache: PwaPushVapidKeys | null = null
 
   constructor(options: PwaPushServiceOptions = {}) {
-    const configured = process.env.CODINGNS4DSH_STATE_DIR?.trim()
-    this.stateDir = options.stateDir ?? (configured === undefined || configured === '' ? join(homedir(), '.config', 'codingns4dsh') : configured)
+    this.stateDir = resolveStateDirectory({ explicit: options.stateDir })
     this.fetchImpl = options.fetchImpl ?? fetch
     this.subject = options.subject ?? 'mailto:codingns4dsh@localhost'
     this.now = options.now ?? (() => Date.now())

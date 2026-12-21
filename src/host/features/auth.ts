@@ -1,5 +1,4 @@
 import type { FeatureModule } from '../../shared/contracts/feature.js'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { HostBindRequest, LoginByEmailRequest } from '../../shared/contracts/auth.js'
 import { CodingNsAuthSession } from '../auth-session.js'
@@ -14,6 +13,7 @@ import { createDshRpcGatewayFeature } from '../dsh-gateway-feature.js'
 import { createLocalDshWebRuntimeProvider, createRemoteWebRuntimeFeature } from '../remote-web-runtime.js'
 import { DSH_VERSION } from '../../shared/contracts/version.js'
 import { FileLanAccessDshLoginStore, verifyLoginProtectionSession } from '../lan-access-dsh.js'
+import { resolveStateDirectory } from '../state-directory.js'
 
 /** 未登录时的稳定快照；Client 首次读取 `auth/snapshot` 会拿到它。 */
 const LOGGED_OUT_SNAPSHOT = {
@@ -44,7 +44,7 @@ export function createAuthFeature(): FeatureModule<CodingNsHostServices> {
       runtime: 'host',
     },
     start(context) {
-      const stateDirectory = process.env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+      const stateDirectory = resolveStateDirectory()
       const credentials = new FileCodingNsCredentialStore(join(stateDirectory, 'codingns-credentials.json'))
       const dshCredentials = new FileDshDeviceCredentialStore(join(stateDirectory, 'device-credential.json'))
       const dtlsIdentity = new FileHostDtlsIdentityStore(join(stateDirectory, 'dtls-identity.json'))

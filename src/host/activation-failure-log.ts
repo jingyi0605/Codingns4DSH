@@ -1,9 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { CODINGNS_VERSION } from '../shared/contracts/version.js'
 import { debugWarn } from '../shared/debug.js'
+import { resolveStateDirectory } from './state-directory.js'
 
 /**
  * 把组件启动失败的原因写进状态目录。
@@ -70,9 +70,9 @@ export interface ActivationFailureLogOptions {
   readonly write?: (record: ActivationLogRecord) => Promise<void>
 }
 
-/** 默认日志路径：`$CODINGNS4DSH_STATE_DIR/logs/`，未设置时用 `~/.config/codingns4dsh/logs/`。 */
+/** 默认日志路径：`<状态目录>/logs/`，状态目录规则见 `state-directory.ts`。 */
 export function resolveActivationLogPath(env: NodeJS.ProcessEnv = process.env): string {
-  const stateDirectory = env.CODINGNS4DSH_STATE_DIR?.trim() || join(homedir(), '.config', 'codingns4dsh')
+  const stateDirectory = resolveStateDirectory({ env })
   return join(stateDirectory, 'logs', ACTIVATION_LOG_FILENAME)
 }
 
