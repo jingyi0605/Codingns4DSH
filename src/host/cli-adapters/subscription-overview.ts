@@ -9,7 +9,7 @@ import {
   type CliSubscriptionUsage,
 } from '../../shared/contracts/subscription.js'
 
-const DEFAULT_CACHE_TTL_MS = 15_000
+const DEFAULT_CACHE_TTL_MS = 60_000
 
 const ADAPTER_OVERVIEW_ORDER: readonly string[] = [
   'codex',
@@ -36,7 +36,7 @@ export type SubscriptionOverviewCandidate = CliSubscriptionOverviewCandidate
 export interface SubscriptionOverviewServiceOptions {
   readonly readCatalog: () => Promise<readonly CodingNsCliAdapterDescriptor[]>
   readonly readSubscription: (adapterId: string, options?: { readonly refresh?: boolean }) => Promise<CliSubscriptionUsage | null>
-  readonly cacheTtlMs?: number
+  readonly cacheTtlMs?: number | (() => number)
   readonly now?: () => number
 }
 
@@ -60,7 +60,7 @@ interface AdapterInFlightRecord {
 export class SubscriptionOverviewService {
   private readonly readCatalog: () => Promise<readonly CodingNsCliAdapterDescriptor[]>
   private readonly readSubscription: (adapterId: string, options?: { readonly refresh?: boolean }) => Promise<CliSubscriptionUsage | null>
-  private readonly cacheTtlMs: number
+  private readonly resolveCacheTtlMs: () => number
   private readonly now: () => number
   private readonly adapterCache = new Map<string, AdapterCacheRecord>()
   private readonly adapterInFlight = new Map<string, AdapterInFlightRecord>()
@@ -68,7 +68,10 @@ export class SubscriptionOverviewService {
   constructor(options: SubscriptionOverviewServiceOptions) {
     this.readCatalog = options.readCatalog
     this.readSubscription = options.readSubscription
-    this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+    const configuredTtl = options.cacheTtlMs
+    this.resolveCacheTtlMs = typeof configuredTtl === 'function'
+      ? configuredTtl
+      : () => configuredTtl ?? DEFAULT_CACHE_TTL_MS
     this.now = options.now ?? Date.now
   }
 
@@ -159,7 +162,7 @@ export class SubscriptionOverviewService {
       // errors as well, so caching 'empty' would prolong rate-limit recovery.
       if (result.status === 'ok') {
         this.adapterCache.set(adapterId, {
-          expiresAt: nowMs + Math.max(0, this.cacheTtlMs),
+          expiresAt: nowMs + Math.max(0, this.resolveCacheTtlMs()),
           result,
         })
       }

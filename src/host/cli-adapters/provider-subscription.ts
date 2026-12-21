@@ -76,7 +76,7 @@ export class ProviderSubscriptionService {
     // Grok Build 的 OAuth 登录代表官方 SuperGrok 订阅，即使本机同时保留了
     // GROK_BASE_URL/XAI_BASE_URL 之类的自定义上游配置，也必须先展示官方订阅窗口。
     // 否则自定义上游只要能返回余额，就会在官方读取器执行前截获结果。
-    if (adapterId === 'grok') return this.readGrokFirst(providerId)
+    if (adapterId === 'grok') return this.readGrokFirst(providerId, options)
     if (adapterId === 'codex' || adapterId === 'claude-code' || adapterId === 'opencode' || adapterId === 'command-code' || adapterId === 'codebuddy' || adapterId === 'workbuddy') {
       return this.readSub2ApiFirst(adapterId, providerId, modelId, options)
     }
@@ -121,20 +121,20 @@ export class ProviderSubscriptionService {
     // 统一分类后只调用一个读取器；已分类来源临时失败时不切换协议。
     const customUpstream = await this.readCustomUpstream(adapterId, providerId)
     if (customUpstream !== null) return customUpstream.usage
-    if (adapterId === 'codex') return this.codex.read(modelId).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'openai-codex' }), ''))
+    if (adapterId === 'codex') return this.codex.read(modelId, options).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'openai-codex' }), ''))
     if (adapterId === 'claude-code') return this.claudeCode.read(options).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'anthropic' }), ''))
-    if (adapterId === 'grok') return this.grok.read().then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'xai' }), ''))
+    if (adapterId === 'grok') return this.grok.read(options).then((usage) => usage === null ? null : withProvider(usage, identifyModelProvider({ name: 'xai' }), ''))
     if (adapterId === 'command-code') return this.commandCode?.read() ?? null
     if (adapterId === 'codebuddy' || adapterId === 'workbuddy') return this.codebuddy.read(adapterId)
     return null
   }
 
-  private async readGrokFirst(providerId?: string): Promise<CliSubscriptionUsage | null> {
+  private async readGrokFirst(providerId?: string, options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
     // R4 按来源域名识别，不能先被本机 Grok OAuth 读取器短路；其它自定义来源仍保持
     // 官方 Grok 订阅优先，避免自定义余额覆盖 SuperGrok 订阅。
     const r4Source = this.resolveR4Source('grok', providerId)
     if (r4Source !== undefined) return this.r4.read(r4Source)
-    const official = await this.grok.read()
+    const official = await this.grok.read(options)
     if (official !== null) return withProvider(official, identifyModelProvider({ name: 'xai' }), '')
     return (await this.readCustomUpstream('grok', providerId))?.usage ?? null
   }
@@ -453,6 +453,16 @@ export interface CodexSubscriptionOptions {
   readonly spawnSync?: typeof spawnSync
   readonly spawn?: typeof spawn
   readonly timeoutMs?: number
+  readonly cacheTtlMs?: number
+  readonly now?: () => number
+}
+
+const CODEX_USAGE_CACHE_TTL_MS = 60_000
+
+interface CodexRawSnapshot {
+  readonly rateLimitsResult: unknown
+  readonly accountResult: unknown
+  readonly freshUntil: number
 }
 
 export class CodexSubscriptionService implements SubscriptionReader {
@@ -461,7 +471,11 @@ export class CodexSubscriptionService implements SubscriptionReader {
   private readonly runSpawn: typeof spawn
   private readonly timeoutMs: number
   private readonly homeDirectory: string
+  private readonly cacheTtlMs: number
+  private readonly now: () => number
   private command: string | null = null
+  private cached: CodexRawSnapshot | null = null
+  private pending: Promise<CodexRawSnapshot | null> | null = null
 
   constructor(options: CodexSubscriptionOptions = {}) {
     this.binaries = options.binaries ?? ['codex']
@@ -469,10 +483,34 @@ export class CodexSubscriptionService implements SubscriptionReader {
     this.runSpawn = options.spawn ?? spawn
     this.timeoutMs = options.timeoutMs ?? 8_000
     this.homeDirectory = options.homeDirectory ?? (process.env.CODEX_HOME ?? join(homedir(), '.codex'))
+    this.cacheTtlMs = options.cacheTtlMs ?? CODEX_USAGE_CACHE_TTL_MS
+    this.now = options.now ?? Date.now
   }
 
-  async read(modelId?: string): Promise<CliSubscriptionUsage | null> {
-    if (hasThirdPartyCodexConfig(this.homeDirectory)) return null
+  async read(modelId?: string, options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
+    if (hasThirdPartyCodexConfig(this.homeDirectory)) {
+      this.cached = null
+      return null
+    }
+    const nowMs = this.now()
+    if (options?.refresh !== true && this.cached !== null && nowMs < this.cached.freshUntil) {
+      return this.formatSnapshot(this.cached, modelId)
+    }
+    if (this.pending !== null) {
+      const shared = await this.pending
+      return shared === null ? null : this.formatSnapshot(shared, modelId)
+    }
+    const request = this.fetchRawSnapshot()
+    this.pending = request
+    try {
+      const snapshot = await request
+      return snapshot === null ? null : this.formatSnapshot(snapshot, modelId)
+    } finally {
+      if (this.pending === request) this.pending = null
+    }
+  }
+
+  private async fetchRawSnapshot(): Promise<CodexRawSnapshot | null> {
     try {
       this.command ??= (await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync })).command
       if (this.command === null) return null
@@ -482,18 +520,18 @@ export class CodexSubscriptionService implements SubscriptionReader {
       try {
         await rpc.request('initialize', { clientInfo: { name: 'codingns4dsh', version: '0.1.1' }, capabilities: {} }, { signal: controller.signal })
         rpc.notify('initialized', {})
-        const [result, accountResult] = await Promise.all([
+        const [rateLimitsResult, accountResult] = await Promise.all([
           rpc.request('account/rateLimits/read', {}, { signal: controller.signal }),
           rpc.request('account/read', {}, { signal: controller.signal }).catch(() => null),
         ])
-        const snapshot = normalizeCodexSnapshot(result, modelId)
-        if (snapshot === null) return null
-        const account = extractCodexAccountIdentity(accountResult)
-        return {
-          ...snapshot,
-          planType: snapshot.planType ?? account.planType,
-          ...(account.accountName === null ? {} : { accountName: account.accountName }),
+        if (normalizeCodexSnapshot(rateLimitsResult, undefined) === null) return null
+        const raw: CodexRawSnapshot = {
+          rateLimitsResult,
+          accountResult,
+          freshUntil: this.now() + Math.max(0, this.cacheTtlMs),
         }
+        this.cached = raw
+        return raw
       } finally {
         clearTimeout(timer)
         rpc.dispose()
@@ -503,9 +541,21 @@ export class CodexSubscriptionService implements SubscriptionReader {
     }
   }
 
+  private formatSnapshot(raw: CodexRawSnapshot, modelId?: string): CliSubscriptionUsage | null {
+    const snapshot = normalizeCodexSnapshot(raw.rateLimitsResult, modelId)
+    if (snapshot === null) return null
+    const account = extractCodexAccountIdentity(raw.accountResult)
+    return {
+      ...snapshot,
+      planType: snapshot.planType ?? account.planType,
+      ...(account.accountName === null ? {} : { accountName: account.accountName }),
+    }
+  }
+
   /** 消耗一次 Codex 官方重置券；凭据始终留在 Codex 侧，Host 只中转协议结果。 */
   async reset(): Promise<CliSubscriptionResetResult> {
     if (hasThirdPartyCodexConfig(this.homeDirectory)) throw new Error('Codex 使用第三方配置，无法重置官方订阅')
+    this.cached = null
     this.command ??= (await detectBinary({ binaries: this.binaries, spawnSync: this.runSpawnSync })).command
     if (this.command === null) throw new Error('未找到 Codex CLI，无法重置订阅')
     const rpc = new JsonRpcProcess({ command: this.command, args: ['app-server'], spawn: this.runSpawn })
@@ -553,6 +603,7 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
   private readonly cacheTtlMs: number
   private readonly now: () => number
   private cached: { readonly usage: CliSubscriptionUsage; readonly freshUntil: number; readonly authFingerprint: string } | null = null
+  private pending: { readonly authFingerprint: string; readonly promise: Promise<CliSubscriptionUsage | null> } | null = null
   private backoffUntil = 0
   private backoffFingerprint: string | null = null
 
@@ -613,12 +664,31 @@ export class ClaudeCodeSubscriptionService implements SubscriptionReader {
       this.backoffFingerprint = null
     }
     const nowMs = this.now()
-    if (options?.refresh !== true && this.cached !== null && (nowMs < this.cached.freshUntil || nowMs < this.backoffUntil)) {
+    // Active 429/5xx rate-limit backoff for the same account must never be bypassed by refresh: true.
+    if (nowMs < this.backoffUntil) {
+      return this.cached?.usage ?? null
+    }
+    if (options?.refresh !== true && this.cached !== null && nowMs < this.cached.freshUntil) {
       return this.cached.usage
     }
-    if (options?.refresh !== true && nowMs < this.backoffUntil) {
-      return null
+    if (this.pending !== null && this.pending.authFingerprint === authFingerprint) {
+      return this.pending.promise
     }
+    const request = this.fetchUsage(token, oauth, accountName, authFingerprint)
+    this.pending = { authFingerprint, promise: request }
+    try {
+      return await request
+    } finally {
+      if (this.pending?.promise === request) this.pending = null
+    }
+  }
+
+  private async fetchUsage(
+    token: string,
+    oauth: Record<string, any> | null,
+    accountName: string | null,
+    authFingerprint: string,
+  ): Promise<CliSubscriptionUsage | null> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -769,8 +839,11 @@ export interface GrokSubscriptionOptions {
   readonly fetch?: FetchLike
   readonly timeoutMs?: number
   readonly credentials?: readonly string[]
+  readonly cacheTtlMs?: number
+  readonly now?: () => number
 }
 
+const GROK_USAGE_CACHE_TTL_MS = 60_000
 const GROK_BILLING_ENDPOINT = 'https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig'
 const GROK_SETTINGS_ENDPOINT = 'https://cli-chat-proxy.grok.com/v1/settings'
 const GROK_OIDC_SCOPE_PREFIX = 'https://auth.x.ai::'
@@ -788,16 +861,64 @@ export class GrokSubscriptionService implements SubscriptionReader {
   private readonly request: FetchLike
   private readonly timeoutMs: number
   private readonly credentialPaths: readonly string[]
+  private readonly cacheTtlMs: number
+  private readonly now: () => number
+  private cached: { readonly usage: CliSubscriptionUsage; readonly freshUntil: number; readonly authFingerprint: string } | null = null
+  private pending: { readonly authFingerprint: string; readonly promise: Promise<CliSubscriptionUsage | null> } | null = null
+  private backoffUntil = 0
+  private backoffFingerprint: string | null = null
 
   constructor(options: GrokSubscriptionOptions = {}) {
     this.request = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? 15_000
     this.credentialPaths = options.credentials ?? defaultGrokCredentialPaths()
+    this.cacheTtlMs = options.cacheTtlMs ?? GROK_USAGE_CACHE_TTL_MS
+    this.now = options.now ?? Date.now
   }
 
-  async read(): Promise<CliSubscriptionUsage | null> {
+  async read(options?: SubscriptionReadOptions): Promise<CliSubscriptionUsage | null> {
     const credentials = this.readCredentials()
-    if (credentials === null) return null
+    if (credentials === null) {
+      this.cached = null
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
+      return null
+    }
+    const authFingerprint = createHash('sha256')
+      .update(credentials.token)
+      .update('\0')
+      .update(credentials.accountName ?? '')
+      .digest('hex')
+    if (this.cached !== null && this.cached.authFingerprint !== authFingerprint) {
+      this.cached = null
+    }
+    if (this.backoffFingerprint !== null && this.backoffFingerprint !== authFingerprint) {
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
+    }
+    const nowMs = this.now()
+    if (nowMs < this.backoffUntil) {
+      return this.cached?.usage ?? null
+    }
+    if (options?.refresh !== true && this.cached !== null && nowMs < this.cached.freshUntil) {
+      return this.cached.usage
+    }
+    if (this.pending !== null && this.pending.authFingerprint === authFingerprint) {
+      return this.pending.promise
+    }
+    const request = this.fetchUsage(credentials, authFingerprint)
+    this.pending = { authFingerprint, promise: request }
+    try {
+      return await request
+    } finally {
+      if (this.pending?.promise === request) this.pending = null
+    }
+  }
+
+  private async fetchUsage(
+    credentials: GrokAuthCredentials,
+    authFingerprint: string,
+  ): Promise<CliSubscriptionUsage | null> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -816,19 +937,33 @@ export class GrokSubscriptionService implements SubscriptionReader {
         body: new Uint8Array(5),
         signal: controller.signal,
       })
-      // 鉴权失败与其他 HTTP 错误都不展示陈旧数据；令牌过期时由 Grok CLI 重新登录后恢复。
-      if (!response.ok) return null
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          this.cached = null
+          this.backoffUntil = 0
+          this.backoffFingerprint = null
+          return null
+        }
+        if (response.status === 429 || response.status >= 500) {
+          this.backoffUntil = this.now() + parseRetryAfterMs(response.headers?.get?.('retry-after'))
+          this.backoffFingerprint = authFingerprint
+          return this.cached?.usage ?? null
+        }
+        // 鉴权失败与其他 HTTP 错误都不展示陈旧数据；令牌过期时由 Grok CLI 重新登录后恢复。
+        return null
+      }
       const headerStatus = numberValue(response.headers.get('grpc-status') ?? undefined)
       if (headerStatus !== null && headerStatus !== 0) return null
       const raw = new Uint8Array(await response.arrayBuffer())
       const trailerStatus = numberValue(grpcWebTrailerFields(raw)['grpc-status'])
       if (trailerStatus !== null && trailerStatus !== 0) return null
-      const nowSecs = Math.floor(Date.now() / 1000)
+      const nowMs = this.now()
+      const nowSecs = Math.floor(nowMs / 1000)
       const snapshot = parseGrokBillingPayload(raw, nowSecs)
       if (snapshot === null) return null
       const usedPercent = clamp(snapshot.usedPercent)
       const planType = await this.readPlanType(credentials.token, credentials.isOidc)
-      return {
+      const usage: CliSubscriptionUsage = {
         authenticated: true,
         planType,
         primary: { usedPercent, remainingPercent: 100 - usedPercent, windowDurationMins: grokWindowDurationMins(snapshot.resetsAt, nowSecs), resetsAt: snapshot.resetsAt },
@@ -836,11 +971,19 @@ export class GrokSubscriptionService implements SubscriptionReader {
         monthly: null,
         rateLimitReachedType: null,
         resetCredits: null,
-        capturedAt: new Date().toISOString(),
+        capturedAt: new Date(nowMs).toISOString(),
         ...(credentials.accountName === null ? {} : { accountName: credentials.accountName }),
       }
+      this.backoffUntil = 0
+      this.backoffFingerprint = null
+      this.cached = {
+        usage,
+        freshUntil: this.now() + Math.max(0, this.cacheTtlMs),
+        authFingerprint,
+      }
+      return usage
     } catch {
-      return null
+      return this.cached?.usage ?? null
     } finally {
       clearTimeout(timer)
     }

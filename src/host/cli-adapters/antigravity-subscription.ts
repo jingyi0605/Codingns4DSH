@@ -81,6 +81,7 @@ export class AntigravitySubscriptionService {
   private observedPlanType: string | null = null
   private observedPlanAt = 0
   private nextReadAt = 0
+  private policyRefusalUntil = 0
   private failures = 0
 
   constructor(options: AntigravitySubscriptionOptions = {}) {
@@ -135,6 +136,9 @@ export class AntigravitySubscriptionService {
       return snapshot === null || this.lifetime.signal.aborted ? null : this.buildUsage(snapshot, options.modelId)
     }
     const nowMs = this.now()
+    if (nowMs < this.policyRefusalUntil) {
+      return null
+    }
     if (options.refresh !== true && nowMs < this.nextReadAt && !hasExpiredExhaustedWindow(this.cached, nowMs)) {
       return this.cached === null ? null : this.buildUsage(this.cached, options.modelId)
     }
@@ -191,6 +195,10 @@ export class AntigravitySubscriptionService {
       const result = await this.runUsageCommand(command, directory, env, logFile)
       if (this.lifetime.signal.aborted) return null
       // Refusals win even if a partial quota table was printed before the error.
+      if (isAntigravityPolicyRefusal(result.stdout, result.stderr)) {
+        this.policyRefusalUntil = this.now() + MAX_BACKOFF_MS
+        return this.fail(MAX_BACKOFF_MS)
+      }
       if (isAntigravityUsageRefusal(result.stdout, result.stderr)) return this.fail(MAX_BACKOFF_MS)
       if (result.timedOut) return this.fail(TIMEOUT_BACKOFF_MS)
       if (result.code !== 0) return this.fail()
@@ -314,13 +322,23 @@ function hasExpiredExhaustedWindow(snapshot: QuotaSnapshot | null, nowMs: number
     window.remainingFraction <= 0 && window.resetsAt !== null && window.resetsAt * 1000 <= nowMs))
 }
 
-function isAntigravityUsageRefusal(stdout: string, stderr: string): boolean {
+function extractAntigravityDiagnosticOutput(stdout: string, stderr: string): string {
   let diagnostic = stdout
   try {
     const report = recordValue(JSON.parse(stdout))
     diagnostic = JSON.stringify([report?.error, report?.response])
   } catch { /* Legacy text includes CLI diagnostics alongside the quota table. */ }
-  const output = `${diagnostic}\n${stderr}`
+  return `${diagnostic}\n${stderr}`
+}
+
+/** Policy/TOS/403 refusals enforce a hard cooldown that cannot be bypassed by forced refreshes. */
+function isAntigravityPolicyRefusal(stdout: string, stderr: string): boolean {
+  const output = extractAntigravityDiagnosticOutput(stdout, stderr)
+  return /\b403\b|terms of service|TOS[_ -]VIOLATION|verification required|verify your account|需要验证/iu.test(output)
+}
+
+function isAntigravityUsageRefusal(stdout: string, stderr: string): boolean {
+  const output = extractAntigravityDiagnosticOutput(stdout, stderr)
   return /\b403\b|terms of service|TOS[_ -]VIOLATION|verification required|verify your account|not (?:logged|signed) in|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|invalid_grant|未登录|需要验证/iu.test(output)
 }
 

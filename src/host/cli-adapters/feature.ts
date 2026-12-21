@@ -191,6 +191,10 @@ export function createCliAdaptersFeature(options: {
           return pending.length === 0 ? catalog : registry.catalogForUse(pending)
         },
         readSubscription: (adapterId, readOptions) => subscriptions.read(adapterId, undefined, undefined, readOptions),
+        cacheTtlMs: () => {
+          const mins = normalizeSubscriptionUsageSettings(context.services.settings?.get()?.subscriptionUsage).refreshIntervalMins
+          return mins > 0 ? Math.max(30_000, mins * 60_000 - 15_000) : 60_000
+        },
       })
       const magpieCommandStore = options.magpieCommandStore ?? new FileMagpieCommandStore()
       let savedMagpieCommand: string | null = null
