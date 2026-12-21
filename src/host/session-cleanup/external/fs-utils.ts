@@ -10,6 +10,65 @@ import { isEnoent } from '../../session-deletion/target-locator.js'
 export const DEFAULT_ACTIVE_WINDOW_MS = 60_000
 const SAFE_PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,255}$/u
 
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve)
+  })
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const code = (error as { code?: unknown; errcode?: unknown }).code
+  const errcode = (error as { errcode?: unknown }).errcode
+  const message = error instanceof Error ? error.message : String(error)
+  return (
+    code === 'ERR_SQLITE_ERROR'
+    && (errcode === 5 || errcode === 6 || /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/iu.test(message))
+  ) || /SQLITE_BUSY|database is locked/iu.test(message)
+}
+
+/**
+ * Execute a short synchronous SQLite operation with `PRAGMA busy_timeout = 0` and
+ * non-blocking async backoff retries on `SQLITE_BUSY`, so lock contention never
+ * freezes the Node.js main thread.
+ */
+export async function runSqliteWithAsyncBusyRetry<T>(
+  operation: () => T,
+  signal?: AbortSignal,
+  maxWaitMs = 5_000,
+): Promise<T> {
+  const deadline = Date.now() + maxWaitMs
+  let delayMs = 25
+  for (;;) {
+    signal?.throwIfAborted()
+    try {
+      const result = operation()
+      await yieldToEventLoop()
+      return result
+    } catch (error) {
+      if (!isSqliteBusyError(error) || Date.now() >= deadline) throw error
+      const remaining = Math.max(1, deadline - Date.now())
+      await sleepAbortable(Math.min(delayMs, remaining), signal)
+      delayMs = Math.min(250, delayMs * 2)
+    }
+  }
+}
+
 export function isSafeProviderSessionId(id: string): boolean {
   const trimmed = id.trim()
   return (
@@ -77,7 +136,7 @@ export async function measurePathBytes(targetPath: string): Promise<number> {
   return total
 }
 
-/** Walk a directory tree without following symlinks. */
+/** Walk a directory tree without following symlinks, yielding periodically to keep the event loop responsive. */
 export async function walkSafeEntries(
   root: string,
   maxDepth: number,
@@ -88,6 +147,7 @@ export async function walkSafeEntries(
   if (rootStat === undefined || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return []
   const found: Array<{ readonly path: string; readonly entry: Dirent }> = []
   const queue: Array<{ readonly dir: string; readonly depth: number }> = [{ dir: root, depth: 0 }]
+  let inspectedCount = 0
   while (queue.length > 0) {
     signal?.throwIfAborted()
     const current = queue.shift()!
@@ -99,6 +159,11 @@ export async function walkSafeEntries(
       throw error
     }
     for (const entry of entries) {
+      inspectedCount += 1
+      if ((inspectedCount & 63) === 0) {
+        await yieldToEventLoop()
+        signal?.throwIfAborted()
+      }
       const fullPath = join(current.dir, entry.name)
       const st = await lstatIfExists(fullPath)
       if (st === undefined || st.isSymbolicLink()) continue

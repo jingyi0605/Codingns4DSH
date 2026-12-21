@@ -287,16 +287,20 @@ export const cursorCliCleanupHandler = createFileTrashHandler({
     const id = target.providerSessionId
     const chatsRoot = env.cursorChatsRoot ?? join(env.homeDir ?? homedir(), '.cursor', 'chats')
     const candidates: string[] = []
+    let foundViaRef = false
     if (target.rawStoreRef) {
       const refStat = await lstatIfExists(target.rawStoreRef)
       if (refStat !== undefined && !refStat.isSymbolicLink() && isInsideDirectory(chatsRoot, target.rawStoreRef)) {
         candidates.push(refStat.isDirectory() ? target.rawStoreRef : dirname(target.rawStoreRef))
+        foundViaRef = true
       }
     }
-    const entries = await walkSafeEntries(chatsRoot, 3, signal)
-    for (const { path, entry } of entries) {
-      if (entry.isDirectory() && entry.name === id) {
-        candidates.push(path)
+    if (!foundViaRef) {
+      const entries = await walkSafeEntries(chatsRoot, 3, signal)
+      for (const { path, entry } of entries) {
+        if (entry.isDirectory() && entry.name === id) {
+          candidates.push(path)
+        }
       }
     }
     const resolved = await normalizeDistinctSafePaths(candidates)

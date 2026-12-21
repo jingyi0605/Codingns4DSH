@@ -16,6 +16,7 @@ import {
   movePathsToTrashWithRollback,
   normalizeDistinctSafePaths,
   restorePathsFromTrashWithRollback,
+  runSqliteWithAsyncBusyRetry,
   walkSafeEntries,
 } from './fs-utils.js'
 import type {
@@ -46,18 +47,24 @@ async function discoverGrokSessionDirs(
   const sessionsRoot = join(resolveGrokHome(env), 'sessions')
   const candidates: string[] = []
 
+  let foundViaRef = false
   if (target.rawStoreRef) {
     const st = await lstatIfExists(target.rawStoreRef)
     if (st !== undefined && !st.isSymbolicLink()) {
       const dir = st.isDirectory() ? target.rawStoreRef : dirname(target.rawStoreRef)
-      if (basename(dir) === id) candidates.push(dir)
+      if (basename(dir) === id) {
+        candidates.push(dir)
+        foundViaRef = true
+      }
     }
   }
 
-  const entries = await walkSafeEntries(sessionsRoot, 4, signal)
-  for (const { path, entry } of entries) {
-    if (entry.isDirectory() && entry.name === id) {
-      candidates.push(path)
+  if (!foundViaRef) {
+    const entries = await walkSafeEntries(sessionsRoot, 4, signal)
+    for (const { path, entry } of entries) {
+      if (entry.isDirectory() && entry.name === id) {
+        candidates.push(path)
+      }
     }
   }
 
@@ -90,84 +97,93 @@ function quoteIdent(name: string): string {
 async function dropGrokSearchRows(
   grokHome: string,
   sessionIds: readonly string[],
+  signal?: AbortSignal,
 ): Promise<{ readonly dbPath: string; readonly rows: readonly GrokSearchBackupRow[] }> {
   const dbPath = join(grokHome, 'sessions', 'session_search.sqlite')
   const st = await lstatIfExists(dbPath)
   if (st === undefined || st.isSymbolicLink() || !st.isFile() || sessionIds.length === 0) {
     return { dbPath, rows: [] }
   }
-  let db: DatabaseSync | undefined
-  try {
-    db = new DatabaseSync(dbPath)
-    db.exec('PRAGMA busy_timeout = 5000')
-    const countRow = db.prepare(
-      `SELECT count(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('session_docs', 'session_docs_fts')`,
-    ).get() as { cnt?: number } | undefined
-    if ((countRow?.cnt ?? 0) !== 2) return { dbPath, rows: [] }
-
-    const columns = (db.prepare(`PRAGMA table_info(session_docs)`).all() as Array<{ name: string }>)
-      .map((col) => col.name)
-    if (!columns.includes('session_id')) return { dbPath, rows: [] }
-
-    const quotedCols = columns.map(quoteIdent).join(', ')
-    const taken: GrokSearchBackupRow[] = []
-    db.exec('BEGIN IMMEDIATE')
+  return runSqliteWithAsyncBusyRetry(() => {
+    let db: DatabaseSync | undefined
     try {
-      for (const id of sessionIds) {
-        const rows = db.prepare(`SELECT ${quotedCols} FROM session_docs WHERE session_id = ?`).all(id) as Array<Record<string, unknown>>
-        if (rows.length > 0) {
-          db.prepare(`DELETE FROM session_docs WHERE session_id = ?`).run(id)
-          for (const row of rows) {
-            taken.push({
-              cols: columns,
-              vals: columns.map((col) => encodeSqlValue(row[col])),
-            })
+      db = new DatabaseSync(dbPath)
+      db.exec('PRAGMA busy_timeout = 0')
+      const countRow = db.prepare(
+        `SELECT count(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('session_docs', 'session_docs_fts')`,
+      ).get() as { cnt?: number } | undefined
+      if ((countRow?.cnt ?? 0) !== 2) return { dbPath, rows: [] }
+
+      const columns = (db.prepare(`PRAGMA table_info(session_docs)`).all() as Array<{ name: string }>)
+        .map((col) => col.name)
+      if (!columns.includes('session_id')) return { dbPath, rows: [] }
+
+      const quotedCols = columns.map(quoteIdent).join(', ')
+      const taken: GrokSearchBackupRow[] = []
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const id of sessionIds) {
+          const rows = db.prepare(`SELECT ${quotedCols} FROM session_docs WHERE session_id = ?`).all(id) as Array<Record<string, unknown>>
+          if (rows.length > 0) {
+            db.prepare(`DELETE FROM session_docs WHERE session_id = ?`).run(id)
+            for (const row of rows) {
+              taken.push({
+                cols: columns,
+                vals: columns.map((col) => encodeSqlValue(row[col])),
+              })
+            }
           }
         }
+        db.exec('COMMIT')
+      } catch (error) {
+        try { db.exec('ROLLBACK') } catch { /* ignore */ }
+        throw error
       }
-      db.exec('COMMIT')
-    } catch (error) {
-      try { db.exec('ROLLBACK') } catch { /* ignore */ }
-      throw error
+      return { dbPath, rows: taken }
+    } finally {
+      db?.close()
     }
-    return { dbPath, rows: taken }
-  } finally {
-    db?.close()
-  }
+  }, signal)
 }
 
-async function restoreGrokSearchRows(dbPath: string, rows: readonly GrokSearchBackupRow[]): Promise<void> {
+async function restoreGrokSearchRows(
+  dbPath: string,
+  rows: readonly GrokSearchBackupRow[],
+  signal?: AbortSignal,
+): Promise<void> {
   if (rows.length === 0) return
   const st = await lstatIfExists(dbPath)
   if (st === undefined || st.isSymbolicLink() || !st.isFile()) return
-  let db: DatabaseSync | undefined
-  try {
-    db = new DatabaseSync(dbPath)
-    db.exec('PRAGMA busy_timeout = 5000')
-    const existingCols = new Set(
-      (db.prepare(`PRAGMA table_info(session_docs)`).all() as Array<{ name: string }>).map((c) => c.name),
-    )
-    if (existingCols.size === 0) return
-    db.exec('BEGIN IMMEDIATE')
+  await runSqliteWithAsyncBusyRetry(() => {
+    let db: DatabaseSync | undefined
     try {
-      for (const row of rows) {
-        const indices = row.cols
-          .map((col, idx) => (existingCols.has(col) ? idx : -1))
-          .filter((idx) => idx >= 0)
-        if (indices.length === 0) continue
-        const colsSql = indices.map((i) => quoteIdent(row.cols[i]!)).join(', ')
-        const placeholders = indices.map(() => '?').join(', ')
-        const values = indices.map((i) => decodeSqlValue(row.vals[i] ?? {}))
-        db.prepare(`INSERT OR REPLACE INTO session_docs (${colsSql}) VALUES (${placeholders})`).run(...values)
+      db = new DatabaseSync(dbPath)
+      db.exec('PRAGMA busy_timeout = 0')
+      const existingCols = new Set(
+        (db.prepare(`PRAGMA table_info(session_docs)`).all() as Array<{ name: string }>).map((c) => c.name),
+      )
+      if (existingCols.size === 0) return
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const row of rows) {
+          const indices = row.cols
+            .map((col, idx) => (existingCols.has(col) ? idx : -1))
+            .filter((idx) => idx >= 0)
+          if (indices.length === 0) continue
+          const colsSql = indices.map((i) => quoteIdent(row.cols[i]!)).join(', ')
+          const placeholders = indices.map(() => '?').join(', ')
+          const values = indices.map((i) => decodeSqlValue(row.vals[i] ?? {}))
+          db.prepare(`INSERT OR REPLACE INTO session_docs (${colsSql}) VALUES (${placeholders})`).run(...values)
+        }
+        db.exec('COMMIT')
+      } catch (error) {
+        try { db.exec('ROLLBACK') } catch { /* ignore */ }
+        throw error
       }
-      db.exec('COMMIT')
-    } catch (error) {
-      try { db.exec('ROLLBACK') } catch { /* ignore */ }
-      throw error
+    } finally {
+      db?.close()
     }
-  } finally {
-    db?.close()
-  }
+  }, signal)
 }
 
 export const grokCleanupHandler: ExternalSessionCleanupHandler = {
@@ -227,7 +243,7 @@ export const grokCleanupHandler: ExternalSessionCleanupHandler = {
       }
     }
     const grokHome = resolveGrokHome(input.env)
-    const dropped = await dropGrokSearchRows(grokHome, [input.target.providerSessionId])
+    const dropped = await dropGrokSearchRows(grokHome, [input.target.providerSessionId], input.signal)
     const backupPath = join(input.trashEntryDir, GROK_SEARCH_BACKUP_FILENAME)
     try {
       if (dropped.rows.length > 0) {
@@ -264,7 +280,7 @@ export const grokCleanupHandler: ExternalSessionCleanupHandler = {
         const raw = await readFile(backupFile, 'utf8')
         const rows = JSON.parse(raw) as GrokSearchBackupRow[]
         if (Array.isArray(rows) && rows.length > 0) {
-          await restoreGrokSearchRows(input.manifest.grokSearchDbPath, rows)
+          await restoreGrokSearchRows(input.manifest.grokSearchDbPath, rows, input.signal)
         }
       } catch {
         // Best-effort restore of optional search index backup.

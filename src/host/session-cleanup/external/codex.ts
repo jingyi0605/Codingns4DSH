@@ -16,6 +16,7 @@ import {
   movePathsToTrashWithRollback,
   normalizeDistinctSafePaths,
   restorePathsFromTrashWithRollback,
+  runSqliteWithAsyncBusyRetry,
   walkSafeEntries,
 } from './fs-utils.js'
 import type {
@@ -42,17 +43,26 @@ async function discoverCodexPaths(
   const roots = [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')]
   const candidates: string[] = []
 
+  let foundViaRef = false
   if (target.rawStoreRef && (target.rawStoreRef.endsWith(`${id}.jsonl`) || target.rawStoreRef.endsWith(`${id}.jsonl.zst`))) {
-    candidates.push(target.rawStoreRef)
-    candidates.push(rolloutTwin(target.rawStoreRef))
+    const twin = rolloutTwin(target.rawStoreRef)
+    for (const candidate of [target.rawStoreRef, twin]) {
+      const st = await lstatIfExists(candidate)
+      if (st !== undefined && !st.isSymbolicLink() && st.isFile()) {
+        candidates.push(candidate)
+        foundViaRef = true
+      }
+    }
   }
 
-  for (const root of roots) {
-    const entries = await walkSafeEntries(root, 6, signal)
-    for (const { path, entry } of entries) {
-      if (!entry.isFile()) continue
-      if (entry.name.endsWith(`${id}.jsonl`) || entry.name.endsWith(`${id}.jsonl.zst`)) {
-        candidates.push(path)
+  if (!foundViaRef) {
+    for (const root of roots) {
+      const entries = await walkSafeEntries(root, 6, signal)
+      for (const { path, entry } of entries) {
+        if (!entry.isFile()) continue
+        if (entry.name.endsWith(`${id}.jsonl`) || entry.name.endsWith(`${id}.jsonl.zst`)) {
+          candidates.push(path)
+        }
       }
     }
   }
@@ -100,70 +110,79 @@ function quoteIdent(name: string): string {
 async function dropCodexCatalogRows(
   codexHome: string,
   threadId: string,
+  signal?: AbortSignal,
 ): Promise<readonly SessionTrashCodexCatalogRow[]> {
   const taken: SessionTrashCodexCatalogRow[] = []
   for (const name of CODEX_CATALOG_NAMES) {
     const dbPath = join(codexHome, 'sqlite', name)
     const st = await lstatIfExists(dbPath)
     if (st === undefined || st.isSymbolicLink() || !st.isFile()) continue
-    let db: DatabaseSync | undefined
-    try {
-      db = new DatabaseSync(dbPath)
-      db.exec('PRAGMA busy_timeout = 5000')
-      const tableCheck = db.prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog'`,
-      ).get() as { name?: string } | undefined
-      if (tableCheck === undefined) continue
-
-      const columns = (db.prepare(`PRAGMA table_info(local_thread_catalog)`).all() as Array<{ name: string }>)
-        .map((col) => col.name)
-      const idCol = columns.includes('thread_id')
-        ? 'thread_id'
-        : (columns.includes('id') ? 'id' : undefined)
-      if (idCol === undefined) continue
-
-      db.exec('BEGIN IMMEDIATE')
+    const dbTaken = await runSqliteWithAsyncBusyRetry(() => {
+      const rowsForDb: SessionTrashCodexCatalogRow[] = []
+      let db: DatabaseSync | undefined
       try {
-        const quotedCols = columns.map(quoteIdent).join(', ')
-        const rows = db.prepare(
-          `SELECT ${quotedCols} FROM local_thread_catalog WHERE ${quoteIdent(idCol)} = ?`,
-        ).all(threadId) as Array<Record<string, unknown>>
-        if (rows.length > 0) {
-          db.prepare(
-            `DELETE FROM local_thread_catalog WHERE ${quoteIdent(idCol)} = ?`,
-          ).run(threadId)
-          // Bump catalog_revision when sync state table exists, matching Codex app behavior.
-          const syncState = db.prepare(
-            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog_sync_state'`,
-          ).get() as { name?: string } | undefined
-          if (syncState !== undefined) {
-            const syncCols = (db.prepare(`PRAGMA table_info(local_thread_catalog_sync_state)`).all() as Array<{ name: string }>)
-              .map((col) => col.name)
-            if (syncCols.includes('catalog_revision')) {
-              db.exec(`UPDATE local_thread_catalog_sync_state SET catalog_revision = COALESCE(catalog_revision, 0) + 1`)
+        db = new DatabaseSync(dbPath)
+        db.exec('PRAGMA busy_timeout = 0')
+        const tableCheck = db.prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog'`,
+        ).get() as { name?: string } | undefined
+        if (tableCheck === undefined) return rowsForDb
+
+        const columns = (db.prepare(`PRAGMA table_info(local_thread_catalog)`).all() as Array<{ name: string }>)
+          .map((col) => col.name)
+        const idCol = columns.includes('thread_id')
+          ? 'thread_id'
+          : (columns.includes('id') ? 'id' : undefined)
+        if (idCol === undefined) return rowsForDb
+
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          const quotedCols = columns.map(quoteIdent).join(', ')
+          const rows = db.prepare(
+            `SELECT ${quotedCols} FROM local_thread_catalog WHERE ${quoteIdent(idCol)} = ?`,
+          ).all(threadId) as Array<Record<string, unknown>>
+          if (rows.length > 0) {
+            db.prepare(
+              `DELETE FROM local_thread_catalog WHERE ${quoteIdent(idCol)} = ?`,
+            ).run(threadId)
+            // Bump catalog_revision when sync state table exists, matching Codex app behavior.
+            const syncState = db.prepare(
+              `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog_sync_state'`,
+            ).get() as { name?: string } | undefined
+            if (syncState !== undefined) {
+              const syncCols = (db.prepare(`PRAGMA table_info(local_thread_catalog_sync_state)`).all() as Array<{ name: string }>)
+                .map((col) => col.name)
+              if (syncCols.includes('catalog_revision')) {
+                db.exec(`UPDATE local_thread_catalog_sync_state SET catalog_revision = COALESCE(catalog_revision, 0) + 1`)
+              }
+            }
+            for (const row of rows) {
+              rowsForDb.push({
+                dbPath,
+                cols: columns,
+                vals: columns.map((col) => encodeSqlValue(row[col])),
+              })
             }
           }
-          for (const row of rows) {
-            taken.push({
-              dbPath,
-              cols: columns,
-              vals: columns.map((col) => encodeSqlValue(row[col])),
-            })
-          }
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+          throw error
         }
-        db.exec('COMMIT')
-      } catch (error) {
-        try { db.exec('ROLLBACK') } catch { /* ignore */ }
-        throw error
+        return rowsForDb
+      } finally {
+        db?.close()
       }
-    } finally {
-      db?.close()
-    }
+    }, signal)
+    taken.push(...dbTaken)
   }
   return taken
 }
 
-async function restoreCodexCatalogRows(rows: readonly SessionTrashCodexCatalogRow[]): Promise<void> {
+async function restoreCodexCatalogRows(
+  rows: readonly SessionTrashCodexCatalogRow[],
+  signal?: AbortSignal,
+): Promise<void> {
   if (rows.length === 0) return
   const byDb = new Map<string, SessionTrashCodexCatalogRow[]>()
   for (const row of rows) {
@@ -174,49 +193,51 @@ async function restoreCodexCatalogRows(rows: readonly SessionTrashCodexCatalogRo
   for (const [dbPath, dbRows] of byDb) {
     const st = await lstatIfExists(dbPath)
     if (st === undefined || st.isSymbolicLink() || !st.isFile()) continue
-    let db: DatabaseSync | undefined
-    try {
-      db = new DatabaseSync(dbPath)
-      db.exec('PRAGMA busy_timeout = 5000')
-      const tableCheck = db.prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog'`,
-      ).get() as { name?: string } | undefined
-      if (tableCheck === undefined) continue
-      const existingCols = new Set(
-        (db.prepare(`PRAGMA table_info(local_thread_catalog)`).all() as Array<{ name: string }>).map((c) => c.name),
-      )
-      db.exec('BEGIN IMMEDIATE')
+    await runSqliteWithAsyncBusyRetry(() => {
+      let db: DatabaseSync | undefined
       try {
-        for (const row of dbRows) {
-          const indices = row.cols
-            .map((col, index) => (existingCols.has(col) ? index : -1))
-            .filter((index) => index >= 0)
-          if (indices.length === 0) continue
-          const colsSql = indices.map((i) => quoteIdent(row.cols[i]!)).join(', ')
-          const placeholders = indices.map(() => '?').join(', ')
-          const values = indices.map((i) => decodeSqlValue(row.vals[i] ?? {}))
-          db.prepare(
-            `INSERT OR REPLACE INTO local_thread_catalog (${colsSql}) VALUES (${placeholders})`,
-          ).run(...values)
-        }
-        const syncState = db.prepare(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog_sync_state'`,
+        db = new DatabaseSync(dbPath)
+        db.exec('PRAGMA busy_timeout = 0')
+        const tableCheck = db.prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog'`,
         ).get() as { name?: string } | undefined
-        if (syncState !== undefined) {
-          const syncCols = (db.prepare(`PRAGMA table_info(local_thread_catalog_sync_state)`).all() as Array<{ name: string }>)
-            .map((col) => col.name)
-          if (syncCols.includes('catalog_revision')) {
-            db.exec(`UPDATE local_thread_catalog_sync_state SET catalog_revision = COALESCE(catalog_revision, 0) + 1`)
+        if (tableCheck === undefined) return
+        const existingCols = new Set(
+          (db.prepare(`PRAGMA table_info(local_thread_catalog)`).all() as Array<{ name: string }>).map((c) => c.name),
+        )
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          for (const row of dbRows) {
+            const indices = row.cols
+              .map((col, index) => (existingCols.has(col) ? index : -1))
+              .filter((index) => index >= 0)
+            if (indices.length === 0) continue
+            const colsSql = indices.map((i) => quoteIdent(row.cols[i]!)).join(', ')
+            const placeholders = indices.map(() => '?').join(', ')
+            const values = indices.map((i) => decodeSqlValue(row.vals[i] ?? {}))
+            db.prepare(
+              `INSERT OR REPLACE INTO local_thread_catalog (${colsSql}) VALUES (${placeholders})`,
+            ).run(...values)
           }
+          const syncState = db.prepare(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog_sync_state'`,
+          ).get() as { name?: string } | undefined
+          if (syncState !== undefined) {
+            const syncCols = (db.prepare(`PRAGMA table_info(local_thread_catalog_sync_state)`).all() as Array<{ name: string }>)
+              .map((col) => col.name)
+            if (syncCols.includes('catalog_revision')) {
+              db.exec(`UPDATE local_thread_catalog_sync_state SET catalog_revision = COALESCE(catalog_revision, 0) + 1`)
+            }
+          }
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+          throw error
         }
-        db.exec('COMMIT')
-      } catch (error) {
-        try { db.exec('ROLLBACK') } catch { /* ignore */ }
-        throw error
+      } finally {
+        db?.close()
       }
-    } finally {
-      db?.close()
-    }
+    }, signal)
   }
 }
 
@@ -277,7 +298,7 @@ export const codexCleanupHandler: ExternalSessionCleanupHandler = {
       }
     }
     const codexHome = resolveCodexHome(input.env)
-    const droppedRows = await dropCodexCatalogRows(codexHome, input.target.providerSessionId)
+    const droppedRows = await dropCodexCatalogRows(codexHome, input.target.providerSessionId, input.signal)
     try {
       const movedItems = await movePathsToTrashWithRollback(inspected.paths, input.externalTrashDir)
       const bytes = movedItems.reduce((sum, item) => sum + item.bytes, 0)
@@ -301,7 +322,7 @@ export const codexCleanupHandler: ExternalSessionCleanupHandler = {
       await restorePathsFromTrashWithRollback(input.manifest.movedItems, input.externalTrashDir)
     }
     if (input.manifest.codexCatalogRows && input.manifest.codexCatalogRows.length > 0) {
-      await restoreCodexCatalogRows(input.manifest.codexCatalogRows)
+      await restoreCodexCatalogRows(input.manifest.codexCatalogRows, input.signal)
     }
   },
 }

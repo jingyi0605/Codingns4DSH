@@ -37,10 +37,12 @@ async function discoverClaudePaths(
   const candidates: string[] = []
 
   // Primary transcript `<configDir>/projects/<project>/<id>.jsonl` and sibling `<id>/` dir.
+  let foundTranscriptViaRef = false
   if (target.rawStoreRef && basename(target.rawStoreRef) === `${id}.jsonl`) {
     const st = await lstatIfExists(target.rawStoreRef)
     if (st !== undefined && !st.isSymbolicLink() && st.isFile()) {
       candidates.push(target.rawStoreRef)
+      foundTranscriptViaRef = true
       const siblingDir = join(dirname(target.rawStoreRef), id)
       const sibStat = await lstatIfExists(siblingDir)
       if (sibStat !== undefined && !sibStat.isSymbolicLink() && sibStat.isDirectory()) {
@@ -49,15 +51,17 @@ async function discoverClaudePaths(
     }
   }
 
-  const projectsRoot = join(configDir, 'projects')
-  const entries = await walkSafeEntries(projectsRoot, 4, signal)
-  for (const { path, entry } of entries) {
-    if (entry.isFile() && basename(path) === `${id}.jsonl`) {
-      candidates.push(path)
-      const siblingDir = join(dirname(path), id)
-      const sibStat = await lstatIfExists(siblingDir)
-      if (sibStat !== undefined && !sibStat.isSymbolicLink() && sibStat.isDirectory()) {
-        candidates.push(siblingDir)
+  if (!foundTranscriptViaRef) {
+    const projectsRoot = join(configDir, 'projects')
+    const entries = await walkSafeEntries(projectsRoot, 4, signal)
+    for (const { path, entry } of entries) {
+      if (entry.isFile() && basename(path) === `${id}.jsonl`) {
+        candidates.push(path)
+        const siblingDir = join(dirname(path), id)
+        const sibStat = await lstatIfExists(siblingDir)
+        if (sibStat !== undefined && !sibStat.isSymbolicLink() && sibStat.isDirectory()) {
+          candidates.push(siblingDir)
+        }
       }
     }
   }

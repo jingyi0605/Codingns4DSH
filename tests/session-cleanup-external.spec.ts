@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { runSqliteWithAsyncBusyRetry } from '../src/host/session-cleanup/external/fs-utils.js'
 import { ExternalSessionCleanupRegistry } from '../src/host/session-cleanup/external/registry.js'
 import type { ExternalCleanupEnv } from '../src/host/session-cleanup/external/types.js'
 
@@ -325,5 +326,28 @@ test('Active write window (60s) skips recently modified external session files',
     assert.equal(await exists(filePath), true)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('runSqliteWithAsyncBusyRetry retries SQLITE_BUSY asynchronously without blocking the event loop', async () => {
+  let attempts = 0
+  let timerFiredDuringRetry = false
+  const timer = setTimeout(() => {
+    timerFiredDuringRetry = true
+  }, 5)
+  try {
+    const value = await runSqliteWithAsyncBusyRetry(() => {
+      attempts += 1
+      if (attempts < 3) {
+        const err = Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+        throw err
+      }
+      return 'ok'
+    }, undefined, 2_000)
+    assert.equal(value, 'ok')
+    assert.equal(attempts, 3)
+    assert.equal(timerFiredDuringRetry, true)
+  } finally {
+    clearTimeout(timer)
   }
 })
