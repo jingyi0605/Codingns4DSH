@@ -172,7 +172,7 @@ dsh plugin --profile web add @jingyi0605/codingns4dsh
 dsh web
 ```
 
-> 如需锁定指定版本，可写 `@jingyi0605/codingns4dsh@0.3.0-rc.5`。已有 DSH 实例安装或升级后请重启。
+> 如需锁定指定版本，可写 `@jingyi0605/codingns4dsh@0.3.0-rc.6`。已有 DSH 实例安装或升级后请重启。
 
 ### 2. 可选：使用独立 Profile
 
@@ -226,7 +226,7 @@ dsh codingns
 <details>
 <summary><b>版本兼容性、验收说明与常见故障排查</b></summary>
 
-- **当前版本**：`@jingyi0605/codingns4dsh@0.3.0-rc.5`（最低支持 DSH `>=0.2.2-alpha.2`，临时 Stage0 已验证 `0.2.2-rc.5` 与 `0.3.0-rc.4`，更高版本仅告警不阻止运行；详见 [临时 Stage0 验收记录](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)）。
+- **当前版本**：`@jingyi0605/codingns4dsh@0.3.0-rc.6`（最低支持 DSH `>=0.2.2-alpha.2`，临时 Stage0 已验证 `0.2.2-rc.5` 与 `0.3.0-rc.4`，更高版本仅告警不阻止运行；详见 [临时 Stage0 验收记录](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)）。
 - **安装失败**：确认 DSH、Node.js（`>=24.9`）和 pnpm 版本符合要求；独立 Profile 需从 `web` 模板创建。
 - **检测不到 Agent**：确认 Agent 已安装登录，且启动 DSH 的环境能找到对应命令。
 - **终端未持久化**：启用「终端强化」并重启 DSH；macOS/Linux 需安装 `tmux`。

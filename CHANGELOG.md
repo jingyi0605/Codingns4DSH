@@ -2,6 +2,14 @@
 
 All notable changes to Codingns4DSH (`@jingyi0605/codingns4dsh`) are documented in this file.
 
+## v0.3.0-rc.6 (2026-12-21)
+
+### 变更 / Changed
+
+- 最后一个过渡版：Codingns4DSH 已改名为 DSH More Agents，npm 包名改为 `@jingyi0605/dsh-more-agents`。本包页面右下角会出现一张可关闭的升级提示卡片，给出新包的安装命令和旧包的卸载命令；点“知道了”后不再显示。新包会自动继承本包的设置和凭据。
+- 检测到新包已启用时，本包自动暂停加载并在页面顶部提示卸载旧包，避免两个版本同时注册同一批路由而崩溃。
+- 版本号与新包 `@jingyi0605/dsh-more-agents@0.3.0-rc.6` 相同，已升级到本版本的主机连接新包时不会因为版本更低被拒绝。
+
 ## v0.3.0-rc.3 (2026-12-18)
 
 ### 修复 / Fixed
