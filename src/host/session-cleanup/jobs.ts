@@ -439,7 +439,7 @@ export class SessionCleanupJobManager {
   private schedulePump(): void {
     if (this.pumping) return
     this.pumping = true
-    queueMicrotask(() => {
+    setImmediate(() => {
       void this.pumpQueue()
     })
   }
@@ -481,6 +481,11 @@ export class SessionCleanupJobManager {
             job.status = 'failed'
             job.error = error instanceof Error ? error.message : String(error)
           }
+        }
+        if (!this.disposed && this.queue.length > 0) {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve)
+          })
         }
       }
     } finally {

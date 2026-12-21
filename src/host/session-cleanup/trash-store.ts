@@ -48,6 +48,11 @@ export function toTrashEntryView(manifest: SessionTrashManifest): SessionTrashEn
  */
 export class SessionTrashStore {
   readonly trashRoot: string
+  private cachedSummary: {
+    readonly rootMtimeMs: number
+    readonly all: SessionCleanupTrashSummary
+    readonly byCaller: ReadonlyMap<string, SessionCleanupTrashSummary>
+  } | undefined
 
   constructor(stateDirectory: string) {
     this.trashRoot = join(stateDirectory, 'trash', 'sessions')
@@ -74,6 +79,7 @@ export class SessionTrashStore {
     try {
       await writeFile(temp, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
       await rename(temp, target)
+      this.cachedSummary = undefined
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined)
       throw error
@@ -142,12 +148,45 @@ export class SessionTrashStore {
   }
 
   async summary(callerKey?: string): Promise<SessionCleanupTrashSummary> {
-    const { manifests } = await this.listManifests(callerKey)
-    let totalBytes = 0
-    for (const m of manifests) {
-      totalBytes += m.dshBytes + (m.external?.bytes ?? 0)
+    let rootStat
+    try {
+      rootStat = await lstat(this.trashRoot)
+    } catch (error) {
+      if (isEnoent(error)) {
+        this.cachedSummary = undefined
+        return { count: 0, totalBytes: 0 }
+      }
+      throw error
     }
-    return { count: manifests.length, totalBytes }
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      this.cachedSummary = undefined
+      return { count: 0, totalBytes: 0 }
+    }
+    if (this.cachedSummary !== undefined && this.cachedSummary.rootMtimeMs === rootStat.mtimeMs) {
+      if (callerKey === undefined) return this.cachedSummary.all
+      return this.cachedSummary.byCaller.get(callerKey) ?? { count: 0, totalBytes: 0 }
+    }
+    const { manifests } = await this.listManifests()
+    let allBytes = 0
+    const byCallerMutable = new Map<string, { count: number; totalBytes: number }>()
+    for (const m of manifests) {
+      const bytes = m.dshBytes + (m.external?.bytes ?? 0)
+      allBytes += bytes
+      const bucket = byCallerMutable.get(m.callerKey)
+      if (bucket === undefined) {
+        byCallerMutable.set(m.callerKey, { count: 1, totalBytes: bytes })
+      } else {
+        bucket.count += 1
+        bucket.totalBytes += bytes
+      }
+    }
+    this.cachedSummary = {
+      rootMtimeMs: rootStat.mtimeMs,
+      all: { count: manifests.length, totalBytes: allBytes },
+      byCaller: byCallerMutable,
+    }
+    if (callerKey === undefined) return this.cachedSummary.all
+    return this.cachedSummary.byCaller.get(callerKey) ?? { count: 0, totalBytes: 0 }
   }
 
   async removeEntry(trashId: string): Promise<void> {
@@ -175,6 +214,7 @@ export class SessionTrashStore {
       throw new SessionCleanupError('SESSION_CLEANUP_PATH_UNSAFE', `Trash entry "${validated}" escaped trash root`)
     }
     await rm(realEntry, { recursive: true, force: true })
+    this.cachedSummary = undefined
   }
 }
 

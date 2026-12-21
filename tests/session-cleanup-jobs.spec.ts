@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { zstdCompressSync } from 'node:zlib'
 import { createDshCapabilityRegistry } from '../src/dsh-capabilities/routes.js'
 import type { DshSessionHeaderLike, DshSessionPersistenceSnapshotLike } from '../src/dsh-capabilities/host/session-deletion-adapter.js'
 import { FeatureRegistry } from '../src/features/registry.js'
@@ -11,6 +12,7 @@ import { createSessionCleanupFeature } from '../src/host/features/session-cleanu
 import type { CodingNsHostServices } from '../src/host/features/types.js'
 import { CodingNsRpcTable } from '../src/host/rpc-table.js'
 import { SessionCleanupJobManager, type SessionCleanupJobExecutor } from '../src/host/session-cleanup/jobs.js'
+import { SessionCleanupService } from '../src/host/session-cleanup/service.js'
 import { deriveExpectedProjectSegment, encodeJsonlSegment } from '../src/host/session-deletion/target-locator.js'
 import {
   SessionCleanupError,
@@ -146,8 +148,8 @@ test('SessionCleanupJobManager executes trash/purge/restore asynchronously with 
   assert.equal(created.total, 2)
   assert.equal(created.completed, 0)
 
-  // Allow microtask to enter s-1.
-  await Promise.resolve()
+  // Allow macrotask pump to enter s-1.
+  await new Promise<void>((resolve) => setImmediate(resolve))
   const mid1 = await manager.listJobs('owner-1')
   assert.equal(mid1.activeCount, 1)
   assert.equal(mid1.jobs[0]?.status, 'running')
@@ -244,7 +246,7 @@ test('SessionCleanupJobManager cancels running job between items and cancels que
   const job1 = await manager.startTrash('owner-1', { sessionIds: ['s-1', 's-2', 's-3'], includeExternal: false })
   const job2 = await manager.startTrash('owner-1', { sessionIds: ['s-4'], includeExternal: false })
 
-  await Promise.resolve()
+  await new Promise<void>((resolve) => setImmediate(resolve))
   // Cancel queued job2 immediately.
   const cancelledJob2 = manager.cancelJob('owner-1', job2.jobId)
   assert.equal(cancelledJob2.status, 'cancelled')
@@ -390,6 +392,133 @@ test('createSessionCleanupFeature exposes async startTrash/listJobs/startPurge/c
     assert.equal(cleared.jobs.length, 0)
   } finally {
     await registry.reconcile([])
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('batch trash with multi-frame zstd logs yields to event loop and avoids O(N^2) persistence.list and search-index stalls', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codingns-cleanup-async-batch-'))
+  const stateDir = join(root, 'state')
+  const persistenceRoot = join(root, 'sessions')
+  await mkdir(stateDir, { recursive: true })
+  await mkdir(persistenceRoot, { recursive: true })
+
+  const cwd = '/work/batch-async'
+  const projectSeg = deriveExpectedProjectSegment(cwd)
+  const headers = new Map<string, { readonly header: DshSessionHeaderLike; readonly logPath: string }>()
+  const sessionIds: string[] = []
+
+  for (let i = 0; i < 6; i += 1) {
+    const id = `batch-zstd-${i}`
+    sessionIds.push(id)
+    const sessionDir = join(persistenceRoot, projectSeg, encodeJsonlSegment(id))
+    const logPath = join(sessionDir, 'session.v4.jsonl.zstd')
+    await mkdir(sessionDir, { recursive: true })
+    const header: DshSessionHeaderLike = {
+      version: 4,
+      id,
+      createdAt: 1_700_000_000_000 + i * 1000,
+      cwd,
+      isSeeded: false,
+    }
+    const frame1 = Buffer.from(`${JSON.stringify({ type: 'session', ...header })}\n`, 'utf8')
+    const frame2 = Buffer.from(`${JSON.stringify({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `msg ${i}` }] } })}\n`, 'utf8')
+    await writeFile(logPath, Buffer.concat([zstdCompressSync(frame1), zstdCompressSync(frame2)]))
+    headers.set(id, { header, logPath })
+  }
+
+  let persistenceListCalls = 0
+  let searchEventCalls = 0
+  let searchSessionCalls = 0
+
+  const snapshotOf = async (id: string): Promise<DshSessionPersistenceSnapshotLike | undefined> => {
+    const entry = headers.get(id)
+    if (!entry || !await exists(entry.logPath)) return undefined
+    const st = await lstat(entry.logPath)
+    return {
+      header: entry.header,
+      revision: `rev-${st.mtimeMs}`,
+      sizeBytes: st.size,
+      location: { kind: 'jsonl', path: entry.logPath },
+    }
+  }
+
+  const dshContext: Record<string, unknown> = {
+    sessionPersistence: {
+      root: persistenceRoot,
+      async stat(id: string) { return snapshotOf(id) },
+      async list() {
+        persistenceListCalls += 1
+        const out: DshSessionPersistenceSnapshotLike[] = []
+        for (const id of headers.keys()) {
+          const snap = await snapshotOf(id)
+          if (snap !== undefined) out.push(snap)
+        }
+        return out
+      },
+      async open() { return { async close() {} } },
+      async create() { return { async close() {} } },
+      async acquireWriteLease() { return { async release() {} } },
+    },
+    sessions: { get: () => undefined, list: () => [] },
+    agents: { get: () => undefined, list: () => [] },
+    workspaceRegistry: {
+      list: () => [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      async unarchiveSession() {},
+      async unpinSession() {},
+    },
+    sessionQuery: {
+      config: { openAt: 'startup', path: ':memory:' },
+      _db: {},
+      async searchEvents() {
+        searchEventCalls += 1
+        throw Object.assign(new Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+      },
+      async searchSessions() {
+        searchSessionCalls += 1
+        return { items: [] }
+      },
+    },
+  }
+
+  const service = new SessionCleanupService({ dshContext, stateDirectory: stateDir })
+  service.initialize()
+  try {
+    const started = await service.jobs.startTrash('owner-1', {
+      sessionIds,
+      includeExternal: false,
+    })
+    // Must return queued immediately before background pump starts.
+    assert.equal(started.status, 'queued')
+    assert.equal(started.completed, 0)
+
+    // Interleaved macrotasks and concurrent listJobs calls must run while the batch is in progress.
+    let eventLoopTicksBeforeDone = 0
+    let observedInFlight = false
+    for (;;) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const snapshot = await service.jobs.listJobs('owner-1')
+      if (snapshot.activeCount > 0) {
+        observedInFlight = true
+        eventLoopTicksBeforeDone += 1
+      } else {
+        break
+      }
+    }
+
+    await service.jobs.waitForIdle()
+    const finalList = await service.jobs.listJobs('owner-1')
+    assert.equal(finalList.jobs[0]?.status, 'completed')
+    assert.equal(finalList.jobs[0]?.succeeded, 6)
+    assert.equal(observedInFlight, true, 'expected listJobs to observe job running asynchronously mid-batch')
+    assert.ok(eventLoopTicksBeforeDone >= 1)
+    assert.equal(persistenceListCalls, 1, 'expected a single persistence.list() snapshot for the entire batch')
+    assert.equal(searchEventCalls, 0, 'expected per-session searchEvents reconciliation to be skipped during batch trash')
+    assert.equal(searchSessionCalls, 1, 'expected at most one post-batch search-index reconciliation pass')
+  } finally {
+    service.dispose()
     await rm(root, { recursive: true, force: true })
   }
 })

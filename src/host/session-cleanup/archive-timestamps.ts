@@ -28,6 +28,8 @@ export class ArchiveTimestampTracker {
   private readonly timestamps = new Map<string, number>()
   private readonly unsubscribers: Array<() => void> = []
   private writeTail: Promise<void> = Promise.resolve()
+  private persistPending = false
+  private persistRunning = false
   private disposed = false
 
   constructor(options: ArchiveTimestampTrackerOptions) {
@@ -137,17 +139,26 @@ export class ArchiveTimestampTracker {
 
   private schedulePersist(): void {
     if (this.disposed) return
-    const snapshot: PersistedArchiveTimestamps = {
-      version: 1,
-      timestamps: Object.fromEntries(this.timestamps.entries()),
-    }
+    this.persistPending = true
+    if (this.persistRunning) return
+    this.persistRunning = true
     this.writeTail = this.writeTail
       .catch(() => undefined)
       .then(async () => {
-        if (this.disposed) return
-        await writeJsonAtomically(this.filePath, snapshot)
+        while (this.persistPending && !this.disposed) {
+          this.persistPending = false
+          const snapshot: PersistedArchiveTimestamps = {
+            version: 1,
+            timestamps: Object.fromEntries(this.timestamps.entries()),
+          }
+          await writeJsonAtomically(this.filePath, snapshot)
+        }
       })
       .catch(() => undefined)
+      .finally(() => {
+        this.persistRunning = false
+        if (this.persistPending && !this.disposed) this.schedulePersist()
+      })
   }
 }
 

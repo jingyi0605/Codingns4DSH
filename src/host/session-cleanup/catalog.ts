@@ -144,11 +144,19 @@ export async function buildSessionCleanupCatalog(
   const allRootItems: SessionCleanupItem[] = []
   const workspaceCounts = new Map<string, number>()
   const adapterCounts = new Map<string, number>()
+  let processedRoots = 0
 
   for (const snap of byId.values()) {
     signal?.throwIfAborted()
     const sessionId = snap.header.id
     if (childSessionIds.has(sessionId)) continue
+    processedRoots += 1
+    if ((processedRoots & 15) === 0) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve)
+      })
+      signal?.throwIfAborted()
+    }
 
     const descendants = childrenByRoot.get(sessionId) ?? []
     const cliRecord = cliBySessionId.get(sessionId)

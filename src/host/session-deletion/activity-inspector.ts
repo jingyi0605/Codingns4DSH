@@ -47,7 +47,7 @@ interface JobsServiceLike {
   list?(sessionId?: string): readonly JobLike[]
 }
 
-interface ScheduleTaskLike {
+export interface ScheduleTaskLike {
   readonly status?: string
   readonly target?: { readonly kind?: string; readonly sessionId?: string }
   readonly involvedSessionIds?: readonly string[]
@@ -71,9 +71,20 @@ export async function inspectSessionActivityAndLineage(input: {
   readonly persistence: DshSessionPersistenceLike
   readonly dshContext: unknown
   readonly admissionGuard: SessionAdmissionGuard
+  readonly persistedSnapshots?: readonly DshSessionPersistenceSnapshotLike[]
+  readonly activeScheduleItems?: readonly ScheduleTaskLike[]
   readonly signal?: AbortSignal
 }): Promise<ActivityInspectionResult> {
-  const { sessionId, header, persistence, dshContext, admissionGuard, signal } = input
+  const {
+    sessionId,
+    header,
+    persistence,
+    dshContext,
+    admissionGuard,
+    persistedSnapshots: preloadedSnapshots,
+    activeScheduleItems: preloadedScheduleItems,
+    signal,
+  } = input
   const activeReasons: string[] = []
   const unverifiedReasons: string[] = []
 
@@ -106,7 +117,7 @@ export async function inspectSessionActivityAndLineage(input: {
     }
   }
 
-  const persistedSnapshots = await persistence.list(signal === undefined ? undefined : { signal })
+  const persistedSnapshots = preloadedSnapshots ?? await persistence.list(signal === undefined ? undefined : { signal })
   const descendantSubagentIds = await collectLocalDescendantSubagents({
     rootSessionId: sessionId,
     rootHeader: header,
@@ -126,14 +137,16 @@ export async function inspectSessionActivityAndLineage(input: {
 
   // 2. Runtime activity & ownership checks across root + all descendant subagents (fail-closed).
   const allTargetIds = [...descendantSubagentIds, sessionId]
-  const schedule = readService(dshContext, 'schedule') as ScheduleServiceLike | undefined
-  let activeScheduleItems: readonly ScheduleTaskLike[] | undefined
-  if (schedule !== undefined && typeof schedule.list === 'function') {
-    try {
-      const listed = await schedule.list({ active: true })
-      activeScheduleItems = Array.isArray(listed?.items) ? listed.items : []
-    } catch {
-      unverifiedReasons.push('schedule-inspection-failed')
+  let activeScheduleItems: readonly ScheduleTaskLike[] | undefined = preloadedScheduleItems
+  if (activeScheduleItems === undefined) {
+    const schedule = readService(dshContext, 'schedule') as ScheduleServiceLike | undefined
+    if (schedule !== undefined && typeof schedule.list === 'function') {
+      try {
+        const listed = await schedule.list({ active: true })
+        activeScheduleItems = Array.isArray(listed?.items) ? listed.items : []
+      } catch {
+        unverifiedReasons.push('schedule-inspection-failed')
+      }
     }
   }
 

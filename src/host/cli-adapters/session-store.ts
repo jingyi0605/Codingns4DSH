@@ -69,15 +69,25 @@ export function createFileCliSessionPersistence(filePath: string): CodingNsCliSe
 
 /** 兜底从独立索引文件中删除指定会话记录（用于 cli-adapters 未挂载时的删除清理）。 */
 export async function removeCliSessionRecordFromFile(filePath: string, sessionId: string): Promise<boolean> {
+  return (await removeCliSessionRecordsFromFile(filePath, new Set([sessionId]))) > 0
+}
+
+/** Batch-remove multiple session records from `cli-sessions.json` in a single atomic rewrite. */
+export async function removeCliSessionRecordsFromFile(
+  filePath: string,
+  sessionIds: ReadonlySet<string>,
+): Promise<number> {
+  if (sessionIds.size === 0) return 0
   try {
     const raw = await readFile(filePath, 'utf8')
     const records = parsePersistedSessionRecords(JSON.parse(raw) as unknown)
-    const remaining = records.filter((record) => record.dshSessionId !== sessionId)
-    if (remaining.length === records.length) return false
+    const remaining = records.filter((record) => !sessionIds.has(record.dshSessionId))
+    const removedCount = records.length - remaining.length
+    if (removedCount === 0) return 0
     await writeCliSessionsAtomically(filePath, remaining)
-    return true
+    return removedCount
   } catch {
-    return false
+    return 0
   }
 }
 

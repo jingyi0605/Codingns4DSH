@@ -4,7 +4,11 @@ import {
   readImmediateDeletionAdapter,
   readPersistenceLocationAdapter,
   readRestartReplayAdapter,
+  readSearchIndexReconcileAdapter,
+  readService,
   readWorkspaceCleanupAdapter,
+  shouldSkipSearchIndexReconcile,
+  type DshSessionPersistenceSnapshotLike,
   type DshWriteLeaseHandle,
 } from '../../dsh-capabilities/host/session-deletion-adapter.js'
 import type { CodingNsCliSessionRecord } from '../../shared/contracts/cli-adapter.js'
@@ -32,8 +36,8 @@ import {
   type SessionTrashManifest,
 } from '../../shared/contracts/session-cleanup.js'
 import { SessionDeletionError, validateLocalSessionId } from '../../shared/contracts/session-deletion.js'
-import { readCliSessionRecordsFromFile, removeCliSessionRecordFromFile, resolveCliSessionsFilePath, upsertCliSessionRecordToFile } from '../cli-adapters/session-store.js'
-import { inspectSessionActivityAndLineage } from '../session-deletion/activity-inspector.js'
+import { readCliSessionRecordsFromFile, removeCliSessionRecordsFromFile, resolveCliSessionsFilePath, upsertCliSessionRecordToFile } from '../cli-adapters/session-store.js'
+import { inspectSessionActivityAndLineage, type ScheduleTaskLike } from '../session-deletion/activity-inspector.js'
 import type { SessionAdmissionReservation } from '../session-deletion/admission-guard.js'
 import { executeDerivedCleanup, inspectAvailableCleanupPlan } from '../session-deletion/cleanup.js'
 import { acquireSharedSessionCoordinator, type AcquiredSessionCoordinator } from '../session-deletion/shared-guard.js'
@@ -171,6 +175,10 @@ export class SessionCleanupService {
     const cliRecords = await this.loadCliRecords()
     const cliById = new Map(cliRecords.map((r) => [r.dshSessionId, r]))
     const location = readPersistenceLocationAdapter(this.options.dshContext)
+    const preloadedSnapshots = location !== undefined && catalog.backendSupported
+      ? await location.persistence.list(signal === undefined ? undefined : { signal }).catch(() => undefined)
+      : undefined
+    const preloadedScheduleItems = await this.loadActiveScheduleItems()
 
     const items: SessionCleanupPreviewItem[] = []
     let totalSubagents = 0
@@ -179,8 +187,10 @@ export class SessionCleanupService {
     let skippedActiveCount = 0
     const attachmentSizes = new Map<string, number>()
 
-    for (const rawId of sessionIds) {
+    for (let index = 0; index < sessionIds.length; index += 1) {
+      if (index > 0) await yieldToEventLoop()
       signal?.throwIfAborted()
+      const rawId = sessionIds[index]!
       const sessionId = validateLocalSessionId(rawId)
       const catalogItem = itemMap.get(sessionId)
       const title = catalogItem?.title ?? sessionId
@@ -208,6 +218,8 @@ export class SessionCleanupService {
             persistence: location.persistence,
             dshContext: this.options.dshContext,
             admissionGuard: coordinator.guard,
+            ...(preloadedSnapshots === undefined ? {} : { persistedSnapshots: preloadedSnapshots }),
+            ...(preloadedScheduleItems === undefined ? {} : { activeScheduleItems: preloadedScheduleItems }),
             ...(signal === undefined ? {} : { signal }),
           })
           for (const r of inspection.activeReasons) activeReasons.add(r)
@@ -335,50 +347,84 @@ export class SessionCleanupService {
     const cliById = new Map(cliRecords.map((r) => [r.dshSessionId, r]))
     const results: SessionCleanupTrashItemResult[] = []
 
+    const location = readPersistenceLocationAdapter(this.options.dshContext)
+    let persistedSnapshotsMap: Map<string, DshSessionPersistenceSnapshotLike> | undefined
+    if (location !== undefined) {
+      try {
+        const listed = await location.persistence.list(signal === undefined ? undefined : { signal })
+        persistedSnapshotsMap = new Map(listed.map((snap) => [snap.header.id, snap]))
+      } catch {
+        persistedSnapshotsMap = undefined
+      }
+    }
+    const activeScheduleItems = await this.loadActiveScheduleItems()
+    const removedCliSessionIds = new Set<string>()
+
     let trashedCount = 0
     let skippedActiveCount = 0
     let failedCount = 0
 
-    for (const rawId of sessionIds) {
-      signal?.throwIfAborted()
-      if (progress?.shouldStop?.()) break
-      const rawKey = String(rawId)
-      const hintTitle = progress?.titles?.[rawKey] ?? cliById.get(rawKey)?.title?.trim() ?? rawKey
-      progress?.onItemStart?.(rawKey, hintTitle)
-      let sessionId: string
-      try {
-        sessionId = validateLocalSessionId(rawId)
-      } catch (error) {
-        failedCount += 1
-        const outcome: SessionCleanupTrashItemResult = {
-          sessionId: rawKey,
-          title: hintTitle,
-          status: 'failed',
-          code: error instanceof SessionDeletionError ? error.code : 'SESSION_CLEANUP_INVALID_REQUEST',
-          message: error instanceof Error ? error.message : String(error),
+    try {
+      for (let index = 0; index < sessionIds.length; index += 1) {
+        if (index > 0) await yieldToEventLoop()
+        signal?.throwIfAborted()
+        if (progress?.shouldStop?.()) break
+        const rawId = sessionIds[index]!
+        const rawKey = String(rawId)
+        const hintTitle = progress?.titles?.[rawKey] ?? cliById.get(rawKey)?.title?.trim() ?? rawKey
+        progress?.onItemStart?.(rawKey, hintTitle)
+        let sessionId: string
+        try {
+          sessionId = validateLocalSessionId(rawId)
+        } catch (error) {
+          failedCount += 1
+          const outcome: SessionCleanupTrashItemResult = {
+            sessionId: rawKey,
+            title: hintTitle,
+            status: 'failed',
+            code: error instanceof SessionDeletionError ? error.code : 'SESSION_CLEANUP_INVALID_REQUEST',
+            message: error instanceof Error ? error.message : String(error),
+          }
+          results.push(outcome)
+          progress?.onItemComplete?.(outcome)
+          continue
         }
+
+        const outcome = await coordinator.serialize(sessionId, () =>
+          this.trashSingleSession({
+            callerKey,
+            sessionId,
+            includeExternal,
+            cliRecord: cliById.get(sessionId) ?? null,
+            cliById,
+            removedCliSessionIds,
+            ...(persistedSnapshotsMap === undefined ? {} : { persistedSnapshotsMap }),
+            ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
+            fallbackTitle: hintTitle,
+            coordinator,
+            ...(signal === undefined ? {} : { signal }),
+          }),
+        )
+
+        if (outcome.status === 'trashed') trashedCount += 1
+        else if (outcome.status === 'skipped-active') skippedActiveCount += 1
+        else failedCount += 1
         results.push(outcome)
         progress?.onItemComplete?.(outcome)
-        continue
       }
+    } finally {
+      if (removedCliSessionIds.size > 0) {
+        await removeCliSessionRecordsFromFile(
+          resolveCliSessionsFilePath(this.options.stateDirectory),
+          removedCliSessionIds,
+        ).catch(() => 0)
+      }
+    }
 
-      const outcome = await coordinator.serialize(sessionId, () =>
-        this.trashSingleSession({
-          callerKey,
-          sessionId,
-          includeExternal,
-          cliRecord: cliById.get(sessionId) ?? null,
-          fallbackTitle: hintTitle,
-          coordinator,
-          ...(signal === undefined ? {} : { signal }),
-        }),
-      )
-
-      if (outcome.status === 'trashed') trashedCount += 1
-      else if (outcome.status === 'skipped-active') skippedActiveCount += 1
-      else failedCount += 1
-      results.push(outcome)
-      progress?.onItemComplete?.(outcome)
+    // Reconcile SQLite search index at most once after the batch (only if already open).
+    if (trashedCount > 0 && !progress?.shouldStop?.() && !signal?.aborted) {
+      await yieldToEventLoop()
+      await this.reconcileSearchIndexOnceAfterBatch(signal)
     }
 
     return {
@@ -409,9 +455,11 @@ export class SessionCleanupService {
     let restoredCount = 0
     let failedCount = 0
 
-    for (const rawTrashId of trashIds) {
+    for (let index = 0; index < trashIds.length; index += 1) {
+      if (index > 0) await yieldToEventLoop()
       signal?.throwIfAborted()
       if (progress?.shouldStop?.()) break
+      const rawTrashId = trashIds[index]!
       const rawKey = String(rawTrashId)
       const hintTitle = progress?.titles?.[rawKey] ?? rawKey
       progress?.onItemStart?.(rawKey, hintTitle)
@@ -501,9 +549,11 @@ export class SessionCleanupService {
     let failedCount = 0
     let totalFreedBytes = 0
 
-    for (const rawTrashId of targetIds) {
+    for (let index = 0; index < targetIds.length; index += 1) {
+      if (index > 0) await yieldToEventLoop()
       signal?.throwIfAborted()
       if (progress?.shouldStop?.()) break
+      const rawTrashId = targetIds[index]!
       const rawKey = String(rawTrashId)
       const hintTitle = ownedById.get(rawKey)?.title ?? progress?.titles?.[rawKey] ?? rawKey
       progress?.onItemStart?.(rawKey, hintTitle)
@@ -672,16 +722,58 @@ export class SessionCleanupService {
     })
   }
 
+  private async loadActiveScheduleItems(): Promise<readonly ScheduleTaskLike[] | undefined> {
+    const schedule = readService(this.options.dshContext, 'schedule') as {
+      list?(request?: { readonly active?: boolean }): Promise<{ readonly items?: readonly ScheduleTaskLike[] }> | { readonly items?: readonly ScheduleTaskLike[] }
+    } | undefined
+    if (schedule === undefined || typeof schedule.list !== 'function') return undefined
+    try {
+      const listed = await schedule.list({ active: true })
+      return Array.isArray(listed?.items) ? listed.items : []
+    } catch {
+      return undefined
+    }
+  }
+
+  private async reconcileSearchIndexOnceAfterBatch(signal?: AbortSignal): Promise<void> {
+    const sessionQuery = readSearchIndexReconcileAdapter(this.options.dshContext)
+    if (sessionQuery === undefined || shouldSkipSearchIndexReconcile(sessionQuery)) return
+    try {
+      await sessionQuery.searchSessions(
+        { query: 'a', sessionFilters: [{ kind: 'id', values: ['__codingns_batch_reconcile__'] }] },
+        signal === undefined ? undefined : { signal },
+      )
+    } catch {
+      // Best-effort post-batch reconciliation; DSH also reconciles lazily on user search.
+    }
+  }
+
   private async trashSingleSession(input: {
     readonly callerKey: string
     readonly sessionId: string
     readonly includeExternal: boolean
     readonly cliRecord: CodingNsCliSessionRecord | null
+    readonly cliById?: ReadonlyMap<string, CodingNsCliSessionRecord>
+    readonly removedCliSessionIds?: Set<string>
+    readonly persistedSnapshotsMap?: Map<string, DshSessionPersistenceSnapshotLike>
+    readonly activeScheduleItems?: readonly ScheduleTaskLike[]
     readonly fallbackTitle?: string
     readonly coordinator: AcquiredSessionCoordinator
     readonly signal?: AbortSignal
   }): Promise<SessionCleanupTrashItemResult> {
-    const { callerKey, sessionId, includeExternal, cliRecord, fallbackTitle, coordinator, signal } = input
+    const {
+      callerKey,
+      sessionId,
+      includeExternal,
+      cliRecord,
+      cliById,
+      removedCliSessionIds,
+      persistedSnapshotsMap,
+      activeScheduleItems,
+      fallbackTitle,
+      coordinator,
+      signal,
+    } = input
     const location = readPersistenceLocationAdapter(this.options.dshContext)
     const immediateAdapter = readImmediateDeletionAdapter(this.options.dshContext)
     const restartAdapter = readRestartReplayAdapter(this.options.dshContext)
@@ -717,12 +809,15 @@ export class SessionCleanupService {
       }
     }
 
+    const preloadedSnapshots = persistedSnapshotsMap === undefined ? undefined : [...persistedSnapshotsMap.values()]
     const inspection = await inspectSessionActivityAndLineage({
       sessionId,
       header: verifiedRoot.header,
       persistence: location.persistence,
       dshContext: this.options.dshContext,
       admissionGuard: coordinator.guard,
+      ...(preloadedSnapshots === undefined ? {} : { persistedSnapshots: preloadedSnapshots }),
+      ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
       ...(signal === undefined ? {} : { signal }),
     })
 
@@ -793,34 +888,10 @@ export class SessionCleanupService {
     }
     verifiedTargets.push(verifiedRoot)
 
-    // Pre-check external agent active write window before touching DSH locks/files.
     const adapterId = normalizeCleanupAdapterId(cliRecord?.adapterId ?? 'dsh')
     const externalHandler = includeExternal && adapterId !== 'dsh' && cliRecord?.providerSessionId
       ? this.externalRegistry.get(adapterId)
       : undefined
-
-    if (externalHandler !== undefined && cliRecord?.providerSessionId) {
-      const extInspect = await externalHandler.inspect(
-        {
-          adapterId,
-          providerSessionId: cliRecord.providerSessionId,
-          ...(cliRecord.rawStoreRef === undefined ? {} : { rawStoreRef: cliRecord.rawStoreRef }),
-          ...(cliRecord.cwd === undefined ? {} : { cwd: cliRecord.cwd }),
-        },
-        { now: this.now(), env: this.externalEnv, ...(signal === undefined ? {} : { signal }) },
-      )
-      if (extInspect.active) {
-        return {
-          sessionId,
-          title,
-          status: 'skipped-active',
-          code: 'SESSION_CLEANUP_ACTIVE_SKIPPED',
-          message: `External ${adapterDisplayName(adapterId)} session files were modified recently and may still be active`,
-          activeReasons: extInspect.activeReasons,
-          canQueueRestartDeletion: false,
-        }
-      }
-    }
 
     // Acquire admission reservations + cross-process write leases for every target session.
     const reservations: SessionAdmissionReservation[] = []
@@ -841,6 +912,8 @@ export class SessionCleanupService {
         persistence: location.persistence,
         dshContext: this.options.dshContext,
         admissionGuard: coordinator.guard,
+        ...(preloadedSnapshots === undefined ? {} : { persistedSnapshots: preloadedSnapshots }),
+        ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
         ...(signal === undefined ? {} : { signal }),
       })
       if (recheck.activityUnverified || recheck.activeReasons.length > 0) {
@@ -961,16 +1034,25 @@ export class SessionCleanupService {
       }
       await this.trashStore.writeManifest(manifest)
 
-      // Step C: Execute derived cleanup for every moved session (workspace, projection cache, spill, search index).
+      // Step C: Execute derived cleanup for every moved session (workspace, projection cache, spill).
+      // Search-index reconciliation is deferred to a single post-batch pass to avoid O(N^2) SQLite stalls.
       for (const target of verifiedTargets) {
+        persistedSnapshotsMap?.delete(target.sessionId)
         const plan = inspectAvailableCleanupPlan({ sessionId: target.sessionId, dshContext: this.options.dshContext })
+        const batchItems = plan.items.filter((item) => item !== 'search-index')
         await executeDerivedCleanup({
           sessionId: target.sessionId,
-          items: plan.items,
+          items: batchItems,
           persistence: location.persistence,
           dshContext: this.options.dshContext,
           onSessionRemoved: async (sid) => {
-            await removeCliSessionRecordFromFile(resolveCliSessionsFilePath(this.options.stateDirectory), sid).catch(() => false)
+            if (cliById === undefined || cliById.has(sid)) {
+              if (removedCliSessionIds !== undefined) {
+                removedCliSessionIds.add(sid)
+              } else {
+                await removeCliSessionRecordsFromFile(resolveCliSessionsFilePath(this.options.stateDirectory), new Set([sid])).catch(() => 0)
+              }
+            }
             this.archiveTimestamps.remove(sid)
             await this.options.onSessionRemoved?.(sid)
           },
@@ -1143,6 +1225,12 @@ export class SessionCleanupService {
       ...(warnings.length > 0 ? { warnings } : {}),
     }
   }
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve)
+  })
 }
 
 function deduplicateIds(values: readonly string[] | undefined): string[] {
