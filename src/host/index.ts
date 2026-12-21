@@ -52,6 +52,7 @@ import { resolveHostPushLocale } from './browser-text.js'
 import { getAdapterRegistry } from './cli-adapters/registry-holder.js'
 import { AgentRoleService } from './roles/service.js'
 import { ArchiveTimestampTracker } from './session-cleanup/archive-timestamps.js'
+import { ArchivedSessionAutoEvictor } from './session-cleanup/live-eviction.js'
 import { installActivationFailureLog } from './activation-failure-log.js'
 
 export async function apply(ctx?: Context): Promise<void> {
@@ -248,6 +249,8 @@ export async function apply(ctx?: Context): Promise<void> {
       dshContext: hostCtx,
     })
     hostCtx.effect(() => () => archiveTimestamps.dispose(), 'codingns4dsh: 会话归档时间追踪')
+    const archivedAutoEvictor = new ArchivedSessionAutoEvictor({ dshContext: hostCtx })
+    hostCtx.effect(() => () => archivedAutoEvictor.dispose(), 'codingns4dsh: 归档会话自动内存释放')
     const webServerPort = (hostCtx as Context & { webServer: { port?: number } }).webServer.port
     const browserEntryUrl = capabilityProfile.capabilities.get('web.browser-entry-url')?.value as BrowserEntryUrl | undefined
     const dshWebAuthenticatedUrl = webServerPort === undefined ? undefined : browserEntryUrl?.(`http://127.0.0.1:${webServerPort}`)

@@ -1,6 +1,10 @@
 import { rm } from 'node:fs/promises'
 import { readAttachmentCleanupAdapter } from '../../dsh-capabilities/host/attachment-cleanup-adapter.js'
 import {
+  isMemoryResidencyOnlyReasons,
+  readLiveSessionEvictionAdapter,
+} from '../../dsh-capabilities/host/live-session-eviction-adapter.js'
+import {
   readImmediateDeletionAdapter,
   readPersistenceLocationAdapter,
   readRestartReplayAdapter,
@@ -16,6 +20,9 @@ import {
   SessionCleanupError,
   validateTrashId,
   type SessionCleanupAttachmentGcReport,
+  type SessionCleanupEvictMemoryItemResult,
+  type SessionCleanupEvictMemoryRequest,
+  type SessionCleanupEvictMemoryResult,
   type SessionCleanupListRequest,
   type SessionCleanupListResult,
   type SessionCleanupListTrashResult,
@@ -45,6 +52,7 @@ import { locateAndVerifyTarget, type VerifiedTargetLocation } from '../session-d
 import { ArchiveTimestampTracker } from './archive-timestamps.js'
 import { extractUserAttachmentsFromSessionDir, gcOrphanedUserAttachments } from './attachments.js'
 import { adapterDisplayName, buildSessionCleanupCatalog } from './catalog.js'
+import { evictIdleSessionTree } from './live-eviction.js'
 import {
   measurePathBytes,
   movePathsToTrashWithRollback,
@@ -179,12 +187,14 @@ export class SessionCleanupService {
       ? await location.persistence.list(signal === undefined ? undefined : { signal }).catch(() => undefined)
       : undefined
     const preloadedScheduleItems = await this.loadActiveScheduleItems()
+    const evictionAdapter = readLiveSessionEvictionAdapter(this.options.dshContext)
 
     const items: SessionCleanupPreviewItem[] = []
     let totalSubagents = 0
     let totalDshBytes = 0
     let totalExternalBytes = 0
     let skippedActiveCount = 0
+    let autoEvictCount = 0
     const attachmentSizes = new Map<string, number>()
 
     for (let index = 0; index < sessionIds.length; index += 1) {
@@ -291,12 +301,23 @@ export class SessionCleanupService {
         }
       }
 
+      const reasonsList = [...activeReasons]
+      const memoryResidentOnly = isMemoryResidencyOnlyReasons(reasonsList)
+      const canEvictMemory = active
+        && memoryResidentOnly
+        && evictionAdapter !== undefined
+        && catalog.backendSupported
+        && (catalogItem?.canEvictMemory ?? evictionAdapter.canEvict(sessionId))
+
       const canQueueRestartDeletion = active
         && catalog.backendSupported
         && readRestartReplayAdapter(this.options.dshContext) !== undefined
         && coordinator.guard.isInstalled
 
-      if (active) skippedActiveCount += 1
+      if (active) {
+        if (canEvictMemory) autoEvictCount += 1
+        else skippedActiveCount += 1
+      }
       totalSubagents += subagentCount
       totalDshBytes += dshBytes
       totalExternalBytes += externalBytes
@@ -314,7 +335,9 @@ export class SessionCleanupService {
         attachmentCount,
         attachmentBytes,
         active,
-        activeReasons: [...activeReasons],
+        activeReasons: reasonsList,
+        memoryResidentOnly,
+        canEvictMemory,
         canQueueRestartDeletion,
       })
     }
@@ -331,6 +354,7 @@ export class SessionCleanupService {
       totalAttachmentBytes,
       attachmentCount: attachmentSizes.size,
       skippedActiveCount,
+      autoEvictCount,
     }
   }
 
@@ -810,7 +834,7 @@ export class SessionCleanupService {
     }
 
     const preloadedSnapshots = persistedSnapshotsMap === undefined ? undefined : [...persistedSnapshotsMap.values()]
-    const inspection = await inspectSessionActivityAndLineage({
+    let inspection = await inspectSessionActivityAndLineage({
       sessionId,
       header: verifiedRoot.header,
       persistence: location.persistence,
@@ -829,6 +853,39 @@ export class SessionCleanupService {
         status: 'unsupported',
         code: inspection.blockingReasonCode ?? 'SESSION_DELETION_SUBAGENT_WITH_PARENT',
         message: inspection.blockingMessage ?? 'Subagent sessions cannot be cleaned independently while their parent exists',
+      }
+    }
+
+    // If the session is only resident in memory (no running turn/job/schedule/subagent),
+    // safely evict it from Host memory before moving to Trash so no Host restart is needed.
+    if (
+      !inspection.activityUnverified
+      && inspection.activeReasons.length > 0
+      && isMemoryResidencyOnlyReasons(inspection.activeReasons)
+      && readLiveSessionEvictionAdapter(this.options.dshContext) !== undefined
+    ) {
+      const eviction = await evictIdleSessionTree({
+        sessionId,
+        header: verifiedRoot.header,
+        dshContext: this.options.dshContext,
+        persistence: location.persistence,
+        admissionGuard: coordinator.guard,
+        ...(preloadedSnapshots === undefined ? {} : { persistedSnapshots: preloadedSnapshots }),
+        ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
+        preserveInSessionList: false,
+        ...(signal === undefined ? {} : { signal }),
+      })
+      if (eviction.status === 'evicted' || eviction.status === 'not-resident') {
+        inspection = await inspectSessionActivityAndLineage({
+          sessionId,
+          header: verifiedRoot.header,
+          persistence: location.persistence,
+          dshContext: this.options.dshContext,
+          admissionGuard: coordinator.guard,
+          ...(preloadedSnapshots === undefined ? {} : { persistedSnapshots: preloadedSnapshots }),
+          ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
+          ...(signal === undefined ? {} : { signal }),
+        })
       }
     }
 
@@ -1223,6 +1280,89 @@ export class SessionCleanupService {
       status: 'restored',
       ...(workspaceFallback ? { workspaceFallback: true } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+    }
+  }
+
+  async evictMemory(
+    _callerKey: string,
+    request: SessionCleanupEvictMemoryRequest = {},
+    signal?: AbortSignal,
+  ): Promise<SessionCleanupEvictMemoryResult> {
+    signal?.throwIfAborted()
+    const coordinator = this.ensureCoordinator()
+    const adapter = readLiveSessionEvictionAdapter(this.options.dshContext)
+    const location = readPersistenceLocationAdapter(this.options.dshContext)
+    if (adapter === undefined || location === undefined) {
+      return {
+        supported: false,
+        results: [],
+        evictedCount: 0,
+        skippedRunningCount: 0,
+        notResidentCount: 0,
+        failedCount: 0,
+      }
+    }
+
+    const preloadedSnapshots = await location.persistence.list(signal === undefined ? undefined : { signal })
+    const snapshotById = new Map(preloadedSnapshots.map((snap) => [snap.header.id, snap]))
+    const activeScheduleItems = await this.loadActiveScheduleItems()
+
+    let targetIds: string[]
+    if (Array.isArray(request.sessionIds) && request.sessionIds.length > 0) {
+      targetIds = deduplicateIds(request.sessionIds).map((id) => validateLocalSessionId(id))
+    } else {
+      const workspaceRegistry = readWorkspaceCleanupAdapter(this.options.dshContext)
+      const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? [])
+      const liveSessions = readService(this.options.dshContext, 'sessions') as { get?(id: string): unknown } | undefined
+      const liveAgents = readService(this.options.dshContext, 'agents') as { get?(id: string): unknown } | undefined
+      targetIds = []
+      for (const snap of preloadedSnapshots) {
+        const id = snap.header.id
+        if (snap.header.origin === 'subagent') continue
+        if (request.archivedOnly === true && !archivedSet.has(id)) continue
+        const isResident = liveSessions?.get?.(id) !== undefined
+          || liveAgents?.get?.(id) !== undefined
+          || coordinator.guard.hasActiveWriter(id)
+        if (isResident) targetIds.push(id)
+      }
+    }
+
+    const results: SessionCleanupEvictMemoryItemResult[] = []
+    let evictedCount = 0
+    let skippedRunningCount = 0
+    let notResidentCount = 0
+    let failedCount = 0
+
+    for (let index = 0; index < targetIds.length; index += 1) {
+      if (index > 0) await yieldToEventLoop()
+      signal?.throwIfAborted()
+      const sessionId = targetIds[index]!
+      const snap = snapshotById.get(sessionId)
+      const itemResult = await evictIdleSessionTree({
+        sessionId,
+        ...(snap === undefined ? {} : { header: snap.header }),
+        dshContext: this.options.dshContext,
+        persistence: location.persistence,
+        admissionGuard: coordinator.guard,
+        persistedSnapshots: preloadedSnapshots,
+        ...(activeScheduleItems === undefined ? {} : { activeScheduleItems }),
+        preserveInSessionList: true,
+        ...(signal === undefined ? {} : { signal }),
+      })
+      results.push(itemResult)
+      if (itemResult.status === 'evicted') evictedCount += 1
+      else if (itemResult.status === 'skipped-running') skippedRunningCount += 1
+      else if (itemResult.status === 'not-resident') notResidentCount += 1
+      else failedCount += 1
+    }
+
+    return {
+      supported: true,
+      results,
+      evictedCount,
+      skippedRunningCount,
+      notResidentCount,
+      failedCount,
     }
   }
 }

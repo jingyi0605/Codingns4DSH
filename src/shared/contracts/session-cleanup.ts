@@ -13,6 +13,7 @@ export const SESSION_CLEANUP_RPC_ENDPOINTS = [
   'sessionCleanup/listJobs',
   'sessionCleanup/cancelJob',
   'sessionCleanup/clearFinishedJobs',
+  'sessionCleanup/evictMemory',
 ] as const
 
 export const SESSION_CLEANUP_WORKSPACE_NONE = '__none__'
@@ -96,6 +97,9 @@ export interface SessionCleanupItem {
   readonly externalBytes: number | null
   readonly active: boolean
   readonly activeReasons: readonly string[]
+  readonly memoryResident?: boolean
+  readonly memoryResidentOnly?: boolean
+  readonly canEvictMemory?: boolean
   readonly canQueueRestartDeletion: boolean
 }
 
@@ -133,6 +137,8 @@ export interface SessionCleanupPreviewItem {
   readonly attachmentBytes: number
   readonly active: boolean
   readonly activeReasons: readonly string[]
+  readonly memoryResidentOnly?: boolean
+  readonly canEvictMemory?: boolean
   readonly canQueueRestartDeletion: boolean
 }
 
@@ -145,6 +151,7 @@ export interface SessionCleanupPreviewTrashResult {
   readonly totalAttachmentBytes: number
   readonly attachmentCount: number
   readonly skippedActiveCount: number
+  readonly autoEvictCount?: number
 }
 
 export interface SessionCleanupTrashRequest {
@@ -419,6 +426,34 @@ export interface SessionCleanupCancelJobRequest {
 export interface SessionCleanupClearFinishedJobsResult {
   readonly removedCount: number
   readonly jobs: readonly SessionCleanupJobView[]
+}
+
+export interface SessionCleanupEvictMemoryRequest {
+  readonly sessionIds?: readonly string[]
+  readonly archivedOnly?: boolean
+}
+
+export type SessionCleanupEvictMemoryItemStatus =
+  | 'evicted'
+  | 'not-resident'
+  | 'skipped-running'
+  | 'unsupported'
+  | 'failed'
+
+export interface SessionCleanupEvictMemoryItemResult {
+  readonly sessionId: string
+  readonly status: SessionCleanupEvictMemoryItemStatus
+  readonly activeReasons?: readonly string[]
+  readonly message?: string
+}
+
+export interface SessionCleanupEvictMemoryResult {
+  readonly supported: boolean
+  readonly results: readonly SessionCleanupEvictMemoryItemResult[]
+  readonly evictedCount: number
+  readonly skippedRunningCount: number
+  readonly notResidentCount: number
+  readonly failedCount: number
 }
 
 const TRASH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u

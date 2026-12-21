@@ -1,6 +1,11 @@
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
+  hasMemoryResidencyReason,
+  isMemoryResidencyOnlyReasons,
+  readLiveSessionEvictionAdapter,
+} from '../../dsh-capabilities/host/live-session-eviction-adapter.js'
+import {
   readPersistenceLocationAdapter,
   readRestartReplayAdapter,
   readService,
@@ -139,6 +144,7 @@ export async function buildSessionCleanupCatalog(
     list?(): readonly { readonly id?: string; readonly status?: string; readonly session?: { readonly id?: string } }[]
   } | undefined
   const liveJobs = readService(dshContext, 'jobs') as { list?(sessionId?: string): readonly { readonly status?: string }[] } | undefined
+  const evictionAdapter = readLiveSessionEvictionAdapter(dshContext)
   const restartSupported = readRestartReplayAdapter(dshContext) !== undefined && (admissionGuard?.isInstalled ?? false)
 
   const allRootItems: SessionCleanupItem[] = []
@@ -188,15 +194,24 @@ export async function buildSessionCleanupCatalog(
       ? { support: 'none' as const, reason: undefined }
       : externalRegistry.supportFor(adapterId)
 
+    const descendantIds = descendants.map((d) => d.header.id)
     const activeReasons = collectFastActiveReasons({
       sessionId,
-      descendantIds: descendants.map((d) => d.header.id),
+      descendantIds,
       liveSessions,
       liveAgents,
       liveJobs,
       admissionGuard,
     })
     const active = activeReasons.length > 0
+    const memoryResident = hasMemoryResidencyReason(activeReasons)
+    const memoryResidentOnly = isMemoryResidencyOnlyReasons(activeReasons)
+    const canEvictMemory = memoryResidentOnly
+      && evictionAdapter !== undefined
+      && [sessionId, ...descendantIds].every(
+        (id) => (liveSessions?.get?.(id) === undefined && liveAgents?.get?.(id) === undefined)
+          || evictionAdapter.canEvict(id),
+      )
 
     allRootItems.push({
       sessionId,
@@ -219,6 +234,9 @@ export async function buildSessionCleanupCatalog(
       externalBytes: null,
       active,
       activeReasons,
+      memoryResident,
+      memoryResidentOnly,
+      canEvictMemory,
       canQueueRestartDeletion: active && restartSupported && !hasNonJsonl,
     })
 

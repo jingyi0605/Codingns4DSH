@@ -6,6 +6,7 @@ import type { FeatureModule } from '../../shared/contracts/feature.js'
 import {
   SessionCleanupError,
   type SessionCleanupCancelJobRequest,
+  type SessionCleanupEvictMemoryRequest,
   type SessionCleanupListRequest,
   type SessionCleanupPreviewTrashRequest,
   type SessionCleanupPurgeRequest,
@@ -148,6 +149,8 @@ export function createSessionCleanupFeature(
           }
           case 'clearFinishedJobs':
             return service.jobs.clearFinishedJobs(callerKey)
+          case 'evictMemory':
+            return service.evictMemory(callerKey, fields(payload) as unknown as SessionCleanupEvictMemoryRequest, signal)
           default:
             throw new SessionCleanupError('SESSION_CLEANUP_UNKNOWN_ACTION', `Unknown sessionCleanup action: ${action}`)
         }
