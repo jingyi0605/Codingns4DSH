@@ -275,7 +275,8 @@ export function claudeAllowedBridgeTools(
   const includeSubagent = options?.includeSubagent ?? true
   const includeCloudComputer = options?.includeCloudComputer ?? (getCloudComputerBridge() !== undefined)
   const includePeerWorkspace = options?.includePeerWorkspace ?? false
-  const includeAgentRoles = options?.includeAgentRoles ?? (getAgentRoleBridge() !== undefined)
+  const agentRoleBridge = getAgentRoleBridge()
+  const includeAgentRoles = options?.includeAgentRoles ?? (agentRoleBridge !== undefined && agentRoleBridge.available?.() !== false)
   const tools: string[] = []
   if (options?.includeConnectors) tools.push(...CONNECTOR_TOOLS.map(tool => 'mcp__codingns__' + tool.name))
   if (options?.includeCua) tools.push(...CUA_TOOLS.map(tool => 'mcp__codingns__' + tool.name))

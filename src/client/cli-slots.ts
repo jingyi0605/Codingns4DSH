@@ -552,12 +552,14 @@ function NativeApprovalSlot(props: CliSlotProps & {
 }
 
 function isLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
-  return settings?.getSnapshot().value?.modules.agentRoles !== false
+  return typeof settings?.getSnapshot === 'function'
+    ? settings.getSnapshot().value?.modules?.agentRoles !== false
+    : true
 }
 
 function useLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
   return useSyncExternalStore(
-    (listener) => (settings === undefined ? () => undefined : settings.subscribe(listener)),
+    (listener) => (typeof settings?.subscribe === 'function' ? settings.subscribe(listener) : () => undefined),
     () => isLocalAgentRolesEnabled(settings),
     () => isLocalAgentRolesEnabled(settings),
   )

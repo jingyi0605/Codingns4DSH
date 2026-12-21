@@ -181,7 +181,9 @@ export interface RegisterDelegateCommandOptions {
 }
 
 function isLocalAgentRolesEnabled(settings: CodingNsClientServices['settings'] | undefined): boolean {
-  return settings?.getSnapshot().value?.modules.agentRoles !== false
+  return typeof settings?.getSnapshot === 'function'
+    ? settings.getSnapshot().value?.modules?.agentRoles !== false
+    : true
 }
 
 /**

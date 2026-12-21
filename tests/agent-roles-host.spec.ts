@@ -10,9 +10,10 @@ import { DEFAULT_CODINGNS_SETTINGS, type CodingNsSettings } from '../src/shared/
 import { createAgentRolesFeature } from '../src/host/features/agent-roles.js'
 import { createCliAdaptersFeature } from '../src/host/cli-adapters/feature.js'
 import { CodingNsCliAdapterRegistry } from '../src/host/cli-adapters/registry.js'
+import { CodingNsCliSessionStore } from '../src/host/cli-adapters/session-store.js'
 import { setSubagentBridge } from '../src/host/cli-bridge/bridge-holder.js'
 import { startSubagentBridgeServer } from '../src/host/cli-bridge/bridge-server.js'
-import { acpBridgeMcpServers, agentRoleBridgeActive, commandCodeBridgeEnvironment } from '../src/host/cli-bridge/injections.js'
+import { acpBridgeMcpServers, agentRoleBridgeActive, claudeAllowedBridgeTools, commandCodeBridgeEnvironment } from '../src/host/cli-bridge/injections.js'
 import type { CodingNsHostServices } from '../src/host/features/types.js'
 import { createRoleAvatarHandler } from '../src/host/roles/avatar-assets.js'
 import { generateRoleAvatar } from '../src/host/roles/avatar-generator.js'
@@ -348,7 +349,11 @@ test('cli/roles lists the Agent Host roles for the picker without sending role i
   const dir = await mkdtemp(join(tmpdir(), 'codingns-cli-roles-'))
   const table = new CodingNsRpcTable()
   const service = new AgentRoleService({ stateDir: dir, locale: () => 'zh-CN' })
-  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const registry = new CodingNsCliAdapterRegistry(
+    [{ descriptor: { id: 'codex', name: 'Codex' } } as never],
+    undefined,
+    { sessionStore: new CodingNsCliSessionStore() },
+  )
   const features = new FeatureRegistry<CodingNsHostServices>({ rpc: table, agentRoles: service })
   features.register(createCliAdaptersFeature({ registry }) as never)
   try {
@@ -410,7 +415,11 @@ test('disabling agentRoles module stops cli/roles and cli/session/set role resol
     get: () => currentSettings,
     watch: () => () => undefined,
   }
-  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const registry = new CodingNsCliAdapterRegistry(
+    [{ descriptor: { id: 'codex', name: 'Codex' } } as never],
+    undefined,
+    { sessionStore: new CodingNsCliSessionStore() },
+  )
   const features = new FeatureRegistry<CodingNsHostServices>({
     rpc: table,
     agentRoles: service,
@@ -443,7 +452,22 @@ test('disabling agentRoles module stops cli/roles and cli/session/set role resol
     assert.equal(disabledSession.roleSnapshot, undefined)
 
     // Explicit clear (roleSlug: '') remains allowed while disabled so legacy sessions can drop their role binding.
-    registry.setSession('sess-legacy-role', { adapterId: 'codex', roleSlug: sampleSlug })
+    registry.setSession('sess-legacy-role', {
+      adapterId: 'codex',
+      roleSlug: sampleSlug,
+      roleSnapshot: {
+        slug: sampleSlug,
+        name: seeded[0]!.name,
+        avatar: seeded[0]!.avatar,
+        accentColor: seeded[0]!.accentColor,
+        adapterId: 'codex',
+      },
+    })
+    const adapterMapRpc = table.resolve('cli/session/adapter-map')
+    assert.ok(adapterMapRpc)
+    const disabledMap = await adapterMapRpc.handler(adapterMapRpc.action, {}) as ReadonlyArray<{ sessionId: string; roleSnapshot?: unknown }>
+    assert.equal(disabledMap.find((item) => item.sessionId === 'sess-legacy-role')?.roleSnapshot, undefined)
+
     const clearedSession = await setSessionRpc.handler(setSessionRpc.action, {
       sessionId: 'sess-legacy-role',
       adapterId: 'codex',
@@ -465,6 +489,8 @@ test('disabling agentRoles module stops cli/roles and cli/session/set role resol
       roleSlug: sampleSlug,
     }) as { roleSnapshot?: { slug: string } }
     assert.equal(enabledSession.roleSnapshot?.slug, sampleSlug)
+    const enabledMap = await adapterMapRpc.handler(adapterMapRpc.action, {}) as ReadonlyArray<{ sessionId: string; roleSnapshot?: { slug: string } }>
+    assert.equal(enabledMap.find((item) => item.sessionId === 'sess-enabled-role')?.roleSnapshot?.slug, sampleSlug)
   } finally {
     await features.disable('cliAdapters')
     await rm(dir, { recursive: true, force: true })
@@ -516,7 +542,11 @@ test('toggling agentRoles off mid-flight prevents cli/session/set and prompt-ass
     get: (name: string) => (name === 'prompt' ? fakeDshContext.prompt : undefined),
   }
 
-  const registry = new CodingNsCliAdapterRegistry([{ descriptor: { id: 'codex', name: 'Codex' } } as never])
+  const registry = new CodingNsCliAdapterRegistry(
+    [{ descriptor: { id: 'codex', name: 'Codex' } } as never],
+    undefined,
+    { sessionStore: new CodingNsCliSessionStore() },
+  )
   const features = new FeatureRegistry<CodingNsHostServices>({
     rpc: table,
     agentRoles: delayedService,
@@ -616,6 +646,7 @@ test('agentRoleBridgeActive, CLI bridge injections, and /v1/roles immediately re
   try {
     await features.start('agentRoles')
     assert.equal(agentRoleBridgeActive('sess-bridge-1'), true)
+    assert.match(claudeAllowedBridgeTools(false), /mcp__codingns__agent_role_list/u)
     assert.equal(commandCodeBridgeEnvironment('sess-bridge-1', 'command-code').CODINGNS_AGENT_ROLES_ENABLED, '1')
     assert.ok(acpBridgeMcpServers('sess-bridge-1', 'kimi').length > 0)
     assert.ok(registeredTools.has('agent_role_list'))
@@ -640,6 +671,7 @@ test('agentRoleBridgeActive, CLI bridge injections, and /v1/roles immediately re
     for (const listener of watchers) listener()
 
     assert.equal(agentRoleBridgeActive('sess-bridge-1'), false)
+    assert.doesNotMatch(claudeAllowedBridgeTools(false), /mcp__codingns__agent_role_list/u)
     assert.equal(commandCodeBridgeEnvironment('sess-bridge-1', 'command-code').CODINGNS_AGENT_ROLES_ENABLED, undefined)
     assert.deepEqual(acpBridgeMcpServers('sess-bridge-1', 'kimi'), [])
 

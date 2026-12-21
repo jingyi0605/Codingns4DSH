@@ -758,7 +758,9 @@ export function createCliAdaptersFeature(options: {
           case 'session/list': return registry.listSessions(readSessionListOptions(payload))
           case 'session/adapter-map':
             // 列表查询只返回持久化索引，不能触发会话加载或历史解析。
-            return sessionStore.adapterBindings()
+            return activeAgentRoles() === undefined
+              ? sessionStore.adapterBindings().map(({ roleSnapshot: _roleSnapshot, ...binding }) => binding)
+              : sessionStore.adapterBindings()
           case 'session/archive': return registry.archiveSession(readSessionId(payload))
           case 'session/steer': return translateSteerPrompt(translationRecovery, registry, readSessionId(payload), readPrompt(payload), false, signal)
           case 'session/follow-up': return translateSteerPrompt(translationRecovery, registry, readSessionId(payload), readPrompt(payload), true, signal)
@@ -1678,8 +1680,7 @@ function registerDelegationAgentHooks(
       if (hasCarrier) {
         // Use accepted content and retain any attachment or metadata added by another pre-step hook.
         const claimed = decision.messages.filter((_message, index) => positions[index]! >= 0)
-        const currentAgentRoles = typeof agentRoles === 'function' ? agentRoles() : agentRoles
-        const resolveRole = (slug: string) => currentAgentRoles?.getCached(slug)
+        const resolveRole = (slug: string) => (typeof agentRoles === 'function' ? agentRoles() : agentRoles)?.getCached(slug)
         const catalog = await registry.catalogForUse(delegationAdapterIds(claimed, resolveRole))
         if (stale()) return { kind: 'reject' }
         if (isDelegationBridgeUnavailable(sessionId, adapterId)) return decision

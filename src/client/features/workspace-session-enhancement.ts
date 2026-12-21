@@ -7,6 +7,7 @@ import {
   fetchSessionAdapters,
   removeSessionAdapter,
   replaceSessionAdapters,
+  sessionRoleSnapshot,
 } from '../session-adapter-cache.js'
 import { startSessionDeletionUi, type SessionDeletionControllerHandle } from '../session-deletion.js'
 import { createSessionAdapterRecheck } from '../session-adapter-recheck.js'
@@ -62,6 +63,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     let visibilityDom: WorkspaceSessionVisibilityDomController | undefined
     let rightbarDom: WorkspaceSessionRightbarDomController | undefined
     let disposeAdapterRefresh: (() => void) | undefined
+    let triggerAdapterRefresh: (() => void) | undefined
     let disposeVisibilityRefresh: (() => void) | undefined
     let disposeSubscription: (() => void) | undefined
     let disposeQuickPhrases: (() => void) | undefined
@@ -71,6 +73,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     let desktopRefreshButton: DesktopRefreshButtonController | undefined
     let sessionCleanupDom: WorkspaceSessionCleanupDomController | undefined
     let lastSubscriptionUsageSignature: string | null = null
+    let lastAgentRolesEnabled: boolean | undefined
 
     const disableLogo = (): void => {
       generation += 1
@@ -78,6 +81,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       logoDom = undefined
       disposeAdapterRefresh?.()
       disposeAdapterRefresh = undefined
+      triggerAdapterRefresh = undefined
       clearSessionAdapters()
     }
     const enableArchive = (): void => {
@@ -243,6 +247,11 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       })
       logoDom = startWorkspaceSessionLogoDom({
         locale: context.services.locale,
+        roleSnapshotForSession: (sessionId) => (
+          context.services.settings.getSnapshot().value?.modules?.agentRoles === false
+            ? undefined
+            : sessionRoleSnapshot(sessionId)
+        ),
         onUnconfirmedSession: (sessionId) => recheck.note(sessionId),
       })
       let refreshing = false
@@ -263,6 +272,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
           if (dirty && generation === currentGeneration) { dirty = false; refreshAdapters() }
         })
       }
+      triggerAdapterRefresh = refreshAdapters
       refreshAdapters()
       // 工作区成员变化、切换会话和页面恢复时重读轻量索引，移除两秒定时扫描。
       const store = readNativeWorkspaceListStore(context.services.uiContext)
@@ -277,6 +287,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       globalThis.addEventListener?.('popstate', refreshAdapters)
       globalThis.addEventListener?.('focus', refreshAdapters)
       disposeAdapterRefresh = () => {
+        triggerAdapterRefresh = undefined
         recheck.dispose()
         removeStore?.()
         globalThis.removeEventListener?.('popstate', refreshAdapters)
@@ -336,6 +347,16 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
         if (disposeSubscription !== undefined) {
           disableSubscription()
           if (showSubscriptionUsage) enableSubscription()
+        }
+      }
+      const agentRolesEnabled = context.services.settings.getSnapshot().value?.modules?.agentRoles !== false
+      if (lastAgentRolesEnabled === undefined) {
+        lastAgentRolesEnabled = agentRolesEnabled
+      } else if (agentRolesEnabled !== lastAgentRolesEnabled) {
+        lastAgentRolesEnabled = agentRolesEnabled
+        if (logoDom !== undefined) {
+          logoDom.refresh()
+          if (agentRolesEnabled) triggerAdapterRefresh?.()
         }
       }
     }
