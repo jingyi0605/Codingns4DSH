@@ -84,7 +84,7 @@ if (updated !== source) await writeFile(versionPath, updated)
 
 // 共享下界随 DSH_COMPATIBILITY 更新；不能改写路由中写明的历史接口版本。
 
-for (const relativePath of ['README.md', 'README.en.md', 'profile/README.md']) {
+for (const relativePath of ['README.md', 'README.zh-CN.md', 'README.en.md', 'profile/README.md']) {
   const documentPath = join(root, relativePath)
   const document = await readFile(documentPath, 'utf8')
   let updatedDocument = document

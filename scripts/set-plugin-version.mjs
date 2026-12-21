@@ -38,7 +38,7 @@ if (!versionPattern.test(source)) throw new Error('没有找到 CODINGNS_VERSION
 const updated = source.replace(versionPattern, `$1${nextVersion}$2`)
 await writeFile(versionPath, updated)
 
-for (const relativePath of ['README.md', 'README.en.md', 'profile/README.md']) {
+for (const relativePath of ['README.md', 'README.zh-CN.md', 'README.en.md', 'profile/README.md']) {
   const documentPath = join(root, relativePath)
   const document = await readFile(documentPath, 'utf8')
   if (typeof previousVersion === 'string' && previousVersion !== nextVersion) {
