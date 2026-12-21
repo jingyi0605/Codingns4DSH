@@ -700,7 +700,9 @@ export function SessionCleanupDialog({
   const [trashList, setTrashList] = useState<SessionCleanupListTrashResult | null>(null)
   const [jobs, setJobs] = useState<readonly SessionCleanupJobView[]>([])
   const [jobsTrashCount, setJobsTrashCount] = useState<number | null>(null)
-  const [loading, setLoading] = useState<boolean>(false)
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(false)
+  const [trashLoading, setTrashLoading] = useState<boolean>(false)
+  const [jobsLoading, setJobsLoading] = useState<boolean>(false)
   const [submitting, setSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -717,7 +719,9 @@ export function SessionCleanupDialog({
   const [expandedJobIds, setExpandedJobIds] = useState<ReadonlySet<string>>(() => new Set())
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null)
 
-  const jobsPollInFlightRef = useRef(false)
+  const jobsPollPromiseRef = useRef<Promise<void> | null>(null)
+  const catalogRequestSeqRef = useRef(0)
+  const trashRequestSeqRef = useRef(0)
   const seenRemovedIdsRef = useRef<Set<string>>(new Set())
   const activeJobsMapRef = useRef<Map<string, SessionCleanupJobView>>(new Map())
 
@@ -746,10 +750,12 @@ export function SessionCleanupDialog({
   }, [workspaceId, archiveFilter, adapterId, query, timePreset, customFrom, customTo])
 
   const loadCatalog = useCallback(async (opts?: { readonly silent?: boolean }): Promise<void> => {
-    if (!opts?.silent) setLoading(true)
+    const seq = ++catalogRequestSeqRef.current
+    if (!opts?.silent) setCatalogLoading(true)
     if (!opts?.silent) setErrorMessage(null)
     try {
       const res = await services.rpc.call(CODINGNS_RPC_CHANNEL, 'sessionCleanup/list', buildListRequest())
+      if (seq !== catalogRequestSeqRef.current) return
       if (!res.ok) {
         if (!opts?.silent) setErrorMessage(res.error.message)
         return
@@ -760,17 +766,21 @@ export function SessionCleanupDialog({
       const visibleIds = new Set(value.items.map((item) => item.sessionId))
       setSelectedSessionIds((prev) => new Set([...prev].filter((id) => visibleIds.has(id))))
     } catch (cause) {
-      if (!opts?.silent) setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      if (seq === catalogRequestSeqRef.current && !opts?.silent) {
+        setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
-      if (!opts?.silent) setLoading(false)
+      if (seq === catalogRequestSeqRef.current && !opts?.silent) setCatalogLoading(false)
     }
   }, [services.rpc, buildListRequest])
 
   const loadTrash = useCallback(async (opts?: { readonly silent?: boolean }): Promise<void> => {
-    if (!opts?.silent) setLoading(true)
+    const seq = ++trashRequestSeqRef.current
+    if (!opts?.silent) setTrashLoading(true)
     if (!opts?.silent) setErrorMessage(null)
     try {
       const res = await services.rpc.call(CODINGNS_RPC_CHANNEL, 'sessionCleanup/listTrash', {})
+      if (seq !== trashRequestSeqRef.current) return
       if (!res.ok) {
         if (!opts?.silent) setErrorMessage(res.error.message)
         return
@@ -781,11 +791,18 @@ export function SessionCleanupDialog({
       const existingIds = new Set(value.items.map((item) => item.trashId))
       setSelectedTrashIds((prev) => new Set([...prev].filter((id) => existingIds.has(id))))
     } catch (cause) {
-      if (!opts?.silent) setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      if (seq === trashRequestSeqRef.current && !opts?.silent) {
+        setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
-      if (!opts?.silent) setLoading(false)
+      if (seq === trashRequestSeqRef.current && !opts?.silent) setTrashLoading(false)
     }
   }, [services.rpc])
+
+  const loadCatalogRef = useRef(loadCatalog)
+  loadCatalogRef.current = loadCatalog
+  const loadTrashRef = useRef(loadTrash)
+  loadTrashRef.current = loadTrash
 
   const applyJobsUpdate = useCallback((nextJobs: readonly SessionCleanupJobView[]): void => {
     setJobs(nextJobs)
@@ -804,7 +821,7 @@ export function SessionCleanupDialog({
     }
     activeJobsMapRef.current = nextActiveMap
 
-    // Propagate newly trashed session IDs from active or just-finished jobs to DSH's native sidebar.
+    // Propagate newly trashed session IDs locally (O(1) per ID without per-ID RPC storms).
     const newlyRemoved: string[] = []
     for (const job of [...nextActiveMap.values(), ...finishedNow]) {
       if (job.kind !== 'trash') continue
@@ -813,7 +830,7 @@ export function SessionCleanupDialog({
           seenRemovedIdsRef.current.add(sid)
           newlyRemoved.push(sid)
           uiRefresh.clearMainViewIfMatching(sid)
-          uiRefresh.refreshSessionList(sid)
+          uiRefresh.notifySessionRemoved(sid)
         }
       }
     }
@@ -822,9 +839,11 @@ export function SessionCleanupDialog({
     }
 
     if (finishedNow.length > 0) {
+      let needsSidebarResync = false
       let restoredAny = false
       for (const job of finishedNow) {
         const kindLabel = t(`sessionCleanup.jobKind.${job.kind}`)
+        if ((job.kind === 'trash' || job.kind === 'restore') && job.succeeded > 0) needsSidebarResync = true
         if (job.kind === 'restore' && job.succeeded > 0) restoredAny = true
         if (job.status === 'failed') {
           notify({
@@ -852,33 +871,49 @@ export function SessionCleanupDialog({
           })
         }
       }
+      if (needsSidebarResync) {
+        uiRefresh.refreshSessionListNow()
+      }
       if (restoredAny) {
-        uiRefresh.refreshSessionList('__codingns_restore_refresh__')
         onSessionsChanged?.([])
       }
-      void loadCatalog({ silent: true })
-      void loadTrash({ silent: true })
+      void loadCatalogRef.current({ silent: true })
+      void loadTrashRef.current({ silent: true })
     }
-  }, [loadCatalog, loadTrash, notify, onActiveJobsChange, onSessionsChanged, t, uiRefresh])
+  }, [notify, onActiveJobsChange, onSessionsChanged, t, uiRefresh])
 
   const loadJobs = useCallback(async (opts?: { readonly silent?: boolean }): Promise<void> => {
-    if (jobsPollInFlightRef.current) return
-    jobsPollInFlightRef.current = true
-    if (!opts?.silent) setLoading(true)
-    try {
-      const res = await services.rpc.call(CODINGNS_RPC_CHANNEL, 'sessionCleanup/listJobs', {})
-      if (!res.ok) {
-        if (!opts?.silent) setErrorMessage(res.error.message)
-        return
+    if (jobsPollPromiseRef.current !== null) {
+      if (opts?.silent) return
+      setJobsLoading(true)
+      try {
+        await jobsPollPromiseRef.current
+      } finally {
+        setJobsLoading(false)
       }
-      const value = res.value as SessionCleanupListJobsResult
-      setJobsTrashCount(value.trashSummary.count)
-      applyJobsUpdate(value.jobs)
-    } catch (cause) {
-      if (!opts?.silent) setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      return
+    }
+    if (!opts?.silent) setJobsLoading(true)
+    const run = (async (): Promise<void> => {
+      try {
+        const res = await services.rpc.call(CODINGNS_RPC_CHANNEL, 'sessionCleanup/listJobs', {})
+        if (!res.ok) {
+          if (!opts?.silent) setErrorMessage(res.error.message)
+          return
+        }
+        const value = res.value as SessionCleanupListJobsResult
+        setJobsTrashCount(value.trashSummary.count)
+        applyJobsUpdate(value.jobs)
+      } catch (cause) {
+        if (!opts?.silent) setErrorMessage(cause instanceof Error ? cause.message : String(cause))
+      }
+    })()
+    jobsPollPromiseRef.current = run
+    try {
+      await run
     } finally {
-      jobsPollInFlightRef.current = false
-      if (!opts?.silent) setLoading(false)
+      if (jobsPollPromiseRef.current === run) jobsPollPromiseRef.current = null
+      if (!opts?.silent) setJobsLoading(false)
     }
   }, [services.rpc, applyJobsUpdate])
 
@@ -1177,7 +1212,7 @@ export function SessionCleanupDialog({
             className: 'codingns-cleanup-icon-btn',
             'aria-label': t('sessionCleanup.refresh'),
             title: t('sessionCleanup.refresh'),
-            disabled: loading,
+            disabled: tab === 'sessions' ? catalogLoading : tab === 'trash' ? trashLoading : jobsLoading,
             onClick: () => {
               if (tab === 'sessions') void loadCatalog()
               else if (tab === 'trash') void loadTrash()
@@ -1404,7 +1439,7 @@ export function SessionCleanupDialog({
           // Unified list box
           createElement('div', { className: 'codingns-cleanup-list-box' },
             createElement('div', { className: 'codingns-cleanup-list-scroll' },
-              loading
+              catalogLoading
                 ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.loading'))
                 : items.length === 0
                   ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.emptySessions'))
@@ -1446,8 +1481,8 @@ export function SessionCleanupDialog({
 
           createElement('div', { className: 'codingns-cleanup-list-box' },
             createElement('div', { className: 'codingns-cleanup-list-scroll' },
-              loading
-                ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.loading'))
+              trashLoading
+                ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.loadingTrash'))
                 : trashItems.length === 0
                   ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.trashEmpty'))
                   : trashItems.map((entry) => renderTrashRow({
@@ -1467,8 +1502,8 @@ export function SessionCleanupDialog({
         tab === 'tasks' && createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0, flex: 1 } },
           createElement('div', { className: 'codingns-cleanup-list-box' },
             createElement('div', { className: 'codingns-cleanup-list-scroll' },
-              loading && jobs.length === 0
-                ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.loading'))
+              jobsLoading && jobs.length === 0
+                ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.loadingTasks'))
                 : jobs.length === 0
                   ? createElement('div', { className: 'codingns-cleanup-empty' }, t('sessionCleanup.tasksEmpty'))
                   : jobs.map((job) => renderJobCard({

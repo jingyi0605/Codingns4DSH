@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import test from 'node:test'
 import { DEFAULT_CODINGNS_SETTINGS } from '../src/shared/contracts/config.js'
+import { createSessionDeletionUiRefreshAdapter } from '../src/dsh-capabilities/client/session-deletion-adapter.js'
 import * as sessionCleanupLocale from '../src/client/locales/sessionCleanup.js'
 import type { CodingNsLocale } from '../src/client/locale.js'
 import { WorkspaceSessionEnhancementPanel } from '../src/client/features/workspace-session-enhancement-panel.js'
@@ -225,4 +226,29 @@ test('formatBytes formats zero, bytes, KB, MB, and GB cleanly', () => {
   assert.equal(formatBytes(2048), '2.0 KB')
   assert.equal(formatBytes(3 * 1024 * 1024), '3.0 MB')
   assert.equal(formatBytes(2 * 1024 * 1024 * 1024), '2.00 GB')
+})
+
+test('createSessionDeletionUiRefreshAdapter separates local removal notifications from coalesced refreshList RPCs', () => {
+  const removed: string[] = []
+  let refreshCount = 0
+  const adapter = createSessionDeletionUiRefreshAdapter(
+    {
+      handleSessionRemoved(id: string) { removed.push(id) },
+      refreshList() { refreshCount += 1 },
+    },
+    undefined,
+  )
+
+  adapter.notifySessionRemoved('s-1')
+  adapter.notifySessionRemoved('s-2')
+  adapter.notifySessionRemoved('s-3')
+  assert.deepEqual(removed, ['s-1', 's-2', 's-3'])
+  assert.equal(refreshCount, 0)
+
+  adapter.refreshSessionListNow()
+  assert.equal(refreshCount, 1)
+
+  adapter.refreshSessionList('s-4')
+  assert.deepEqual(removed, ['s-1', 's-2', 's-3', 's-4'])
+  assert.equal(refreshCount, 2)
 })

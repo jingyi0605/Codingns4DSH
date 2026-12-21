@@ -1,6 +1,8 @@
 export interface DshSessionDeletionUiRefreshAdapter {
   isMainViewSession(sessionId: string): boolean
   clearMainViewIfMatching(sessionId: string): boolean
+  notifySessionRemoved(sessionId: string): void
+  refreshSessionListNow(): void
   refreshSessionList(sessionId: string): void
 }
 
@@ -72,12 +74,15 @@ export function createSessionDeletionUiRefreshAdapter(
     return true
   }
 
-  const refreshSessionList = (sessionId: string): void => {
+  const notifySessionRemoved = (sessionId: string): void => {
     try {
       sessions?.handleSessionRemoved?.(sessionId)
     } catch {
-      // Ignore native list hook failures; refreshList below covers resync.
+      // Ignore native list hook failures; refreshSessionListNow covers resync.
     }
+  }
+
+  const refreshSessionListNow = (): void => {
     try {
       const result = typeof sessions?.refreshList === 'function'
         ? sessions.refreshList()
@@ -88,9 +93,16 @@ export function createSessionDeletionUiRefreshAdapter(
     }
   }
 
+  const refreshSessionList = (sessionId: string): void => {
+    notifySessionRemoved(sessionId)
+    refreshSessionListNow()
+  }
+
   return {
     isMainViewSession,
     clearMainViewIfMatching,
+    notifySessionRemoved,
+    refreshSessionListNow,
     refreshSessionList,
   }
 }
