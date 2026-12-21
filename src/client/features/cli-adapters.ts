@@ -139,6 +139,7 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
     const envSubscriptionStrip = startEnvironmentSubscriptionStrip({
       rpc: context.services.rpc,
       ...(context.services.locale === undefined ? {} : { locale: context.services.locale }),
+      ...(context.services.uiContext === undefined ? {} : { uiContext: context.services.uiContext }),
       getRefreshIntervalMins: () => normalizeSubscriptionUsageSettings(
         context.services.settings.getSnapshot().value?.subscriptionUsage,
       ).refreshIntervalMins,
