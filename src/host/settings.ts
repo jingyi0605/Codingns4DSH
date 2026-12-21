@@ -383,7 +383,7 @@ function findConfigSettingsDescriptor(settings: Pick<DshHostSettingsProvider, 'd
 function resolveConfigSettingsNamespace(settings: Pick<DshHostSettingsProvider, 'describe'>): string {
   const namespace = findConfigSettingsDescriptor(settings)?.ns
   // 未激活的 entry 不能编辑；不要把现代 Profile 写入误路由到旧版 namespace。
-  if (namespace === undefined) throw new Error('DSH ConfigForms 设置条目尚未激活，无法写入 CodingNS 设置')
+  if (namespace === undefined) throw new Error('DSH ConfigForms 设置条目尚未激活，无法写入 DSH More Agents 设置')
   return namespace
 }
 

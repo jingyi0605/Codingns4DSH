@@ -92,7 +92,7 @@ test('CLI providers coexist with API providers across supported DSH versions and
         assert.deepEqual(catalog.map(entry => entry.id), [...KNOWN_CLI_ADAPTER_IDS])
         for (const id of KNOWN_CLI_ADAPTER_IDS) {
           const provider = toCliProviderId(id)
-          assert.equal(f.routes.get(provider).providerInfo(provider).name, `CodingNS ${id}`)
+          assert.equal(f.routes.get(provider).providerInfo(provider).name, `DSH More Agents ${id}`)
           const model = await f.routes.get(provider).resolveModel(provider, 'unchanged-model')
           assert.deepEqual(model.inputModalities, ['text', 'image'])
           assert.equal(model.provider, provider)

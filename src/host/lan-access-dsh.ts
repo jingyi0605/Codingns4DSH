@@ -1251,7 +1251,7 @@ export function createLanAccessDshRpcHandler(
       case 'settings/get':
         return settings?.get().lanAccessDsh ?? defaultLanAccessDshSettings()
       case 'settings/set': {
-        if (settings === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Codingns4DSH 设置服务不可用')
+        if (settings === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'DSH More Agents 设置服务不可用')
         const next = parseLanAccessDshSettings(payload, proxy.listenHosts(), settings.get().lanAccessDsh.pwa)
         await settings.update({ lanAccessDsh: next })
         return settings.get().lanAccessDsh

@@ -468,7 +468,7 @@ export function createPeerHostPageTransport(
     const result = asRecord(await request('/codingns', endpoint, payload, signal))
     if (result?.ok === true) return result.value
     const error = asRecord(result?.error)
-    const failure = new Error(typeof error?.message === 'string' ? error.message : `CodingNS RPC 失败: ${endpoint}`)
+    const failure = new Error(typeof error?.message === 'string' ? error.message : `DSH More Agents RPC 失败: ${endpoint}`)
     // 保留稳定错误码，让 DSH 的 Remote 失败装上原始 code 而不是退化成 carrierFailure。
     if (typeof error?.code === 'string') (failure as Error & { code?: string }).code = error.code
     throw failure

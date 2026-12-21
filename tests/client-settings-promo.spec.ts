@@ -50,7 +50,7 @@ test('推广条包含品牌、版本胶囊、引导文案与 GitHub 按钮四段
 
 test('设置页移除重复标题，只保留作用域说明', async () => {
   const section = await readProjectFile('src/client/settings-section.ts')
-  // DSH 设置页左侧导航已经给出「Codingns4DSH」，页面内再渲染一级标题会形成两级标题。
+  // DSH 设置页左侧导航已经给出「DSH More Agents」，页面内再渲染一级标题会形成两级标题。
   assert.doesNotMatch(section, /createElement\('h2'/u, '设置页不应再渲染 h2 标题')
   assert.doesNotMatch(section, /dshSettingsTitleStyle/u, '标题样式不应再被设置页引用')
   assert.match(section, /createElement\('p', \{ style: dshSettingsSubtitleStyle \}, t\('settings\.subtitle'\)\)/u)
@@ -102,7 +102,7 @@ test('中英文词典为推广条提供对称词条', async () => {
     assert.ok(zh.includes(`'${key}':`), `中文词典缺少 ${key}`)
   }
   // 中文文案按附图口径给出，保留「Star」与 GitHub 两个不译词。
-  assert.match(zh, /'settings\.promo\.starHint': '如果 Codingns4DSH 帮到了你，请在 GitHub 点个 Star/u)
+  assert.match(zh, /'settings\.promo\.starHint': '如果 DSH More Agents 帮到了你，请在 GitHub 点个 Star/u)
   assert.match(zh, /'settings\.promo\.version': '版本 v\{version\}'/u)
 })
 
@@ -111,5 +111,5 @@ test('Client 构建产物包含推广条样式与文案', async () => {
   assert.match(bundle, /codingns4dsh-settings-promo/u)
   assert.match(bundle, /settings\.promo\.starHint/u)
   assert.match(bundle, /github\.com\/jingyi0605\/Codingns4DSH/u)
-  assert.match(bundle, /Codingns4DSH 推广|Codingns4DSH promotion/u)
+  assert.match(bundle, /DSH More Agents 推广|DSH More Agents promotion/u)
 })

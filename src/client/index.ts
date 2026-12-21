@@ -275,7 +275,7 @@ export function apply(ctx?: Context): void {
           name: 'settings.section',
           id: 'codingns',
           order: 30,
-          label: 'Codingns4DSH',
+          label: 'DSH More Agents',
           inject: () => ({ settings, registry, services, restartStates }),
         }, CodingNsSettingsSection)
       })

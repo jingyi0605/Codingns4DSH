@@ -70,7 +70,7 @@ export function createAuthFeature(): FeatureModule<CodingNsHostServices> {
       }
 
       const requireSession = (): CodingNsAuthSession => {
-        if (!session) throw new CodingNsRpcError('CODINGNS_RPC_UNAUTHENTICATED', 'Codingns4DSH 尚未登录')
+        if (!session) throw new CodingNsRpcError('CODINGNS_RPC_UNAUTHENTICATED', 'DSH More Agents 尚未登录')
         return session
       }
 
@@ -169,7 +169,7 @@ export function createAuthFeature(): FeatureModule<CodingNsHostServices> {
           if (!dshRuntime) throw new CodingNsRpcError('DSH_DEVICE_OFFLINE', 'DSH Host 尚未上线')
           const input = isRecord(payload) && typeof payload.dshDeviceId === 'string' ? payload.dshDeviceId.trim() : ''
           if (!input || input !== dshRuntime.credential.deviceId) throw new CodingNsRpcError('DSH_DEVICE_NOT_FOUND', '请求的 DSH 设备不是当前 Host')
-          if (!target.getAccessToken()) throw new CodingNsRpcError('CODINGNS_RPC_UNAUTHENTICATED', 'Codingns4DSH 尚未登录')
+          if (!target.getAccessToken()) throw new CodingNsRpcError('CODINGNS_RPC_UNAUTHENTICATED', 'DSH More Agents 尚未登录')
           // 信令已断开时发出的票据找不到本机，客户端只会干等到超时。先跳过退避立刻
           // 重连一次，仍失败就明确告诉客户端稍后重试。
           const current = dshRuntime

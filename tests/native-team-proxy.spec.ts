@@ -19,7 +19,7 @@ test('原生 Team Proxy 按 sessionId 解析 Agent 并转发 roster 操作', asy
   assert.deepEqual(proxy.diagnostic(), {
     supported: true,
     code: 'DSH_TEAM_PROXY_READY',
-    message: 'DSH 0.2 原生 Agent Team 已通过 Codingns4DSH Proxy 暴露。',
+    message: 'DSH 0.2 原生 Agent Team 已通过 DSH More Agents Proxy 暴露。',
   })
   assert.deepEqual(proxy.invoke('members', { sessionId: 'session-1' }), [{ id: 'session-1', role: 'lead' }])
   const result = await proxy.invoke('spawn', { sessionId: 'session-1', name: 'reviewer', description: 'review', prompt: [], context: 'fresh', provider: 'deepseek' })

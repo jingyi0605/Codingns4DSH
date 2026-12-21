@@ -22,8 +22,8 @@ test('Codingns4DSH 注册完整中英文词典并交给 DSH locale 服务管理'
   } as never)
 
   assert.equal(namespace, 'codingns')
-  assert.equal(dictionaries?.en['settings.title'], 'Codingns4DSH features')
-  assert.equal(dictionaries?.zh['settings.title'], 'Codingns4DSH 功能模块')
+  assert.equal(dictionaries?.en['settings.title'], 'DSH More Agents features')
+  assert.equal(dictionaries?.zh['settings.title'], 'DSH More Agents 功能模块')
   assert.equal(typeof dictionaries?.en['settings.untestedDshWarning'], 'string')
   assert.equal(typeof dictionaries?.zh['settings.untestedDshWarning'], 'string')
   dispose()
@@ -54,7 +54,7 @@ test('中英文词典键集合完全一致，局域网状态与复制文案成�
 
 test('Client bundle 同时包含英文默认文案和中文词典文案', async () => {
   const bundle = await readFile(join(root, 'data/build/dist/client/bundle.js'), 'utf8')
-  assert.match(bundle, /Codingns4DSH features/u)
-  assert.match(bundle, /Codingns4DSH 功能模块/u)
+  assert.match(bundle, /DSH More Agents features/u)
+  assert.match(bundle, /DSH More Agents 功能模块/u)
   assert.match(bundle, /codingns/u)
 })

@@ -202,7 +202,7 @@ export class DoubaoApp implements DoubaoAppConnection {
     const path = await this.appPath() ?? (this.platform === 'win32' ? await this.windowsAppPath() : null)
     if (!path) throw new Error('未找到豆包 App，请设置 CODINGNS_DOUBAO_APP_PATH')
     if (this.platform === 'win32') {
-      if (await this.windowsProcessRunning(path)) throw new Error('豆包已经运行但未开启调试端口；请完全退出后再由 CodingNS 按需启动')
+      if (await this.windowsProcessRunning(path)) throw new Error('豆包已经运行但未开启调试端口；请完全退出后再由 DSH More Agents 按需启动')
       await this.spawnWindows(path)
       await this.waitForTargets()
       return

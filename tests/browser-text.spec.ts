@@ -37,8 +37,8 @@ test('DSH locale 设置的显式偏好优先于默认语言', () => {
 })
 
 test('PWA manifest 描述随语言变化', () => {
-  assert.equal(createPwaManifest('zh').description, 'DeepSeek Harness Web 应用（Codingns4DSH 局域网入口）')
-  assert.equal(createPwaManifest('en').description, 'DeepSeek Harness Web app (Codingns4DSH LAN entry)')
+  assert.equal(createPwaManifest('zh').description, 'DeepSeek Harness Web 应用（DSH More Agents 局域网入口）')
+  assert.equal(createPwaManifest('en').description, 'DeepSeek Harness Web app (DSH More Agents LAN entry)')
 })
 
 test('PWA 会话通知按语言生成标题与正文', () => {

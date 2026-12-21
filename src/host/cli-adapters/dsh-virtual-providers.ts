@@ -84,7 +84,7 @@ export function createDshVirtualProviderRegistration(
   if (llm === undefined) return undefined
 
   const adapter: DshVirtualLlmAdapter = {
-    providerInfo: (provider) => ({ id: provider, name: `CodingNS ${fromCliProviderId(provider) ?? provider}` }),
+    providerInfo: (provider) => ({ id: provider, name: `DSH More Agents ${fromCliProviderId(provider) ?? provider}` }),
     providerRetryPolicy: () => undefined,
     imageRequestPricing: () => undefined,
     listModels: async () => [],

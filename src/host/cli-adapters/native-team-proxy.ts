@@ -50,7 +50,7 @@ export class DshNativeTeamProxy implements CodingNsNativeTeamProxy {
       return {
         supported: true,
         code: 'DSH_TEAM_PROXY_READY',
-        message: 'DSH 0.2 原生 Agent Team 已通过 Codingns4DSH Proxy 暴露。',
+        message: 'DSH 0.2 原生 Agent Team 已通过 DSH More Agents Proxy 暴露。',
         supportsInterrupt: this.modernAdapter.supportsInterrupt,
       }
     }
@@ -62,7 +62,7 @@ export class DshNativeTeamProxy implements CodingNsNativeTeamProxy {
       ? {
           supported: true,
           code: 'DSH_TEAM_PROXY_READY',
-          message: 'DSH 0.2 原生 Agent Team 已通过 Codingns4DSH Proxy 暴露。',
+          message: 'DSH 0.2 原生 Agent Team 已通过 DSH More Agents Proxy 暴露。',
         }
       : {
           supported: false,

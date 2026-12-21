@@ -582,7 +582,7 @@ export class CrossHostCoordinator {
     if (!supportsCrossHostCapability(record)) {
       throw new CodingNsRpcError(
         CROSS_HOST_ERROR_CODES.UNSUPPORTED,
-        `PeerHost "${record.displayName}" does not advertise ${CROSS_HOST_CAPABILITY_ID}. Please upgrade Codingns4DSH on that host.`,
+        `PeerHost "${record.displayName}" does not advertise ${CROSS_HOST_CAPABILITY_ID}. Please upgrade DSH More Agents on that host.`,
       )
     }
     return record

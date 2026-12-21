@@ -126,7 +126,7 @@ test('Client 构建产物包含模块卡片、设置面板和 Host RPC 调用', 
   assert.equal(source.includes('每个功能模块独立配置，避免多个表单同时横向挤压。'), false)
   for (const marker of [
     'type: "password"', 'auth/login', 'auth/logout',
-    'settings.section', 'id: "codingns"', 'label: "Codingns4DSH"', 'Codingns4DSH 功能模块',
+    'settings.section', 'id: "codingns"', 'label: "DSH More Agents"', 'DSH More Agents 功能模块',
     'details', 'summary', 'role: "switch"', 'aria-label', 'aria-disabled', 'pointerEvents',
     'disabled: disabled || busy', 'aria-modal', '添加中…', '添加中转服务器', 'https://channel.codingns.com:1443',
     '局域网访问', '入口加载时会补齐', '中转访问服务', '绑定 Host',

@@ -6,14 +6,14 @@ import { en, zh } from '../../src/client/locales/pluginUpdate.js'
 
 const snapshot = { revision: 0 }
 const messages: Record<string, string> = {
-  ...en, 'common.brand': 'Codingns4DSH', 'settings.promo.version': 'Version {version}',
-  'settings.promo.sectionLabel': 'Codingns4DSH promotion', 'settings.promo.starHint': 'If Codingns4DSH helps you, give it a Star on GitHub.',
-  'settings.promo.actionLabel': 'Open Codingns4DSH on GitHub', 'settings.promo.github': 'GitHub',
+  ...en, 'common.brand': 'DSH More Agents', 'settings.promo.version': 'Version {version}',
+  'settings.promo.sectionLabel': 'DSH More Agents promotion', 'settings.promo.starHint': 'If DSH More Agents helps you, give it a Star on GitHub.',
+  'settings.promo.actionLabel': 'Open DSH More Agents on GitHub', 'settings.promo.github': 'GitHub',
 }
 if (new URLSearchParams(location.search).get('lang') === 'zh') {
   Object.assign(messages, zh)
   messages['settings.promo.version'] = '版本 v{version}'
-  messages['settings.promo.starHint'] = '如果 Codingns4DSH 帮到了你，请在 GitHub 点个 Star，这对我们意义重大。'
+  messages['settings.promo.starHint'] = '如果 DSH More Agents 帮到了你，请在 GitHub 点个 Star，这对我们意义重大。'
 }
 const services = {
   locale: {

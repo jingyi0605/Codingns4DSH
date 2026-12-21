@@ -83,7 +83,7 @@ export const en: Record<string, string> = {
   'peerHost.stateNotInstalledWeb': 'The preboot shim is not installed in this page; refresh DSH Web and then enable PeerHost.',
   'peerHost.stateRequiresReload': 'The preboot shim is installed, but the current Connection has not bound the aggregate Transport; refresh DSH Web before using remote workspaces.',
   'peerHost.stateActive': 'The preboot shim has taken over the page Transport; the native Connection of this page keeps reusing the same instance.',
-  'peerHost.statePending': 'The preboot shim is installed with CodingNS; it takes effect as soon as PeerHost is enabled, and native workspaces read the aggregate Transport directly.',
+  'peerHost.statePending': 'The preboot shim is installed with DSH More Agents; it takes effect as soon as PeerHost is enabled, and native workspaces read the aggregate Transport directly.',
   'peerHost.crossHostAgentHostLabel': 'Agent Host',
   'peerHost.crossHostUnsupportedGroup': 'Not available across Hosts ({count})',
   'peerHost.crossHostLocalHost': 'Local',
@@ -95,7 +95,7 @@ export const en: Record<string, string> = {
   'peerHost.crossHostOfflineHint': 'Host unavailable',
   'peerHost.crossHostSwitching': 'Switching…',
   'peerHost.crossHostAgentsLoading': 'Loading Agents…',
-  'peerHost.crossHostRolesUnavailable': "Couldn't load roles from this host. If CodingNS on it isn't up to date, update it first.",
+  'peerHost.crossHostRolesUnavailable': "Couldn't load roles from this host. If DSH More Agents on it isn't up to date, update it first.",
 }
 
 export const zh: Record<string, string> = {
@@ -177,7 +177,7 @@ export const zh: Record<string, string> = {
   'peerHost.stateNotInstalledWeb': '当前页面未安装 preboot shim；请刷新 DSH Web 后再启用 PeerHost。',
   'peerHost.stateRequiresReload': 'preboot shim 已安装，但当前 Connection 尚未绑定聚合 Transport；请刷新 DSH Web 后再操作远端工作区。',
   'peerHost.stateActive': 'preboot shim 已接管页面 Transport；本次页面的原生 Connection 将继续复用同一实例。',
-  'peerHost.statePending': 'preboot shim 已随 CodingNS 安装；启用 PeerHost 后立即生效，原生工作区会直接读取聚合 Transport。',
+  'peerHost.statePending': 'preboot shim 已随 DSH More Agents 安装；启用 PeerHost 后立即生效，原生工作区会直接读取聚合 Transport。',
   'peerHost.crossHostAgentHostLabel': 'Agent 执行主机',
   'peerHost.crossHostUnsupportedGroup': '不支持跨 Host（{count}）',
   'peerHost.crossHostLocalHost': '本机',
@@ -189,5 +189,5 @@ export const zh: Record<string, string> = {
   'peerHost.crossHostOfflineHint': '主机暂不可用',
   'peerHost.crossHostSwitching': '切换中…',
   'peerHost.crossHostAgentsLoading': '正在加载 Agent…',
-  'peerHost.crossHostRolesUnavailable': '暂时读不到这台主机的角色。如果它上面的 CodingNS 不是最新版本，请先更新。',
+  'peerHost.crossHostRolesUnavailable': '暂时读不到这台主机的角色。如果它上面的 DSH More Agents 不是最新版本，请先更新。',
 }

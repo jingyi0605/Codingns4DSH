@@ -120,7 +120,7 @@ export class FileDshDeviceCredentialStore implements DshDeviceCredentialStore {
 
 function parseHostCredential(value: unknown): HostCredentialRecord {
   if (!isRecord(value) || typeof value.controlBaseUrl !== 'string' || typeof value.accountId !== 'string' || typeof value.refreshToken !== 'string' || typeof value.refreshTokenExpiresAt !== 'string' || (typeof value.deviceId !== 'string' && value.deviceId !== null) || typeof value.savedAt !== 'string') {
-    throw new Error('Codingns4DSH credential 文件格式无效')
+    throw new Error('DSH More Agents credential 文件格式无效')
   }
   return { controlBaseUrl: value.controlBaseUrl, accountId: value.accountId, refreshToken: value.refreshToken, refreshTokenExpiresAt: value.refreshTokenExpiresAt, deviceId: value.deviceId, savedAt: value.savedAt }
 }

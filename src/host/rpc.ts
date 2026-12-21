@@ -441,7 +441,7 @@ export function createCodingNsSettingsRpcHandler(
       } else if (typeof provider.update === 'function') {
         await provider.update(resolveCodingNsSettingsNamespace(provider), operationsToPatch(input.ops), input.expectedRevision)
       } else {
-        throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Codingns4DSH 设置提供器不支持写入')
+        throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'DSH More Agents 设置提供器不支持写入')
       }
       return readCodingNsSettings(provider)
     }
@@ -451,7 +451,7 @@ export function createCodingNsSettingsRpcHandler(
 
 function readCodingNsSettings(provider: DshHostSettingsProvider): { value: CodingNsSettings; revision: number } {
   const descriptor = findCodingNsSettingsDescriptor(provider)
-  if (descriptor === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'Codingns4DSH 设置尚未注册')
+  if (descriptor === undefined) throw new CodingNsRpcError('CODINGNS_SETTINGS_UNAVAILABLE', 'DSH More Agents 设置尚未注册')
   // 0.1.7 的 ConfigForm namespace 由 Bundle entry id 决定。包名改为 scoped 后，
   // descriptor.ns 可能是 `@jingyi0605/codingns4dsh`，不能继续固定读取旧的 `codingns`。
   const providerValue = typeof provider.get === 'function'

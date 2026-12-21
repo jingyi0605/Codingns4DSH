@@ -28,7 +28,7 @@ export const reverseProxyFeature: CodingNsClientFeatureModule = {
     runtime: 'client',
     ui: {
       label: 'Relay access service',
-      description: 'Access a DSH Host through the isolated Codingns4DSH relay.',
+      description: 'Access a DSH Host through the isolated DSH More Agents relay.',
       labelKey: 'feature.reverseProxy.label',
       descriptionKey: 'feature.reverseProxy.description',
       order: 20,
