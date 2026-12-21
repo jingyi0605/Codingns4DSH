@@ -52,6 +52,9 @@ import { AgentRoleService } from './roles/service.js'
 import { ArchiveTimestampTracker } from './session-cleanup/archive-timestamps.js'
 import { ArchivedSessionAutoEvictor } from './session-cleanup/live-eviction.js'
 import { installActivationFailureLog } from './activation-failure-log.js'
+import { detectPackageConflict, installPackageConflictNotice, readLoader } from './package-conflict.js'
+import { buildUpgradeNotice, createUpgradeNoticeScript } from './upgrade-notice.js'
+import { CODINGNS_PACKAGE_NAME } from '../shared/contracts/plugin-update.js'
 
 export async function apply(ctx?: Context): Promise<void> {
   if (ctx === undefined) return
@@ -61,6 +64,15 @@ export async function apply(ctx?: Context): Promise<void> {
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => activationLog('dispose'), 'codingns4dsh: 组件启动诊断')
   }
+  // 过渡版：新包 @jingyi0605/dsh-more-agents 已启用时让位，避免两个版本重复注册同一批路由和 RPC。
+  const packageConflict = detectPackageConflict(readLoader(ctx), CODINGNS_PACKAGE_NAME)
+  const profileContext = Reflect.get(ctx as object, 'profileContext') as { name?: unknown } | undefined
+  const profileName = typeof profileContext?.name === 'string' ? profileContext.name : undefined
+  if (packageConflict !== undefined) {
+    installPackageConflictNotice(ctx, packageConflict, profileName)
+    return
+  }
+  const upgradeNoticeScript = createUpgradeNoticeScript(buildUpgradeNotice(profileName))
   let sessionHandleEviction: SessionHandleEvictionController | undefined
   const dshVersion = await detectRuntimeDshVersion()
   const stage0 = isStage0Runtime()
@@ -141,6 +153,7 @@ export async function apply(ctx?: Context): Promise<void> {
     indexInjectionEvents.on('webserver/index-inject', (table) => {
       try {
         injectDshWebTransportOwnership(table)
+        table.push({ kind: 'script', placement: 'head', text: upgradeNoticeScript })
         table.push({ kind: 'global', name: DSH_VERSION_INJECTION_NAME, value: dshVersion })
         table.push({ kind: 'global', name: CODINGNS_STAGE0_GLOBAL, value: stage0 })
         if (indexInjectionSettings !== undefined && indexInjectionCapabilityReady) {
