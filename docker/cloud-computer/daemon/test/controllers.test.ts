@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import {
   BrowserController,
   type PlaywrightBrowserLike,
@@ -11,8 +14,10 @@ import {
 import { CLOUD_COMPUTER_ERROR_CODES, DaemonHttpError } from '../src/contracts.js'
 import { DesktopController } from '../src/desktop-controller.js'
 import { LockManager } from '../src/lock-manager.js'
-import { SessionManager } from '../src/session-manager.js'
+import { buildSessionEnv, SessionManager } from '../src/session-manager.js'
 import { TerminalFileController } from '../src/terminal-file-controller.js'
+
+const execFileAsync = promisify(execFile)
 
 test('DesktopController: xdotool actions, abort releases all keys, and MJPEG stops when viewers leave', async () => {
   const lockManager = new LockManager()
@@ -413,5 +418,88 @@ test('SessionManager.ensureBrowserRunning: fast-fails with stderr on early crash
     assert.equal(runtime2.browserRunning, false)
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildSessionEnv: passes through non-empty proxy env vars without leaking unrelated secrets', async () => {
+  const lockManager = new LockManager()
+  const sessionManager = new SessionManager({ lockManager, dryRun: true })
+  await sessionManager.init()
+  const session = sessionManager.getSession('default')
+
+  const env = buildSessionEnv(session, {
+    LANG: 'en_US.UTF-8',
+    HTTP_PROXY: 'http://10.0.0.1:7890',
+    HTTPS_PROXY: 'http://10.0.0.1:7890',
+    NO_PROXY: 'localhost,127.0.0.1',
+    ALL_PROXY: 'socks5://10.0.0.1:7891',
+    http_proxy: 'http://10.0.0.2:7890',
+    https_proxy: '   ',
+    no_proxy: '',
+    all_proxy: 'socks5://10.0.0.2:7891',
+    CLOUD_COMPUTER_PAIRING_CODE: 'SECRET-PAIRING-CODE',
+    UNRELATED_SECRET: 'do-not-leak',
+  })
+
+  assert.equal(env.LANG, 'en_US.UTF-8')
+  assert.equal(env.HTTP_PROXY, 'http://10.0.0.1:7890')
+  assert.equal(env.HTTPS_PROXY, 'http://10.0.0.1:7890')
+  assert.equal(env.NO_PROXY, 'localhost,127.0.0.1')
+  assert.equal(env.ALL_PROXY, 'socks5://10.0.0.1:7891')
+  assert.equal(env.http_proxy, 'http://10.0.0.2:7890')
+  assert.equal(env.https_proxy, undefined)
+  assert.equal(env.no_proxy, undefined)
+  assert.equal(env.all_proxy, 'socks5://10.0.0.2:7891')
+  assert.equal(env.CLOUD_COMPUTER_PAIRING_CODE, undefined)
+  assert.equal(env.UNRELATED_SECRET, undefined)
+})
+
+test('screen-launch and chromium-webgl config enable SwiftShader fallback for interactive and headless Chromium', async () => {
+  const testDir = dirname(fileURLToPath(import.meta.url))
+  const cloudComputerDir = resolve(testDir, '../../../..')
+  const screenLaunchPath = join(cloudComputerDir, 'scripts/screen-launch')
+  const chromiumWebglConfig = join(cloudComputerDir, 'config/chromium-webgl')
+
+  const tempDir = await mkdtemp(join(tmpdir(), 'cc-screen-launch-'))
+  const fakeChrome = join(tempDir, 'google-chrome')
+  await writeFile(fakeChrome, '#!/bin/sh\nprintf "%s\\n" "$@"\n', 'utf8')
+  await chmod(fakeChrome, 0o755)
+
+  try {
+    const interactive = await execFileAsync('/bin/sh', [screenLaunchPath, 'chromium', 'http://localhost:8765/index.html'], {
+      env: {
+        ...process.env,
+        CLOUD_COMPUTER_TOOLS_DIR: tempDir,
+        CLOUD_COMPUTER_BROWSER_PROFILE: join(tempDir, 'profile'),
+        CLOUD_COMPUTER_BROWSER_DEBUG_PORT: '9300',
+      },
+    })
+    const interactiveArgs = interactive.stdout.trim().split('\n')
+    assert.ok(interactiveArgs.includes('--enable-unsafe-swiftshader'))
+    assert.ok(interactiveArgs.includes('--remote-debugging-port=9300'))
+    assert.equal(interactiveArgs.at(-1), 'http://localhost:8765/index.html')
+
+    const headless = await execFileAsync(
+      '/bin/sh',
+      [screenLaunchPath, 'chromium', '--headless=new', '--dump-dom', 'http://localhost:8765/index.html'],
+      {
+        env: {
+          ...process.env,
+          CLOUD_COMPUTER_TOOLS_DIR: tempDir,
+        },
+      },
+    )
+    const headlessArgs = headless.stdout.trim().split('\n')
+    assert.ok(headlessArgs.includes('--enable-unsafe-swiftshader'))
+    assert.ok(headlessArgs.includes('--headless=new'))
+
+    const configCheck = await execFileAsync(
+      '/bin/sh',
+      ['-c', `CHROMIUM_FLAGS="--existing"; . "${chromiumWebglConfig}"; printf "%s" "$CHROMIUM_FLAGS"`],
+    )
+    assert.ok(configCheck.stdout.includes('--existing'))
+    assert.ok(configCheck.stdout.includes('--enable-unsafe-swiftshader'))
+  } finally {
+    await rm(tempDir, { recursive: true, force: true })
   }
 })
