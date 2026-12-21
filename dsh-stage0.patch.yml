@@ -8,10 +8,10 @@
   name: '@deepseek-ai/dsh-client-ui-sidebar-terminal'
   disabled: true
 # Stage0 runs the Web UI on the same macOS host as DSH. `dsh.bundle.patch`
-# already disables `directory-picker` and inserts `directory-picker-browse`
-# (`@jingyi0605/codingns4dsh/directory-picker-pin`); keep only the idempotent
+# already disables `directory-picker` and inserts `more-agents-directory-picker`
+# (`@jingyi0605/dsh-more-agents/directory-picker-pin`); keep only the idempotent
 # `disabled: true` guard here so the merged config never contains duplicate
-# `directory-picker-browse` rows.
+# `more-agents-directory-picker` rows.
 - id: directory-picker
   name: '@deepseek-ai/dsh-host-directory-picker-auto'
   disabled: true

@@ -5,6 +5,7 @@
  * 形式交给 FeatureRegistry 管理：设置页遍历注册表渲染卡片，设置里的启用开关
  * 驱动模块 start/disable 与资源清理。入口只负责装配与依赖声明。
  */
+import { PACKAGE_CONFLICT_GLOBAL } from '../shared/contracts/package-identity.js'
 import type { Context } from '@deepseek-ai/cordis'
 import * as dshUiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TypertDisposer, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
@@ -131,6 +132,12 @@ export const inject = ['slots', 'connection', 'remote', 'remote.workspace', 'rem
  */
 export function apply(ctx?: Context): void {
   if (ctx === undefined) return
+  // 新旧包同时启用时 Host 已经暂停加载并在网页顶部给出提示；浏览器端也不再挂载任何界面，
+  // 否则会和另一个包重复注入同一批界面。
+  if ((globalThis as Record<string, unknown>)[PACKAGE_CONFLICT_GLOBAL] === true) {
+    console.error('DSH More Agents: 检测到新旧版本同时启用，已暂停加载。请按页面顶部提示卸载旧版后重启。')
+    return
+  }
   const dshVersion = assertInjectedDshVersion(ctx)
   debugInfo('codingns4dsh: client apply entered', { dshVersion })
   // 版本门禁通过后才修改浏览器全局，避免不兼容 Client 留下半初始化状态。

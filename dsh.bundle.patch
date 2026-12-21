@@ -1,5 +1,5 @@
 # 官方终端 Host 与 Client 行必须成对停用，避免重复 terminal namespace 和
-# webTerminals service；codingns4dsh 在同一个 Bundle generation 中提供两者。
+# webTerminals service；DSH More Agents 在同一个 Bundle generation 中提供两者。
 # rc3 没有这两个行，DSH 会按可选 patch 记录 warning 并继续启动；alpha2 则会正常命中。
 - id: terminal-controller
   name: '@deepseek-ai/dsh-api-terminal-controller'
@@ -21,9 +21,22 @@
 - id: directory-picker
   name: '@deepseek-ai/dsh-host-directory-picker-auto'
   disabled: true
+# 第一层防呆：旧包 @jingyi0605/codingns4dsh 改名为 @jingyi0605/dsh-more-agents。
+# 两个包同时启用会重复注册同一批路由、Typert 和 RPC，DSH 直接崩溃。所以新包在
+# 安装时主动把旧包的两个条目停用。老用户的设置不受影响：旧条目的 YAML 行不会
+# 被删除，新包启动时会按 src/host/legacy-package-migration.ts 把它们继承过来。
+# 如果旧条目不存在（全新安装），DSH 对这类补丁只会记一条警告然后继续启动。
+# 第二层防呆在 Host 启动阶段：新包排在旧包之前加载时，这里的停用补丁会落空，
+# 新包会自己检测到旧包仍在运行并暂停加载（见 src/host/package-conflict.ts）。
+- id: directory-picker-browse
+  name: '@jingyi0605/codingns4dsh/directory-picker-pin'
+  disabled: true
+- id: '@jingyi0605/codingns4dsh'
+  name: '@jingyi0605/codingns4dsh'
+  disabled: true
 - insert:
-    - id: directory-picker-browse
-      name: '@jingyi0605/codingns4dsh/directory-picker-pin'
+    - id: more-agents-directory-picker
+      name: '@jingyi0605/dsh-more-agents/directory-picker-pin'
 - insert:
-    - id: '@jingyi0605/codingns4dsh'
-      name: '@jingyi0605/codingns4dsh'
+    - id: '@jingyi0605/dsh-more-agents'
+      name: '@jingyi0605/dsh-more-agents'

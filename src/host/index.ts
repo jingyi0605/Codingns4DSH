@@ -52,6 +52,8 @@ import { AgentRoleService } from './roles/service.js'
 import { ArchiveTimestampTracker } from './session-cleanup/archive-timestamps.js'
 import { ArchivedSessionAutoEvictor } from './session-cleanup/live-eviction.js'
 import { installActivationFailureLog } from './activation-failure-log.js'
+import { detectPackageConflict, installPackageConflictNotice, readLoader } from './package-conflict.js'
+import { CODINGNS_PACKAGE_NAME } from '../shared/contracts/plugin-update.js'
 
 export async function apply(ctx?: Context): Promise<void> {
   if (ctx === undefined) return
@@ -60,6 +62,14 @@ export async function apply(ctx?: Context): Promise<void> {
   activationLog('apply')
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => activationLog('dispose'), 'codingns4dsh: 组件启动诊断')
+  }
+  // 新旧两个包同时启用会重复注册同一批路由、Typert 和 RPC，DSH 直接崩溃。
+  // 发现另一个包仍在启用时，一个服务都不注册，只在网页上放一条说明。
+  const packageConflict = detectPackageConflict(readLoader(ctx), CODINGNS_PACKAGE_NAME)
+  if (packageConflict !== undefined) {
+    const profile = Reflect.get(ctx as object, 'profileContext') as { name?: unknown } | undefined
+    installPackageConflictNotice(ctx, packageConflict, typeof profile?.name === 'string' ? profile.name : undefined)
+    return
   }
   let sessionHandleEviction: SessionHandleEvictionController | undefined
   const dshVersion = await detectRuntimeDshVersion()
