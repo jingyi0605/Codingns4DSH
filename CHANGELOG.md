@@ -1,6 +1,20 @@
 # Changelog
 
-All notable changes to Codingns4DSH (`@jingyi0605/codingns4dsh`) are documented in this file.
+All notable changes to DSH More Agents (`@jingyi0605/dsh-more-agents`, formerly Codingns4DSH / `@jingyi0605/codingns4dsh`) are documented in this file.
+
+## v0.3.0-rc.6 (2026-12-21)
+
+### 变更 / Changed
+
+- 产品改名为 DSH More Agents，npm 包名从 `@jingyi0605/codingns4dsh` 改为 `@jingyi0605/dsh-more-agents`，GitHub 仓库改为 `jingyi0605/dsh-more-agents`。版本号接着旧包 `0.3.0-rc.5` 递增，保证 PeerHost 跨机版本校验仍然通过。
+- 老用户升级不丢数据：新包启动时自动继承旧包条目（`cordis.patch.yml`）里的设置，写入完成后在状态目录留下已迁移标记；旧设置行保持原样，可随时降级。设置里含 `!!js` 表达式时不会自动迁移，日志会提示手动处理。
+- Host 状态目录统一由 `src/host/state-directory.ts` 解析：环境变量 `DMA_STATE_DIR`（兼容旧变量 `CODINGNS4DSH_STATE_DIR`）优先；已有 `~/.config/codingns4dsh` 时继续使用，不搬迁；全新安装使用 `~/.config/dma`。加密凭据与密钥文件名保持不变。
+- 新旧两个包同时启用时有两层防呆：`dsh.bundle.patch` 安装时停用旧包；Host 启动时再检测一次，发现旧包仍启用就暂停加载并在页面顶部给出卸载提示。
+
+### 修复 / Fixed
+
+- 环境变量 `CODINGNS4DSH_STATE_DIR`、`CODINGNS4DSH_OWNER_ID` 为空串时，PeerHost、云电脑、会话删除等模块不再把状态文件写到当前工作目录。
+- PeerHost 握手同时接受新旧两个包名；对外握手继续上报旧 ID 并附带 `packageName`，已发布的旧版主机仍能识别新版。
 
 ## v0.3.0-rc.3 (2026-12-18)
 

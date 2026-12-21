@@ -6,8 +6,8 @@
 
 接进来的是你电脑上已经装好的真实编程 Agent，不是提示词包，也不是角色包。
 
-[![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm&color=cb3837)](https://www.npmjs.com/package/@jingyi0605/codingns4dsh)
-[![GitHub stars](https://img.shields.io/github/stars/jingyi0605/Codingns4DSH?style=flat&color=08C)](https://github.com/jingyi0605/Codingns4DSH)
+[![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm&color=cb3837)](https://www.npmjs.com/package/@jingyi0605/dsh-more-agents)
+[![GitHub stars](https://img.shields.io/github/stars/jingyi0605/dsh-more-agents?style=flat&color=08C)](https://github.com/jingyi0605/dsh-more-agents)
 [![DSH compatibility](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--alpha.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-4493F8)](#快速开始)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -30,13 +30,13 @@
 ### 两行命令装进 DSH
 
 ```bash
-dsh plugin --profile web add @jingyi0605/codingns4dsh
+dsh plugin --profile web add @jingyi0605/dsh-more-agents
 dsh web
 ```
 
 已经登录过的 Agent 会继续使用各自的账号和订阅，不用重新配置。
 
-<sub>DSH More Agents 原名 Codingns4DSH，目前 npm 包名仍是 <code>@jingyi0605/codingns4dsh</code>，直接复制上面的命令即可安装。</sub>
+<sub>DSH More Agents 原名 Codingns4DSH，npm 包名已从 <code>@jingyi0605/codingns4dsh</code> 改为 <code>@jingyi0605/dsh-more-agents</code>。从旧版升级请看下面的“从旧版升级”，设置和凭据不会丢。</sub>
 
 <div align="center">
   <img width="100%" src="assets/screenshots/workspace-overview.jpg" alt="在 DSH 里切换 Claude Code、Codex、Gemini CLI、OpenCode 等 Agent，右侧为 Git 面板">
@@ -145,7 +145,7 @@ dsh web
 <details>
 <summary><b>各 Agent 适配细节与上游贡献者记录</b></summary>
 
-- **MiniMax Code 与 ZCode**：MiniMax Code 显式思考档位暂不支持交互回传；ZCode 区分个人/团队 Coding Plan 与 Start Plan 来源，系统密钥加密凭据目前支持 Windows x64 并依赖 ZCode 自带 keyring 模块。上游贡献者：[chenjunyi000](https://github.com/chenjunyi000)（PR [#6](https://github.com/jingyi0605/Codingns4DSH/pull/6)、[#7](https://github.com/jingyi0605/Codingns4DSH/pull/7)）。
+- **MiniMax Code 与 ZCode**：MiniMax Code 显式思考档位暂不支持交互回传；ZCode 区分个人/团队 Coding Plan 与 Start Plan 来源，系统密钥加密凭据目前支持 Windows x64 并依赖 ZCode 自带 keyring 模块。上游贡献者：[chenjunyi000](https://github.com/chenjunyi000)（PR [#6](https://github.com/jingyi0605/dsh-more-agents/pull/6)、[#7](https://github.com/jingyi0605/dsh-more-agents/pull/7)）。
 - **CodeBuddy 与 Cursor CLI**：CodexHost 上游贡献者 [mouzhi](https://github.com/mouzhi)（[f30b000](https://github.com/BytePioneer-AI/codex-host/commit/f30b000f88950c40844b071eec2f6f385c6bcb49)、[ad6ba8e](https://github.com/BytePioneer-AI/codex-host/commit/ad6ba8e04d294c473d2dcad99880496ff39c1f7e)）。
 - **WorkBuddy**：CodexHost 上游贡献者 [BytePioneer-AI（ChongWen）](https://github.com/BytePioneer-AI)（[6e9f365](https://github.com/BytePioneer-AI/codex-host/commit/6e9f365e2bf8ac61716f8250475530ae790f2d2f)）。
 - **Kiro CLI 与 Antigravity**：CodexHost 上游贡献者 [gy212](https://github.com/gy212)（[79675cd](https://github.com/BytePioneer-AI/codex-host/commit/79675cdbfdc042eb37a849c3eb1539e9efc40a0d)、[ed4e785](https://github.com/BytePioneer-AI/codex-host/commit/ed4e785116642eafc08e4186e92e83f3816c7765)）。
@@ -168,21 +168,41 @@ dsh web
 ### 1. 安装到内置 Web 配置
 
 ```bash
-dsh plugin --profile web add @jingyi0605/codingns4dsh
+dsh plugin --profile web add @jingyi0605/dsh-more-agents
 dsh web
 ```
 
-> 如需锁定指定版本，可写 `@jingyi0605/codingns4dsh@0.3.0-rc.5`。已有 DSH 实例安装或升级后请重启。
+> 如需锁定指定版本，可写 `@jingyi0605/dsh-more-agents@0.3.0-rc.6`。已有 DSH 实例安装或升级后请重启。
 
 ### 2. 可选：使用独立 Profile
 
 ```bash
 dsh codingns --from-default-profile web --dump-config
-dsh plugin --profile codingns add @jingyi0605/codingns4dsh
+dsh plugin --profile codingns add @jingyi0605/dsh-more-agents
 dsh codingns
 ```
 
-卸载命令：`dsh plugin --profile web remove @jingyi0605/codingns4dsh`。
+卸载命令：`dsh plugin --profile web remove @jingyi0605/dsh-more-agents`。
+
+### 从旧版升级（`@jingyi0605/codingns4dsh`）
+
+npm 包名已改为 `@jingyi0605/dsh-more-agents`。**升级不会丢设置、凭据、自定义角色、云电脑、PeerHost、终端和浏览器里的面板状态。**
+
+1. 退出 DSH，安装新包并卸载旧包（把 `web` 换成你自己的配置名）：
+
+   ```bash
+   dsh plugin --profile web add @jingyi0605/dsh-more-agents
+   dsh plugin --profile web remove @jingyi0605/codingns4dsh
+   dsh web
+   ```
+
+2. 如果忘了卸载旧包，新版安装时会自动停用旧包；万一两个包同时启用，新版会暂停加载并在页面顶部提示你执行上面的卸载命令。
+3. 首次启动时，新版会把旧包的设置自动继承过来。旧包留在 `cordis.patch.yml` 里的设置行不会被删除，需要时可以装回旧包。如果旧设置里用了 `!!js` 表达式，新版不会自动搬，会在日志里提示你手动复制。
+4. 本机状态目录继续使用 `~/.config/codingns4dsh`（已有就不搬迁，凭据和密钥文件始终在一起）；全新安装使用 `~/.config/dma`。也可以用环境变量 `DMA_STATE_DIR` 指定。
+
+**多台机器互联（PeerHost）**：新版能连接旧版，旧版连新版会提示版本不匹配，因为连接方的版本必须不低于对方。请先升级发起连接的那一台，或者两台一起升级。
+
+GitHub 仓库已改名为 `jingyi0605/dsh-more-agents`，旧链接会自动跳转。
 
 ### 3. 首次上手（1 分钟）
 1. 打开 **设置 → DSH More Agents**，按需开启远程访问、云电脑、持久终端、会话翻译等模块。0.3.0-rc.5 及更早版本里，这个入口仍显示为 **Codingns4DSH**。
@@ -226,7 +246,7 @@ dsh codingns
 <details>
 <summary><b>版本兼容性、验收说明与常见故障排查</b></summary>
 
-- **当前版本**：`@jingyi0605/codingns4dsh@0.3.0-rc.5`（最低支持 DSH `>=0.2.2-alpha.2`，临时 Stage0 已验证 `0.2.2-rc.5` 与 `0.3.0-rc.4`，更高版本仅告警不阻止运行；详见 [临时 Stage0 验收记录](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)）。
+- **当前版本**：`@jingyi0605/dsh-more-agents@0.3.0-rc.6`（最低支持 DSH `>=0.2.2-alpha.2`，临时 Stage0 已验证 `0.2.2-rc.5` 与 `0.3.0-rc.4`，更高版本仅告警不阻止运行；详见 [临时 Stage0 验收记录](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)）。
 - **安装失败**：确认 DSH、Node.js（`>=24.9`）和 pnpm 版本符合要求；独立 Profile 需从 `web` 模板创建。
 - **检测不到 Agent**：确认 Agent 已安装登录，且启动 DSH 的环境能找到对应命令。
 - **终端未持久化**：启用「终端强化」并重启 DSH；macOS/Linux 需安装 `tmux`。
@@ -234,7 +254,7 @@ dsh codingns
 - **Magpie 管理页打不开**：确认已安装 Magpie 并在设置中启用该模块。
 - **远程连接失败**：检查局域网防火墙，或核对中转账号登录态与 Host 绑定。
 
-反馈问题请附带 DSH 版本、插件版本、操作系统和完整报错至 [GitHub Issues](https://github.com/jingyi0605/Codingns4DSH/issues)。
+反馈问题请附带 DSH 版本、插件版本、操作系统和完整报错至 [GitHub Issues](https://github.com/jingyi0605/dsh-more-agents/issues)。
 
 </details>
 
@@ -242,7 +262,7 @@ dsh codingns
 
 ## 交流与反馈
 
-- **GitHub Issues**：[jingyi0605/Codingns4DSH/issues](https://github.com/jingyi0605/Codingns4DSH/issues)
+- **GitHub Issues**：[jingyi0605/dsh-more-agents/issues](https://github.com/jingyi0605/dsh-more-agents/issues)
 - **QQ 交流群（长期有效）**：`1092985965`（提问、反馈、更新通知，如需加微信群可在群内或 Issue 获取最新二维码）
 
 <div align="center">

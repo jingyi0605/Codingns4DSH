@@ -6,8 +6,8 @@
 
 These are the real coding agents already installed on your computer, not a pack of prompts or personas.
 
-[![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm&color=cb3837)](https://www.npmjs.com/package/@jingyi0605/codingns4dsh)
-[![GitHub stars](https://img.shields.io/github/stars/jingyi0605/Codingns4DSH?style=flat&color=08C)](https://github.com/jingyi0605/Codingns4DSH)
+[![npm version](https://img.shields.io/npm/v/%40jingyi0605%2Fcodingns4dsh?logo=npm&color=cb3837)](https://www.npmjs.com/package/@jingyi0605/dsh-more-agents)
+[![GitHub stars](https://img.shields.io/github/stars/jingyi0605/dsh-more-agents?style=flat&color=08C)](https://github.com/jingyi0605/dsh-more-agents)
 [![DSH compatibility](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--alpha.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-4493F8)](#quick-start)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -30,13 +30,13 @@ These are the real coding agents already installed on your computer, not a pack 
 ### Install with two commands
 
 ```bash
-dsh plugin --profile web add @jingyi0605/codingns4dsh
+dsh plugin --profile web add @jingyi0605/dsh-more-agents
 dsh web
 ```
 
 Agents you have already signed in to keep using their own accounts and plans. There is nothing to set up again.
 
-<sub>DSH More Agents was previously called Codingns4DSH. The npm package is still named <code>@jingyi0605/codingns4dsh</code>, so the commands above are the right ones to copy.</sub>
+<sub>DSH More Agents was previously called Codingns4DSH. The npm package moved from <code>@jingyi0605/codingns4dsh</code> to <code>@jingyi0605/dsh-more-agents</code>. If you are upgrading, see “Upgrading from the old package” below. Your settings and credentials are kept.</sub>
 
 <div align="center">
   <img width="100%" src="assets/screenshots/workspace-overview.jpg" alt="Choosing between Claude Code, Codex, Gemini CLI, OpenCode and other agents in DSH, with the Git sidebar open">
@@ -145,7 +145,7 @@ Install and sign in to any supported agent with its own CLI or app, and DSH More
 <details>
 <summary><b>Detailed Agent Adapter Notes & Upstream Contributors</b></summary>
 
-- **MiniMax Code & ZCode**: Default integration supports interactive prompts (explicit-effort execution in MiniMax Code does not return interactive responses). ZCode keeps personal/team Coding Plan and Start Plan models grouped by source; OS-backed encrypted credentials currently require Windows x64 with ZCode's bundled keyring module. Upstream contributor: [chenjunyi000](https://github.com/chenjunyi000) ([#6](https://github.com/jingyi0605/Codingns4DSH/pull/6), [#7](https://github.com/jingyi0605/Codingns4DSH/pull/7)).
+- **MiniMax Code & ZCode**: Default integration supports interactive prompts (explicit-effort execution in MiniMax Code does not return interactive responses). ZCode keeps personal/team Coding Plan and Start Plan models grouped by source; OS-backed encrypted credentials currently require Windows x64 with ZCode's bundled keyring module. Upstream contributor: [chenjunyi000](https://github.com/chenjunyi000) ([#6](https://github.com/jingyi0605/dsh-more-agents/pull/6), [#7](https://github.com/jingyi0605/dsh-more-agents/pull/7)).
 - **CodeBuddy & Cursor CLI**: CodexHost contributor [mouzhi](https://github.com/mouzhi) ([f30b000](https://github.com/BytePioneer-AI/codex-host/commit/f30b000f88950c40844b071eec2f6f385c6bcb49), [ad6ba8e](https://github.com/BytePioneer-AI/codex-host/commit/ad6ba8e04d294c473d2dcad99880496ff39c1f7e)).
 - **WorkBuddy**: CodexHost contributor [BytePioneer-AI (ChongWen)](https://github.com/BytePioneer-AI) ([6e9f365](https://github.com/BytePioneer-AI/codex-host/commit/6e9f365e2bf8ac61716f8250475530ae790f2d2f)).
 - **Kiro CLI & Antigravity**: CodexHost contributor [gy212](https://github.com/gy212) ([79675cd](https://github.com/BytePioneer-AI/codex-host/commit/79675cdbfdc042eb37a849c3eb1539e9efc40a0d), [ed4e785](https://github.com/BytePioneer-AI/codex-host/commit/ed4e785116642eafc08e4186e92e83f3816c7765)).
@@ -168,21 +168,41 @@ Install and sign in to any supported agent with its own CLI or app, and DSH More
 ### 1. Install into the Built-in Web Profile
 
 ```bash
-dsh plugin --profile web add @jingyi0605/codingns4dsh
+dsh plugin --profile web add @jingyi0605/dsh-more-agents
 dsh web
 ```
 
-To pin a specific release, use `@jingyi0605/codingns4dsh@0.3.0-rc.5`. Restart any DSH instance that is already running after you install or upgrade.
+To pin a specific release, use `@jingyi0605/dsh-more-agents@0.3.0-rc.6`. Restart any DSH instance that is already running after you install or upgrade.
 
 ### 2. Optional: Install into a Dedicated Profile
 
 ```bash
 dsh codingns --from-default-profile web --dump-config
-dsh plugin --profile codingns add @jingyi0605/codingns4dsh
+dsh plugin --profile codingns add @jingyi0605/dsh-more-agents
 dsh codingns
 ```
 
-To uninstall: `dsh plugin --profile web remove @jingyi0605/codingns4dsh`.
+To uninstall: `dsh plugin --profile web remove @jingyi0605/dsh-more-agents`.
+
+### Upgrading from the old package (`@jingyi0605/codingns4dsh`)
+
+The npm package is now `@jingyi0605/dsh-more-agents`. **Upgrading keeps your settings, credentials, custom roles, cloud computers, PeerHosts, terminals, and the panel state saved in your browser.**
+
+1. Quit DSH, install the new package, and remove the old one (replace `web` with your profile name):
+
+   ```bash
+   dsh plugin --profile web add @jingyi0605/dsh-more-agents
+   dsh plugin --profile web remove @jingyi0605/codingns4dsh
+   dsh web
+   ```
+
+2. If you forget to remove the old package, installing the new one disables it automatically. If both ever end up enabled, the new package pauses itself and shows a banner at the top of the page with the removal command.
+3. On first start the new package imports your old settings. The old rows in `cordis.patch.yml` are not deleted, so you can go back to the old package if you need to. If your old settings use `!!js` expressions they are not copied automatically; the log tells you what to copy by hand.
+4. Local state keeps living in `~/.config/codingns4dsh` when it already exists (nothing is moved, so credentials and their keys stay together). Fresh installs use `~/.config/dma`. Set `DMA_STATE_DIR` to choose another folder.
+
+**Linked machines (PeerHost)**: the new version can connect to the old one, but the old one reports a version mismatch when it connects to the new one, because the connecting side must be at least as new as the other. Upgrade the machine that starts the connection first, or upgrade both.
+
+The GitHub repository is now `jingyi0605/dsh-more-agents`; old links redirect automatically.
 
 ### 3. First 60 Seconds
 1. Open **Settings → DSH More Agents** to turn on optional modules such as remote access, cloud computers, persistent terminals, and session translation. In version 0.3.0-rc.5 and earlier this entry is still labelled **Codingns4DSH**.
@@ -226,7 +246,7 @@ Core features are on by default. Turn the rest on individually in **Settings →
 <details>
 <summary><b>Compatibility, Release Verification & Troubleshooting</b></summary>
 
-- **Current release**: `@jingyi0605/codingns4dsh@0.3.0-rc.5` (DSH `>=0.2.2-alpha.2`; verified on `0.2.2-rc.5` and `0.3.0-rc.4` in isolated macOS Stage0 profiles; newer DSH versions warn without blocking. See [Stage0 verification notes](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)).
+- **Current release**: `@jingyi0605/dsh-more-agents@0.3.0-rc.6` (DSH `>=0.2.2-alpha.2`; verified on `0.2.2-rc.5` and `0.3.0-rc.4` in isolated macOS Stage0 profiles; newer DSH versions warn without blocking. See [Stage0 verification notes](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)).
 - **Installation fails**: Check DSH, Node.js (`>=24.9`), and pnpm versions; create separate profiles from the `web` template.
 - **Agent not detected**: Ensure the agent CLI is installed, signed in, and on `PATH` for the DSH Host process.
 - **Terminal not persistent**: Enable *Terminal enhancement*, install `tmux` (macOS/Linux), and restart DSH.
@@ -234,7 +254,7 @@ Core features are on by default. Turn the rest on individually in **Settings →
 - **Magpie page won't open**: Ensure Magpie is installed and the module is enabled in settings.
 - **Remote connection fails**: Check LAN firewall rules, or verify relay login and Host binding.
 
-Report bugs with your DSH version, plugin version, OS, and full error in [GitHub Issues](https://github.com/jingyi0605/Codingns4DSH/issues).
+Report bugs with your DSH version, plugin version, OS, and full error in [GitHub Issues](https://github.com/jingyi0605/dsh-more-agents/issues).
 
 </details>
 
@@ -242,7 +262,7 @@ Report bugs with your DSH version, plugin version, OS, and full error in [GitHub
 
 ## Community
 
-- **GitHub Issues & Discussions**: [jingyi0605/Codingns4DSH/issues](https://github.com/jingyi0605/Codingns4DSH/issues)
+- **GitHub Issues & Discussions**: [jingyi0605/dsh-more-agents/issues](https://github.com/jingyi0605/dsh-more-agents/issues)
 - **QQ Group (permanent)**: `1092985965` (for questions, feedback, release updates, or requesting a current WeChat group invite)
 
 <div align="center">
