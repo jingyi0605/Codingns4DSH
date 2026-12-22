@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadCliSessionConfig, rememberCliSessionConfig, trackCliSessionConfigUpdate } from '../data/build/dist/client/cli-session-config-cache.js'
+import { loadCliSessionConfig, rememberCliSessionConfig, subscribeCliSessionConfig, trackCliSessionConfigUpdate } from '../data/build/dist/client/cli-session-config-cache.js'
 
 test('会话配置并发读取合并为一次 RPC，并在短期内复用快照', async () => {
   let calls = 0
@@ -116,4 +116,38 @@ test('强制读取会等待在途 session/set 完成后再请求 session/get', a
   const loaded = loadCliSessionConfig(rpc, 'session-set-race', { force: true })
   releaseSet?.()
   assert.deepEqual(await loaded, { adapterId: 'antigravity', modelId: 'gemini-4-hydrogen' })
+})
+
+test('subscribeCliSessionConfig 仅在最新快照写入时通知订阅方，取消后不再通知', async () => {
+  const releases: Array<() => void> = []
+  let calls = 0
+  const rpc = {
+    call: async () => {
+      const call = ++calls
+      await new Promise<void>((resolve) => { releases.push(resolve) })
+      return {
+        ok: true as const,
+        value: call === 1
+          ? { adapterId: 'dsh' }
+          : { adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' },
+      }
+    },
+  }
+  const received: unknown[] = []
+  const unsubscribe = subscribeCliSessionConfig(rpc, 'session-sub', (value) => { received.push(value) })
+  const stale = loadCliSessionConfig(rpc, 'session-sub')
+  const fresh = loadCliSessionConfig(rpc, 'session-sub', { force: true })
+  releases[1]?.()
+  await fresh
+  releases[0]?.()
+  await stale
+  assert.deepEqual(received, [{ adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' }])
+
+  rememberCliSessionConfig(rpc, 'session-sub', { adapterId: 'codex', modelId: 'gpt-5-codex' })
+  assert.equal(received.length, 2)
+  assert.deepEqual(received[1], { adapterId: 'codex', modelId: 'gpt-5-codex' })
+
+  unsubscribe()
+  rememberCliSessionConfig(rpc, 'session-sub', { adapterId: 'claude-code', modelId: 'sonnet' })
+  assert.equal(received.length, 2)
 })

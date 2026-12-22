@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentMenuLeftOffset, modelMenuLeftOffset, selectableAgentsForSession, registerCliConversationSlots, useCliSessionTranslationEnabled } from '../src/client/cli-slots.js'
+import { agentMenuLeftOffset, externalAdapterFromModelSelection, modelMenuLeftOffset, selectableAgentsForSession, registerCliConversationSlots, useCliSessionTranslationEnabled } from '../src/client/cli-slots.js'
+import { loadCliSessionConfig } from '../src/client/cli-session-config-cache.js'
+import { clearSessionAdapters, replaceSessionAdapters } from '../src/client/session-adapter-cache.js'
 import { resolveCodingNsTranslator } from '../src/client/locale.js'
 import { SESSION_TRANSLATION_ADAPTER_IDS } from '../src/shared/contracts/session-translation.js'
 import type { CodingNsCliModelGroup } from '../src/shared/contracts/cli-adapter.js'
@@ -1332,5 +1334,257 @@ test('手机浏览器打开模型搜索与清除搜索时不自动聚焦输入�
   } finally {
     if (originalWindow === undefined) Reflect.deleteProperty(globalThis, 'window')
     else Object.defineProperty(globalThis, 'window', originalWindow)
+  }
+})
+
+test('externalAdapterFromModelSelection 只识别当前生效的虚拟 Provider，不被陈旧 lastUsed 误导', () => {
+  assert.equal(externalAdapterFromModelSelection({ provider: 'codingns-cli-antigravity', model: 'gemini-4-neon' }), 'antigravity')
+  assert.equal(externalAdapterFromModelSelection({ pending: { provider: 'codingns-cli-codex' }, lastUsed: { provider: 'deepseek' } }), 'codex')
+  assert.equal(externalAdapterFromModelSelection({ next: { provider: 'deepseek' }, lastUsed: { provider: 'codingns-cli-antigravity' } }), undefined)
+  assert.equal(externalAdapterFromModelSelection({ lastUsed: { provider: 'codingns-cli-claude-code' } }), 'claude-code')
+  assert.equal(externalAdapterFromModelSelection('codingns-cli-grok'), 'grok')
+  assert.equal(externalAdapterFromModelSelection({ provider: 'deepseek' }), undefined)
+})
+
+test('会话初始 session/get 误落到 dsh 后，收到 adapter-map、config 缓存刷新或 modelSelection 信号都会恢复为外部 Agent 并加载模型列表', async (t) => {
+  t.after(() => clearSessionAdapters())
+
+  const mountSlots = (options: {
+    readonly initialHostSelection: { adapterId: string; modelId?: string; effortId?: string }
+    readonly modelSelection?: unknown
+    readonly catalogOverride?: readonly Record<string, unknown>[]
+  }) => {
+    let hostSelection = options.initialHostSelection
+    let currentModelSelection = options.modelSelection
+    const calls: Array<{ endpoint: string; payload: any }> = []
+    const registered = new Map<string, { component: (props: any) => ReactElement | null; props: Record<string, unknown> }>()
+    const sessionId = `reconcile-slot-${nextSessionId++}`
+    const rpc = {
+      async call(_channel: string, endpoint: string, payload: any) {
+        calls.push({ endpoint, payload })
+        if (endpoint === 'cli/session/get') return { ok: true as const, value: hostSelection }
+        if (endpoint === 'cli/session/set') {
+          hostSelection = { ...hostSelection, ...payload }
+          return { ok: true as const, value: hostSelection }
+        }
+        if (endpoint === 'cli/catalog') {
+          return {
+            ok: true as const,
+            value: options.catalogOverride ?? [
+              { id: 'antigravity', name: 'Antigravity', installed: true, enabled: true, version: '1.0.0', command: 'agy' },
+            ],
+          }
+        }
+        if (endpoint === 'cli/models') {
+          return {
+            ok: true as const,
+            value: {
+              groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'high'] }] }],
+              currentModel: 'gemini-4-neon',
+              currentEffort: 'high',
+            },
+          }
+        }
+        throw new Error(`Unexpected RPC: ${endpoint}`)
+      },
+    }
+    const slots = {
+      inject(_name: string, callback: () => () => void) { return callback() },
+      register(entry: any, component: (props: any) => ReactElement | null) {
+        registered.set(entry.id, { component, props: entry.inject(sessionId) })
+        return () => { registered.delete(entry.id) }
+      },
+    }
+    const dispose = registerCliConversationSlots(slots as never, rpc, locale, () => false, {} as never)
+    const useSession = <Selected,>(select: (value: any) => Selected): Selected => select({
+      sessionId,
+      blank: false,
+      running: true,
+      modelSelection: currentModelSelection,
+    })
+    const agentSlot = registered.get('codingns4dsh-agent')!
+    const modelSlot = registered.get('codingns4dsh-model')!
+    const agentView = createHookRenderer(agentSlot.component, { ...agentSlot.props, useSession }, { checkHookOrder: true })
+    const modelView = createHookRenderer(modelSlot.component, { ...modelSlot.props, useSession }, { checkHookOrder: true })
+    return {
+      sessionId,
+      rpc,
+      calls,
+      setHostSelection(next: { adapterId: string; modelId?: string; effortId?: string }) { hostSelection = next },
+      setModelSelection(next: unknown) { currentModelSelection = next },
+      renderBoth() { return { agent: agentView.render(), model: modelView.render() } },
+      dispose() { agentView.dispose(); modelView.dispose(); dispose() },
+    }
+  }
+
+  // 1) adapter-map 后到：初始 session/get 返回 dsh，随后 Host 完成绑定且 adapter-map 通知到达。
+  {
+    const ctx = mountSlots({ initialHostSelection: { adapterId: 'dsh' } })
+    try {
+      ctx.renderBoth()
+      await flush()
+      let { agent, model } = ctx.renderBoth()
+      assert.equal(agent.props['data-codingns-agent'], 'dsh')
+      assert.equal(model.props.hidden, true)
+
+      ctx.setHostSelection({ adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' })
+      replaceSessionAdapters([{ sessionId: ctx.sessionId, adapterId: 'antigravity' }])
+      ctx.renderBoth()
+      await flush()
+      await flush()
+      ;({ agent, model } = ctx.renderBoth())
+      assert.equal(agent.props['data-codingns-agent'], 'antigravity')
+      assert.equal(model.props.className, 'codingns4dsh-model-root')
+      assert.ok(ctx.calls.some((call) => call.endpoint === 'cli/models' && call.payload.adapterId === 'antigravity'))
+    } finally { ctx.dispose() }
+  }
+
+  // 2) 其他组件（如 subscription-slot）强制刷新 session/get 后，选择器无需重发 RPC 立即同步。
+  {
+    const ctx = mountSlots({ initialHostSelection: { adapterId: 'dsh' } })
+    try {
+      ctx.renderBoth()
+      await flush()
+      assert.equal(ctx.renderBoth().agent.props['data-codingns-agent'], 'dsh')
+
+      ctx.setHostSelection({ adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' })
+      await loadCliSessionConfig(ctx.rpc, ctx.sessionId, { force: true })
+      await flush()
+      const { agent, model } = ctx.renderBoth()
+      assert.equal(agent.props['data-codingns-agent'], 'antigravity')
+      assert.equal(model.props.className, 'codingns4dsh-model-root')
+    } finally { ctx.dispose() }
+  }
+
+  // 3) DSH useSession 的 modelSelection 出现虚拟 Provider 时，强制重读 Host 绑定并切出模型选择器。
+  {
+    const ctx = mountSlots({ initialHostSelection: { adapterId: 'dsh' } })
+    try {
+      ctx.renderBoth()
+      await flush()
+      assert.equal(ctx.renderBoth().agent.props['data-codingns-agent'], 'dsh')
+
+      ctx.setHostSelection({ adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' })
+      ctx.setModelSelection({ pending: { provider: 'codingns-cli-antigravity', model: 'gemini-4-neon' } })
+      ctx.renderBoth()
+      await flush()
+      await flush()
+      const { agent, model } = ctx.renderBoth()
+      assert.equal(agent.props['data-codingns-agent'], 'antigravity')
+      assert.equal(model.props.className, 'codingns4dsh-model-root')
+    } finally { ctx.dispose() }
+  }
+
+  // 4) cli/catalog 未返回或未包含该外部适配器时，AgentSlot 仍展示对应品牌而非 DeepSeek Harness。
+  {
+    const ctx = mountSlots({
+      initialHostSelection: { adapterId: 'antigravity', modelId: 'gemini-4-neon', effortId: 'high' },
+      catalogOverride: [],
+    })
+    try {
+      ctx.renderBoth()
+      await flush()
+      const { agent } = ctx.renderBoth()
+      assert.equal(agent.props['data-codingns-agent'], 'antigravity')
+      const label = elementWhere(agent, (element) => element.props.className === 'codingns4dsh-agent-label')
+      assert.equal(label?.props.children, 'Antigravity')
+    } finally { ctx.dispose() }
+  }
+})
+
+test('session/get 首次瞬态失败会自动重试恢复外部 Agent，且在临时提示阶段不会用默认模型覆盖 Host 绑定', async (t) => {
+  t.after(() => clearSessionAdapters())
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const scheduled = new Map<number, () => void>()
+  let timerId = 0
+  globalThis.setTimeout = ((fn: (...args: any[]) => void) => {
+    const id = ++timerId
+    scheduled.set(id, () => fn())
+    return id as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    scheduled.delete(id as unknown as number)
+  }) as typeof clearTimeout
+  t.after(() => {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+
+  const sessionId = `retry-slot-${nextSessionId++}`
+  replaceSessionAdapters([{ sessionId, adapterId: 'antigravity' }])
+  let getAttempts = 0
+  const setCalls: any[] = []
+  const registered = new Map<string, { component: (props: any) => ReactElement | null; props: Record<string, unknown> }>()
+  const rpc = {
+    async call(_channel: string, endpoint: string, payload: any) {
+      if (endpoint === 'cli/session/get') {
+        getAttempts += 1
+        if (getAttempts === 1) throw new Error('temporary host restart')
+        return { ok: true as const, value: { adapterId: 'antigravity', modelId: 'gemini-4-hydrogen', effortId: 'high' } }
+      }
+      if (endpoint === 'cli/session/set') {
+        setCalls.push(payload)
+        return { ok: true as const, value: payload }
+      }
+      if (endpoint === 'cli/catalog') {
+        return { ok: true as const, value: [{ id: 'antigravity', name: 'Antigravity', installed: true, enabled: true, version: '1.0.0', command: 'agy' }] }
+      }
+      if (endpoint === 'cli/models') {
+        return {
+          ok: true as const,
+          value: {
+            groups: [{
+              id: 'antigravity',
+              name: 'Antigravity',
+              models: [
+                { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['high'] },
+                { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['high'] },
+              ],
+            }],
+            currentModel: 'gemini-4-neon',
+            currentEffort: 'high',
+          },
+        }
+      }
+      throw new Error(`Unexpected RPC: ${endpoint}`)
+    },
+  }
+  const slots = {
+    inject(_name: string, callback: () => () => void) { return callback() },
+    register(entry: any, component: (props: any) => ReactElement | null) {
+      registered.set(entry.id, { component, props: entry.inject(sessionId) })
+      return () => { registered.delete(entry.id) }
+    },
+  }
+  const dispose = registerCliConversationSlots(slots as never, rpc, locale, () => false, {} as never)
+  const agentSlot = registered.get('codingns4dsh-agent')!
+  const modelSlot = registered.get('codingns4dsh-model')!
+  const agentView = createHookRenderer(agentSlot.component, agentSlot.props, { checkHookOrder: true })
+  const modelView = createHookRenderer(modelSlot.component, modelSlot.props, { checkHookOrder: true })
+  try {
+    agentView.render()
+    modelView.render()
+    await flush()
+    await flush()
+    assert.equal(getAttempts, 1)
+    assert.equal(setCalls.length, 0, 'provisional adapter hint must not backfill firstModel onto Host before session/get confirms')
+    assert.equal(scheduled.size, 1, 'failed session/get schedules a single shared retry timer')
+
+    const [retry] = [...scheduled.values()]
+    scheduled.clear()
+    retry!()
+    await flush()
+    await flush()
+    assert.equal(getAttempts, 2)
+    assert.equal(setCalls.length, 0, 'confirmed modelId from Host is preserved without extra session/set')
+    const modelTree = modelView.render()
+    const nameEl = elementWhere(modelTree, (element) => typeof element.type === 'function' && element.type.name === 'ModelName')
+    assert.equal(nameEl?.props.label, 'Gemini 4 Hydrogen')
+  } finally {
+    agentView.dispose()
+    modelView.dispose()
+    dispose()
+    assert.equal(scheduled.size, 0, 'unmounting cleans up any pending retry timer')
   }
 })
