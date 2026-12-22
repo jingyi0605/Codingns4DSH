@@ -42,8 +42,10 @@ import { CliManagementService } from './management.js'
 import { CliUpdateCheckService, type CliUpdateCheckOptions } from './update-check.js'
 import { CodingNsCliSessionStore, createFileCliSessionPersistence, resolveCliSessionsFilePath } from './session-store.js'
 import { CodingNsDshMessageProjector } from './dsh-message-projector.js'
+import { join } from 'node:path'
 import { CommandCodeSubscriptionService } from './command-code-subscription.js'
-import { ProviderSubscriptionService } from './provider-subscription.js'
+import { ClaudeCodeSubscriptionService, ProviderSubscriptionService } from './provider-subscription.js'
+import { resolveStateDirectory } from '../state-directory.js'
 import { SubscriptionOverviewService } from './subscription-overview.js'
 import { attachMagpieSessionNames, MagpieUsageService, magpieAgentForAdapter, magpieUsageAgentAliases, type MagpieContextRequestOptions, type MagpieSessionNameBinding } from './magpie-usage.js'
 import { readDshProviderSource } from './dsh-config.js'
@@ -167,12 +169,22 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(() => magpieSessionRouting.dispose())
       const antigravitySubscription = new AntigravitySubscriptionService()
       context.resources.add(() => antigravitySubscription.dispose())
-      // 用量查询超时统一生效；其他读取器随设置重建，AGY 保留缓存、在途查询和退避。
+      const claudeUsageCacheFile = context.services.settings !== undefined || options.stateDirectory !== undefined
+        ? join(resolveStateDirectory({ explicit: options.stateDirectory }), 'claude-usage-cache.json')
+        : undefined
+      const claudeCodeSubscription = new ClaudeCodeSubscriptionService({
+        ...(claudeUsageCacheFile === undefined ? {} : { cacheFilePath: claudeUsageCacheFile }),
+      })
+      // 用量查询超时统一生效；其他读取器随设置重建，AGY 与 Claude Code 保留缓存、在途查询和退避。
       const buildSubscriptions = (settings: CodingNsSettings | undefined): ProviderSubscriptionService => {
         const timeoutMs = normalizeSubscriptionUsageSettings(settings?.subscriptionUsage).timeoutSecs * 1000
         antigravitySubscription.setTimeoutMs(timeoutMs)
+        claudeCodeSubscription.setTimeoutMs(timeoutMs)
         return new ProviderSubscriptionService({
-          commandCode: new CommandCodeSubscriptionService({ timeoutMs }), timeoutMs, antigravityService: antigravitySubscription,
+          commandCode: new CommandCodeSubscriptionService({ timeoutMs }),
+          timeoutMs,
+          antigravityService: antigravitySubscription,
+          claudeCodeService: claudeCodeSubscription,
           zcode: { resolveRuntime: () => resolveZCodeDesktopRuntime(zcodeInstallDirectory) },
         })
       }
