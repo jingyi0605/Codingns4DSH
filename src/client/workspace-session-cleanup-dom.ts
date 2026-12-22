@@ -100,6 +100,9 @@ export function startWorkspaceSessionCleanupDom(
 
   let disposed = false
   let scanQueued = false
+  let mountedHeader: HTMLElement | null = null
+  let mountedActionsContainer: HTMLElement | null = null
+  let mountedButton: HTMLButtonElement | null = null
   let dialogHost: HTMLDivElement | null = null
   let dialogRoot: Root | null = null
   let toastNode: HTMLDivElement | null = null
@@ -113,10 +116,17 @@ export function startWorkspaceSessionCleanupDom(
       ? t('sessionCleanup.toolbarRunningTooltip', { count: String(activeJobCount) })
       : t('workspace.sessionCleanup')
     dom.querySelectorAll<HTMLButtonElement>(`button[${WORKSPACE_SESSION_CLEANUP_BUTTON_ATTRIBUTE}]`).forEach((btn) => {
-      if (activeJobCount > 0) btn.setAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE, 'true')
-      else btn.removeAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE)
-      btn.setAttribute('aria-label', label)
-      btn.title = label
+      if (activeJobCount > 0) {
+        if (btn.getAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE) !== 'true') {
+          btn.setAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE, 'true')
+        }
+      } else if (btn.getAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE) !== null) {
+        btn.removeAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE)
+      }
+      if (btn.getAttribute('aria-label') !== label) {
+        btn.setAttribute('aria-label', label)
+        btn.title = label
+      }
     })
   }
 
@@ -221,6 +231,9 @@ export function startWorkspaceSessionCleanupDom(
   const syncHeader = (): void => {
     if (disposed) return
     const headers = dom.querySelectorAll<HTMLElement>(WORKSPACE_HEADER_SELECTOR)
+    let nextHeader: HTMLElement | null = null
+    let nextActionsContainer: HTMLElement | null = null
+    let nextButton: HTMLButtonElement | null = null
     for (const header of headers) {
       // Only mount in expanded (wide) sidebar mode; rail mode only shows the single add-workspace button.
       const isWide = header.querySelector('input') !== null || header.childElementCount >= 3
@@ -234,7 +247,9 @@ export function startWorkspaceSessionCleanupDom(
 
       const actionsContainer = findWorkspaceHeaderActionsContainer(header)
       if (actionsContainer === null) continue
-      actionsContainer.setAttribute(WORKSPACE_SESSION_CLEANUP_ACTIONS_ATTRIBUTE, 'true')
+      if (actionsContainer.getAttribute?.(WORKSPACE_SESSION_CLEANUP_ACTIONS_ATTRIBUTE) !== 'true') {
+        actionsContainer.setAttribute(WORKSPACE_SESSION_CLEANUP_ACTIONS_ATTRIBUTE, 'true')
+      }
 
       const label = activeJobCount > 0
         ? t('sessionCleanup.toolbarRunningTooltip', { count: String(activeJobCount) })
@@ -243,12 +258,20 @@ export function startWorkspaceSessionCleanupDom(
         if (existing.parentElement !== actionsContainer) {
           actionsContainer.append(existing)
         }
-        if (activeJobCount > 0) existing.setAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE, 'true')
-        else existing.removeAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE)
+        if (activeJobCount > 0) {
+          if (existing.getAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE) !== 'true') {
+            existing.setAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE, 'true')
+          }
+        } else if (existing.getAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE) !== null) {
+          existing.removeAttribute(WORKSPACE_SESSION_CLEANUP_RUNNING_ATTRIBUTE)
+        }
         if (existing.getAttribute('aria-label') !== label) {
           existing.setAttribute('aria-label', label)
           existing.title = label
         }
+        nextHeader = header
+        nextActionsContainer = actionsContainer
+        nextButton = existing
         continue
       }
 
@@ -265,7 +288,13 @@ export function startWorkspaceSessionCleanupDom(
         openDialog()
       })
       actionsContainer.append(button)
+      nextHeader = header
+      nextActionsContainer = actionsContainer
+      nextButton = button
     }
+    mountedHeader = nextHeader
+    mountedActionsContainer = nextActionsContainer
+    mountedButton = nextButton
   }
 
   const scheduleScan = (): void => {
@@ -277,10 +306,32 @@ export function startWorkspaceSessionCleanupDom(
     })
   }
 
+  const onMutations = (records: readonly MutationRecord[] = []): void => {
+    if (disposed || scanQueued) return
+    if (records.length === 0) {
+      scheduleScan()
+      return
+    }
+    const mountedValid = mountedButton !== null
+      && mountedHeader !== null
+      && mountedActionsContainer !== null
+      && mountedButton.isConnected !== false
+      && mountedHeader.isConnected !== false
+      && mountedActionsContainer.isConnected !== false
+      && mountedButton.parentElement === mountedActionsContainer
+    if (mountedButton !== null && !mountedValid) {
+      scheduleScan()
+      return
+    }
+    if (records.some(isCleanupHeaderMutationRelevant)) {
+      scheduleScan()
+    }
+  }
+
   ensureStyle()
   syncHeader()
 
-  const observer = Observer === undefined ? undefined : new Observer(scheduleScan)
+  const observer = Observer === undefined ? undefined : new Observer(onMutations)
   if (observer !== undefined && dom.documentElement !== null) {
     observer.observe(dom.documentElement, { childList: true, subtree: true })
   }
@@ -290,6 +341,9 @@ export function startWorkspaceSessionCleanupDom(
     dispose() {
       if (disposed) return
       disposed = true
+      mountedHeader = null
+      mountedActionsContainer = null
+      mountedButton = null
       observer?.disconnect()
       stopBackgroundPoll()
       closeDialog()
@@ -306,6 +360,40 @@ export function startWorkspaceSessionCleanupDom(
       dom.getElementById(WORKSPACE_SESSION_CLEANUP_STYLE_ID)?.remove()
     },
   }
+}
+
+const CLEANUP_IGNORED_PANE_SELECTOR = '[data-conversation-session], [data-sidebar-right-panel], .workbench-auxiliary, [data-sidebar-list-area], [role="tree"], [role="treeitem"], [role="tooltip"]'
+const CLEANUP_IGNORED_SUBTREE_SELECTOR = '[data-conversation-session], [data-sidebar-right-panel], .workbench-auxiliary, [role="tree"], [role="treeitem"], [role="tooltip"]'
+
+function isCleanupHeaderMutationRelevant(record: MutationRecord): boolean {
+  if (record.type !== 'childList') return false
+  const rawTarget = record.target
+  const target = rawTarget.nodeType == null || rawTarget.nodeType === 1
+    ? rawTarget as Element
+    : rawTarget.parentElement
+  if (target?.closest?.(WORKSPACE_HEADER_SELECTOR) != null) {
+    // 忽略插件自身插入清理按钮的记录，避免自我二次扫描。
+    const added = Array.from(record.addedNodes ?? [])
+    const removed = Array.from(record.removedNodes ?? [])
+    if (removed.length === 0 && added.length > 0 && added.every((node) => (
+      (node as Element).getAttribute?.(WORKSPACE_SESSION_CLEANUP_BUTTON_ATTRIBUTE) != null
+    ))) {
+      return false
+    }
+    return true
+  }
+  if (target?.closest?.(CLEANUP_IGNORED_PANE_SELECTOR) != null) return false
+  for (const nodes of [record.addedNodes, record.removedNodes]) {
+    for (const node of nodes ?? []) {
+      if (node.nodeType != null && node.nodeType !== 1) continue
+      const element = node as Element
+      if (element.matches?.(CLEANUP_IGNORED_SUBTREE_SELECTOR)) continue
+      if (element.matches?.(WORKSPACE_HEADER_SELECTOR) || element.querySelector?.(WORKSPACE_HEADER_SELECTOR) != null) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**

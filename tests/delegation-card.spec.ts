@@ -4,8 +4,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   createDelegationCard,
+  delegationCatalogSnapshotKey,
   delegationChildren,
   delegationState,
+  delegationStatusSnapshotKey,
   delegationTargetRule,
   delegationTextRule,
   delegationWindow,
@@ -157,4 +159,76 @@ test('未改写消息里的 @名称加标记整体变成 Agent chip，坏编码�
   assert.equal(source.slice(second.start, second.end), '@Codex<!--codingns:delegate:v1:codex:Codex-->')
   assert.equal(delegationTargetRule.match('<!--codingns:delegate:v1:codex:%E0%A4%A-->', 0, facts()), undefined)
   assert.equal(delegationTargetRule.match('联系 @someone 后交给 @Codex<!--codingns:delegate:v1:codex:Codex-->', 0, facts())?.start, 16)
+})
+
+test('同一份 chat 快照上的多张委派卡片共享用户时间索引，原地变更立即失效，且 Store selector 对无关会话变动返回稳定原始值', async () => {
+  const nodes = new Map([
+    ['u1', { kind: 'user', data: { time: 100 } }],
+    ['a1', { kind: 'assistant-step', data: { time: 120 } }],
+    ['u2', { kind: 'user', data: { time: 200 } }],
+    ['a2', { kind: 'assistant-step', data: { time: 250 } }],
+  ])
+  let nodeLookups = 0
+  const origGet = nodes.get.bind(nodes)
+  nodes.get = (key: string) => {
+    nodeLookups += 1
+    return origGet(key)
+  }
+  const rawOrder = ['u1', 'a1', 'u2', 'a2']
+  const chat = { nodes, order: rawOrder }
+  assert.equal(delegationWindow(chat, 'u1'), '100|200')
+  const lookupsAfterFirst = nodeLookups
+  assert.equal(delegationWindow(chat, 'u2'), '200|')
+  // 第二次只查了一次 u2 自身的 start 时间，不再遍历整个 chat.order。
+  assert.equal(nodeLookups - lookupsAfterFirst, 1, '同一 chat 快照第二次查询应命中缓存而非重复遍历 chat.order')
+
+  // 原地追加用户消息必须立即失效，不得沿用旧窗口。
+  nodes.set('u3', { kind: 'user', data: { time: 300 } })
+  rawOrder.push('u3')
+  assert.equal(delegationWindow(chat, 'u2'), '200|300')
+
+  // 跨微任务后即使同长度原地替换也必须重新计算。
+  await Promise.resolve()
+  nodes.set('a2', { kind: 'steering', data: { time: 260 } })
+  assert.equal(delegationWindow(chat, 'u2'), '200|260')
+
+  // 非空窗口 + 真实子会话：验证无关变动返回稳定原始值，相关子会话变化返回不同原始值。
+  const childEntry = (id: string, createdAt: number, label = id) => ({ id, createdAt, mode: 'continuable', label })
+  const sessionsA = {
+    byId: {
+      c1: { running: true },
+      c2: { running: false, projectionValues: { subagentTiming: { lastTurnCompleted: true } } },
+      unrelated: { running: false },
+    },
+    projectionsBySession: {
+      parent: { values: { subagentCatalog: [childEntry('c1', 120), childEntry('c2', 140), childEntry('later', 250)] } },
+    },
+  }
+  const sessionsUnrelated = {
+    ...sessionsA,
+    byId: { ...sessionsA.byId, unrelated: { running: true }, other: { title: 'changed' } },
+  }
+  const sessionsChildChanged = {
+    ...sessionsA,
+    byId: { ...sessionsA.byId, c1: { running: false, projectionValues: { subagentTiming: { lastTurnCompleted: true } } } },
+  }
+  const sessionsCatalogAdded = {
+    ...sessionsA,
+    projectionsBySession: {
+      parent: { values: { subagentCatalog: [childEntry('c1', 120), childEntry('c2', 140), childEntry('c3', 160)] } },
+    },
+  }
+  const keyA = delegationCatalogSnapshotKey(sessionsA, 'parent', '100|200')
+  const keyUnrelated = delegationCatalogSnapshotKey(sessionsUnrelated, 'parent', '100|200')
+  const keyChildChanged = delegationCatalogSnapshotKey(sessionsChildChanged, 'parent', '100|200')
+  const keyCatalogAdded = delegationCatalogSnapshotKey(sessionsCatalogAdded, 'parent', '100|200')
+  assert.equal(keyA, keyUnrelated, '无关会话变动必须返回相同原始快照键')
+  assert.notEqual(keyA, keyChildChanged, '窗口内子会话运行态/完成态变化必须触发更新')
+  assert.notEqual(keyA, keyCatalogAdded, '窗口内新增子会话必须触发更新')
+
+  const statusA = delegationStatusSnapshotKey(new Map([['c1', { running: true }], ['unrelated', { running: false }]]), ['c1', 'c2'])
+  const statusUnrelated = delegationStatusSnapshotKey(new Map([['c1', { running: true }], ['unrelated', { running: true }]]), ['c1', 'c2'])
+  const statusFailed = delegationStatusSnapshotKey(new Map([['c1', { running: false, completionFailed: true }]]), ['c1', 'c2'])
+  assert.equal(statusA, statusUnrelated, '无关子会话状态变动必须返回相同原始状态键')
+  assert.notEqual(statusA, statusFailed, '窗口内子会话失败态变化必须触发更新')
 })

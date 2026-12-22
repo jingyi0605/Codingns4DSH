@@ -139,7 +139,7 @@ export function startCloudComputerSessionPreview(
   let pollInFlight = false
   let fetchSequence = 0
   const recoveredBindings = new Map<string, { readonly computerId: string; readonly desktopSessionId: string }>()
-  const lastDiscoveryAttempt = new Map<string, { readonly at: number; readonly textLength: number }>()
+  const lastDiscoveryAttempt = new Map<string, number>()
 
   let cardEl: HTMLElement | null = null
   let styleEl: HTMLElement | null = null
@@ -687,10 +687,11 @@ export function startCloudComputerSessionPreview(
     }
   }
 
-  const syncMount = (): void => {
-    if (disposed || syncingDom) return
+  const syncMount = (forceDiscovery = false): boolean => {
+    if (disposed || syncingDom) return false
     syncingDom = true
     observer?.disconnect()
+    let polled = false
     try {
       const nextSessionId = detectActiveDshSessionId(dom)
       if (nextSessionId !== activeSessionId) {
@@ -701,17 +702,18 @@ export function startCloudComputerSessionPreview(
           unmountCard()
         }
         if (nextSessionId !== undefined) {
-          void pollBinding(nextSessionId)
+          polled = true
+          void pollBinding(nextSessionId, forceDiscovery)
         }
         if (manualFloatBinding === null) {
-          return
+          return polled
         }
       }
 
       const binding = getDisplayBinding()
       if (binding === null) {
         unmountCard()
-        return
+        return polled
       }
 
       const mobile = isCloudComputerMobileViewport(dom)
@@ -760,7 +762,7 @@ export function startCloudComputerSessionPreview(
         const body = dom.body ?? dom.documentElement
         if (body === null || body === undefined) {
           unmountCard()
-          return
+          return polled
         }
         currentSurface = 'floating'
         applyCardSurfaceStyle(card, 'floating', mobile, floatingPos)
@@ -795,6 +797,7 @@ export function startCloudComputerSessionPreview(
       }
       updateCardMetadata()
       syncFrameStream()
+      return polled
     } finally {
       syncingDom = false
       observeDom()
@@ -868,6 +871,7 @@ export function startCloudComputerSessionPreview(
 
   const discoverFallbackBinding = async (
     sessionId: string,
+    force = false,
   ): Promise<CloudComputerSessionBindingSnapshot | null> => {
     if (typeof api.list !== 'function' || typeof api.listSessions !== 'function') return null
     const existingRecovered = recoveredBindings.get(sessionId)
@@ -875,17 +879,13 @@ export function startCloudComputerSessionPreview(
       return refreshRecoveredBinding(sessionId, existingRecovered)
     }
 
-    const transcriptText = readActiveConversationTranscriptText(dom, sessionId)
     const now = Date.now()
-    const prev = lastDiscoveryAttempt.get(sessionId)
-    if (
-      prev !== undefined &&
-      prev.textLength === transcriptText.length &&
-      now - prev.at < FALLBACK_DISCOVERY_COOLDOWN_MS
-    ) {
+    const prevAt = lastDiscoveryAttempt.get(sessionId)
+    if (!force && prevAt !== undefined && now - prevAt < FALLBACK_DISCOVERY_COOLDOWN_MS) {
       return null
     }
-    lastDiscoveryAttempt.set(sessionId, { at: now, textLength: transcriptText.length })
+    const transcriptText = readActiveConversationTranscriptText(dom, sessionId)
+    lastDiscoveryAttempt.set(sessionId, now)
 
     const computers = await api.list(lifetime.signal).catch(() => null)
     if (computers === null || computers.length === 0) return null
@@ -954,7 +954,7 @@ export function startCloudComputerSessionPreview(
     return null
   }
 
-  const pollBinding = async (expectedSessionId?: string): Promise<void> => {
+  const pollBinding = async (expectedSessionId?: string, forceDiscovery = false): Promise<void> => {
     if (disposed || isDocumentHidden(dom)) return
     const sessionId = expectedSessionId ?? detectActiveDshSessionId(dom)
     if (sessionId === undefined) {
@@ -964,7 +964,7 @@ export function startCloudComputerSessionPreview(
       }
       return
     }
-    if (pollInFlight && expectedSessionId === undefined) return
+    if (pollInFlight && expectedSessionId === undefined && !forceDiscovery) return
     pollInFlight = true
     const seq = ++fetchSequence
     try {
@@ -977,7 +977,7 @@ export function startCloudComputerSessionPreview(
       if (next !== null) {
         recoveredBindings.delete(sessionId)
       } else {
-        next = await discoverFallbackBinding(sessionId)
+        next = await discoverFallbackBinding(sessionId, forceDiscovery)
       }
       if (disposed || seq !== fetchSequence || activeSessionId !== sessionId) return
       const targetChanged =
@@ -1124,8 +1124,9 @@ export function startCloudComputerSessionPreview(
   return {
     refresh() {
       if (disposed) return
-      syncMount()
-      void pollBinding()
+      if (!syncMount(true)) {
+        void pollBinding(undefined, true)
+      }
     },
     dispose() {
       if (disposed) return

@@ -162,6 +162,9 @@ export function startWorkspaceSessionArchiveDom(
         ? snapshot.workspaceIds[0]
         : undefined
       const headers = findWorkspaceHeaders(dom)
+      if (existingNodes.length === 0 && headers.length > 0 && headers.every((header) => header.getAttribute('aria-expanded') === 'false')) {
+        return
+      }
       const buttons = findMoreSessionButtons(dom)
       const useWorkspaceOrder = buttons.length === snapshot.workspaceIds.length
       const syncedWorkspaceIds = new Set<string>()
@@ -182,6 +185,24 @@ export function startWorkspaceSessionArchiveDom(
           ...(onCancelPendingDeletion === undefined ? {} : { onCancelPendingDeletion }),
         }))
       }
+      const syncCollapsedEntry = (workspaceId: string, items: readonly ArchivedSessionItem[]): void => {
+        // 折叠态且尚未挂载归档入口时无需向上查找容器或创建不可见节点；
+        // 已有节点则原地隐藏保留，避免重建和重复容器扫描。
+        const existing = reusableByWorkspace.get(workspaceId)
+        if (existing !== undefined) {
+          staleEntries.delete(existing)
+          const expectedCount = String(items.length)
+          const expectedText = t('archive.entryCount', { count: items.length })
+          if (existing.getAttribute(WORKSPACE_SESSION_ARCHIVE_COUNT_ATTRIBUTE) !== expectedCount
+            || existing.getAttribute(WORKSPACE_SESSION_ARCHIVE_EXPANDED_ATTRIBUTE) !== 'false'
+            || existing.textContent !== expectedText) {
+            mutateDom(() => {
+              applyArchiveEntryState(existing, items.length, false, expectedText, t)
+            })
+          }
+        }
+        syncedWorkspaceIds.add(workspaceId)
+      }
       for (const [index, button] of buttons.entries()) {
         const workspaceId = resolveCachedWorkspaceId(button)
           ?? onlyWorkspaceId
@@ -189,6 +210,10 @@ export function startWorkspaceSessionArchiveDom(
         if (workspaceId === undefined || syncedWorkspaceIds.has(workspaceId)) continue
         const items = snapshot.byWorkspace.get(workspaceId) ?? []
         if (items.length === 0) continue
+        if (expandedByWorkspace.get(workspaceId) === false) {
+          syncCollapsedEntry(workspaceId, items)
+          continue
+        }
         const container = findWorkspaceContainer(button, workspaceId, resolveCachedWorkspaceId)
         if (container === null) continue
         const anchor = directChildFor(container, button)
@@ -200,7 +225,7 @@ export function startWorkspaceSessionArchiveDom(
           beforeNode: anchor,
           workspaceId,
           items,
-          expanded: expandedByWorkspace.get(workspaceId) ?? true,
+          expanded: true,
           onOpen: openModalFor(workspaceId),
           dom,
           t,
@@ -216,6 +241,10 @@ export function startWorkspaceSessionArchiveDom(
         if (workspaceId === undefined || syncedWorkspaceIds.has(workspaceId)) continue
         const items = snapshot.byWorkspace.get(workspaceId) ?? []
         if (items.length === 0) continue
+        if (header.getAttribute('aria-expanded') === 'false') {
+          syncCollapsedEntry(workspaceId, items)
+          continue
+        }
         const container = findWorkspaceContainer(header, workspaceId, resolveCachedWorkspaceId)
         if (container === null) continue
         const moreButton = [...container.querySelectorAll<HTMLElement>('button')].find(isMoreSessionButton)
@@ -228,7 +257,7 @@ export function startWorkspaceSessionArchiveDom(
           beforeNode: anchor,
           workspaceId,
           items,
-          expanded: header.getAttribute('aria-expanded') !== 'false',
+          expanded: true,
           onOpen: openModalFor(workspaceId),
           dom,
           t,
@@ -767,11 +796,10 @@ export function findWorkspaceContainer(
   let current = anchor.parentElement
   let fallback: HTMLElement | null = null
   for (let depth = 0; depth < 8 && current !== null; depth += 1) {
-    // 找不到明确的工作区边界时不能继续向上回退到整个侧栏；否则归档入口
-    // 会被追加到所有工作区之后，变成截图中的独立底部条目。
+    // 找不到明确的工作区边界时不能继续向上回退到整个侧栏；一旦包含其他工作区
+    // header，更上层祖先必然同样包含它们，直接停止避免继续向上重复扫描整棵树。
     if (containsForeignWorkspaceHeader(current, anchor, workspaceId, resolveId)) {
-      current = current.parentElement
-      continue
+      break
     }
     fallback = current
     for (const button of current.querySelectorAll<HTMLElement>('button')) {

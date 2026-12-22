@@ -56,21 +56,83 @@ export interface DelegationChild {
   readonly state: DelegationChildState
 }
 
+interface ChatUserTimesCacheEntry {
+  readonly order: unknown
+  readonly nodes: unknown
+  readonly orderLength: number
+  readonly nodesSize: number
+  readonly lastKey: unknown
+  readonly times: readonly number[]
+}
+
+const chatUserTimesCache = new WeakMap<object, ChatUserTimesCacheEntry>()
+
+function readChatUserTimes(chat: any): readonly number[] {
+  if (typeof chat !== 'object' || chat === null) return []
+  const order = chat.order
+  const nodes = chat.nodes
+  const orderLength = Array.isArray(order) ? order.length : -1
+  const nodesSize = typeof nodes?.size === 'number' ? nodes.size : -1
+  const lastKey = orderLength > 0 ? order[orderLength - 1] : undefined
+  const cached = chatUserTimesCache.get(chat)
+  if (cached !== undefined
+    && cached.order === order
+    && cached.nodes === nodes
+    && cached.orderLength === orderLength
+    && cached.nodesSize === nodesSize
+    && cached.lastKey === lastKey) {
+    return cached.times
+  }
+  const times: number[] = []
+  for (const key of order ?? []) {
+    const node = nodes?.get?.(key)
+    const time = node?.data?.time
+    if ((node?.kind === 'user' || node?.kind === 'steering') && typeof time === 'number') {
+      times.push(time)
+    }
+  }
+  times.sort((a, b) => a - b)
+  if (orderLength >= 0 && nodesSize >= 0) {
+    chatUserTimesCache.set(chat, { order, nodes, orderLength, nodesSize, lastKey, times })
+    // 仅在同一轮同步渲染/通知内跨多张卡片复用，微任务结束后释放，避免长期持有并免疫跨帧原地修改。
+    queueMicrotask(() => {
+      const current = chatUserTimesCache.get(chat)
+      if (current?.times === times) chatUserTimesCache.delete(chat)
+    })
+  }
+  return times
+}
+
 /** 本条消息的时间范围 `开始|下一条用户消息时间`；范围内创建的子会话属于本次委派。 */
 export function delegationWindow(chat: any, nodeKey: string | undefined): string | undefined {
   const start = nodeKey === undefined ? undefined : chat?.nodes?.get(nodeKey)?.data?.time
   if (typeof start !== 'number') return undefined
-  let end: number | undefined
-  for (const key of chat.order ?? []) {
-    const node = chat.nodes.get(key)
-    const time = node?.data?.time
-    if ((node?.kind === 'user' || node?.kind === 'steering') && typeof time === 'number' && time > start
-      && (end === undefined || time < end)) end = time
+  const userTimes = readChatUserTimes(chat)
+  let low = 0
+  let high = userTimes.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (userTimes[mid]! <= start) low = mid + 1
+    else high = mid
   }
+  const end = low < userTimes.length ? userTimes[low] : undefined
   return `${start}|${end ?? ''}`
 }
 
 export function delegationChildren(sessions: any, statuses: any, sessionId: string, range: string | undefined): readonly DelegationChild[] {
+  const entries = selectDelegationCatalogEntries(sessions, sessionId, range)
+  return resolveDelegationChildren(entries, statuses)
+}
+
+interface DelegationCatalogEntrySnapshot {
+  readonly id: string
+  readonly label: string
+  readonly mode: string
+  readonly summaryRunning: boolean
+  readonly completed: boolean
+}
+
+function selectDelegationCatalogEntries(sessions: any, sessionId: string, range: string | undefined): readonly DelegationCatalogEntrySnapshot[] {
   if (range === undefined) return []
   const [start, end] = range.split('|').map((part) => part === '' ? Number.POSITIVE_INFINITY : Number(part)) as [number, number]
   const entries: readonly any[] = sessions?.projectionsBySession?.[sessionId]?.values?.subagentCatalog ?? []
@@ -78,13 +140,69 @@ export function delegationChildren(sessions: any, statuses: any, sessionId: stri
     .filter((entry) => entry.mode !== 'external' && entry.createdAt >= start && entry.createdAt < end)
     .map((entry) => {
       const summary = sessions.byId?.[entry.id]
-      const status = statuses?.get?.(entry.id)
       const timing = summary?.projectionValues?.subagentTiming ?? sessions.projectionsBySession?.[entry.id]?.values?.subagentTiming
-      const state: DelegationChildState = (status?.running ?? summary?.running) === true ? 'running'
-        : status?.completionFailed === true ? 'failed'
-          : timing?.lastTurnCompleted === true ? 'done' : 'stopped'
-      return { id: entry.id, label: entry.label ?? '', mode: entry.mode, state }
+      return {
+        id: entry.id,
+        label: entry.label ?? '',
+        mode: entry.mode,
+        summaryRunning: summary?.running === true,
+        completed: timing?.lastTurnCompleted === true,
+      }
     })
+}
+
+function resolveDelegationChildren(entries: readonly DelegationCatalogEntrySnapshot[], statuses: any): readonly DelegationChild[] {
+  return entries.map((entry) => {
+    const status = statuses?.get?.(entry.id)
+    const state: DelegationChildState = (status?.running ?? entry.summaryRunning) === true ? 'running'
+      : status?.completionFailed === true ? 'failed'
+        : entry.completed ? 'done' : 'stopped'
+    return { id: entry.id, label: entry.label, mode: entry.mode, state }
+  })
+}
+
+export function delegationCatalogSnapshotKey(sessions: any, sessionId: string, range: string | undefined): string {
+  const ready = sessions?.projectionsBySession?.[sessionId]?.values?.subagentCatalog !== undefined
+  const entries = selectDelegationCatalogEntries(sessions, sessionId, range)
+  return JSON.stringify({ ready, entries })
+}
+
+function parseDelegationCatalogSnapshot(raw: string | undefined): {
+  readonly ready: boolean
+  readonly entries: readonly DelegationCatalogEntrySnapshot[]
+} {
+  if (raw === undefined) return { ready: false, entries: [] }
+  try {
+    return JSON.parse(raw) as { ready: boolean; entries: readonly DelegationCatalogEntrySnapshot[] }
+  } catch {
+    return { ready: false, entries: [] }
+  }
+}
+
+export function delegationStatusSnapshotKey(statuses: any, childIds: readonly string[]): string {
+  if (childIds.length === 0 || statuses === undefined || statuses === null) return ''
+  return childIds.map((id) => {
+    const status = statuses.get?.(id)
+    const running = status?.running === undefined ? '' : status.running ? '1' : '0'
+    const failed = status?.completionFailed === true ? '1' : '0'
+    return `${running}:${failed}`
+  }).join('|')
+}
+
+function resolveDelegationChildrenFromSnapshots(
+  entries: readonly DelegationCatalogEntrySnapshot[],
+  statusSnapshot: string | undefined,
+): readonly DelegationChild[] {
+  if (entries.length === 0) return []
+  const parts = statusSnapshot ? statusSnapshot.split('|') : []
+  return entries.map((entry, index) => {
+    const [runningFlag, failedFlag] = (parts[index] ?? '').split(':')
+    const statusRunning = runningFlag === '1' ? true : runningFlag === '0' ? false : undefined
+    const state: DelegationChildState = (statusRunning ?? entry.summaryRunning) === true ? 'running'
+      : failedFlag === '1' ? 'failed'
+        : entry.completed ? 'done' : 'stopped'
+    return { id: entry.id, label: entry.label, mode: entry.mode, state }
+  })
 }
 
 /** 整张卡片的状态；子会话目录还没读到时返回 undefined，不猜。 */
@@ -124,11 +242,17 @@ export function createDelegationCard(services: DelegationCardServices): (props: 
       setNodeKey(root.current?.closest('[data-chat-node-key]')?.getAttribute('data-chat-node-key') ?? undefined)
     }, [])
     const range = props.useChat?.((chat: any) => delegationWindow(chat, nodeKey)) as string | undefined
-    const sessions = props.useSessions?.((value: unknown) => value)
-    const statuses = props.useSessionStatus?.((value: unknown) => value)
+    const catalogSnapshotJson = props.useSessions?.((value: any) => (
+      delegationCatalogSnapshotKey(value, sessionId, range)
+    )) as string | undefined
+    const catalogSnapshot = parseDelegationCatalogSnapshot(catalogSnapshotJson)
+    const childIds = catalogSnapshot.entries.map((entry) => entry.id)
+    const statusSnapshotJson = props.useSessionStatus?.((value: any) => (
+      delegationStatusSnapshotKey(value, childIds)
+    )) as string | undefined
     const running = props.useSession?.((value: any) => value.running) === true
-    const children = delegationChildren(sessions, statuses, sessionId, range)
-    const catalogReady = sessions?.projectionsBySession?.[sessionId]?.values?.subagentCatalog !== undefined
+    const children = resolveDelegationChildrenFromSnapshots(catalogSnapshot.entries, statusSnapshotJson)
+    const catalogReady = catalogSnapshot.ready
     const state = range === undefined ? undefined : delegationState(children, running && range.endsWith('|'), catalogReady)
 
     // 子会话目录和完成情况是按需读取的投影：状态变化时刷新一次，不轮询。

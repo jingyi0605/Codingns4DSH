@@ -78,6 +78,10 @@ export function startWorkspaceSessionVisibilityDom(
   let showHiddenWorkspaces = false
   let menuRescanTimer: ReturnType<typeof globalThis.setTimeout> | undefined
   let knownNativeMenus = new Set<HTMLElement>()
+  let hasHiddenNodes = false
+  let hasVisibilityEntries = false
+  let forceRestoreHidden = true
+  const hiddenContainers = new Set<HTMLElement>()
   const boundFilterTriggers = new Map<HTMLElement, () => void>()
   let findFilterTrigger = true
   const boundWorkspaceMenuTriggers = new Map<HTMLElement, () => void>()
@@ -137,9 +141,22 @@ export function startWorkspaceSessionVisibilityDom(
     if (disposed || dom === undefined) return
     observer?.disconnect()
     try {
-      if (!showHiddenWorkspaces) removeVisibilityEntries(dom)
-      const workspaces = options.readNativeWorkspaceSnapshot?.()?.items ?? fallbackWorkspaces
-      const headers = findWorkspaceHeaders(dom)
+      const runRestoreCheck = forceRestoreHidden
+      forceRestoreHidden = false
+      if (!showHiddenWorkspaces && (hasVisibilityEntries || runRestoreCheck)) {
+        removeVisibilityEntries(dom)
+        hasVisibilityEntries = false
+      }
+      const allowMenuFallback = menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0
+      const needHeaderScan = options.contextMenus === undefined
+        || hiddenWorkspaceIds.size > 0
+        || hasHiddenNodes
+        || showHiddenWorkspaces
+        || allowMenuFallback
+      const workspaces = needHeaderScan
+        ? (options.readNativeWorkspaceSnapshot?.()?.items ?? fallbackWorkspaces)
+        : fallbackWorkspaces
+      const headers = needHeaderScan ? findWorkspaceHeaders(dom) : []
       const workspaceIdCache = new Map<Element, string | undefined>()
       const resolveCachedWorkspaceId = (element: Element): string | undefined => {
         if (workspaceIdCache.has(element)) return workspaceIdCache.get(element)
@@ -166,10 +183,20 @@ export function startWorkspaceSessionVisibilityDom(
         if (hiddenWorkspaceIds.has(workspaceId)) {
           const hiddenContainer = narrowWorkspaceContainer(header, workspaceId, resolveCachedWorkspaceId)
           desiredHiddenContainers.add(hiddenContainer)
+          hiddenContainers.add(hiddenContainer)
           markWorkspaceHidden(hiddenContainer, workspaceId)
         }
       }
-      restoreUnneededHiddenWorkspaceNodes(dom, desiredHiddenContainers)
+      if (hasHiddenNodes || hiddenContainers.size > 0 || desiredHiddenContainers.size > 0 || runRestoreCheck) {
+        for (const tracked of [...hiddenContainers]) {
+          if (!desiredHiddenContainers.has(tracked)) {
+            if (tracked.hasAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)) restoreHiddenWorkspaceNode(tracked)
+            hiddenContainers.delete(tracked)
+          }
+        }
+        restoreUnneededHiddenWorkspaceNodes(dom, desiredHiddenContainers)
+        hasHiddenNodes = desiredHiddenContainers.size > 0
+      }
       for (const [trigger, listener] of [...boundFilterTriggers]) {
         if (!isNodeInDocument(dom, trigger)) {
           trigger.removeEventListener?.('click', listener)
@@ -192,7 +219,6 @@ export function startWorkspaceSessionVisibilityDom(
           scheduleMenuRescan()
         })
       }
-      const allowMenuFallback = menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0
       const menus = findWorkspaceMenus(dom, allowMenuFallback)
       knownNativeMenus = new Set(menus)
       // 操作栏里误挂的“显示隐藏的工作区”不在菜单节点内，每次扫描都清掉。
@@ -235,6 +261,7 @@ export function startWorkspaceSessionVisibilityDom(
       }
       if (showHiddenWorkspaces) {
         injectHiddenWorkspaceFooter(dom, headers, workspaces, hiddenWorkspaceIds, (workspaceId) => updateVisibility(workspaceId, false), t)
+        hasVisibilityEntries = true
       }
     } finally {
       if (!disposed && observer !== undefined && dom.documentElement !== null) {
@@ -245,21 +272,30 @@ export function startWorkspaceSessionVisibilityDom(
 
   const scheduleScan = (mutations: readonly MutationRecord[] = []): void => {
     if (disposed) return
-    // 工具栏可与树分批提交；即使已排队也要保留这次查找请求。
+    // 工具栏可与树分批提交；即使已排队也要保留这次查找与残留恢复请求。
     if (!findFilterTrigger) {
       findFilterTrigger = [...boundFilterTriggers.keys()].some(trigger => !isNodeInDocument(dom, trigger))
         || (boundFilterTriggers.size === 0 && (mutations.length === 0 || mutations.some(mayAddFilterTrigger)))
     }
+    const reinsertedHidden = mutations.some((mutation) => (
+      mutation.type === 'childList' && hasReinsertedHiddenNode(mutation.addedNodes)
+    ))
+    if (reinsertedHidden) forceRestoreHidden = true
     if (scanQueued) return
     // 展开恢复列表也使用 aria-expanded；忽略插件自身的属性变化，避免每次
     // 点击列表都被观察器重建成收起状态。
-    if (mutations.length > 0 && mutations.every((mutation) => (
+    if (mutations.length > 0 && !reinsertedHidden && mutations.every((mutation) => (
       isVisibilityMutation(mutation.target) || isNativeMenuMutation(mutation.target, knownNativeMenus)
     ))) return
-    if (!findFilterTrigger && mutations.length > 0 && !hasRelevantVisibilityMutation(
+    const watchTree = options.contextMenus === undefined
+      || hiddenWorkspaceIds.size > 0
+      || hasHiddenNodes
+      || showHiddenWorkspaces
+    if (!findFilterTrigger && !reinsertedHidden && mutations.length > 0 && !hasRelevantVisibilityMutation(
       mutations,
       menuContextPending || activeMenuKind !== undefined || knownNativeMenus.size > 0,
       options.contextMenus === undefined,
+      watchTree,
     )) return
     scanQueued = true
     queueMicrotask(() => {
@@ -288,12 +324,14 @@ export function startWorkspaceSessionVisibilityDom(
 
   return {
     refresh() {
+      forceRestoreHidden = true
       scheduleScan()
       void refreshData()
     },
     setHiddenWorkspaceIds(ids) {
       changeSequence += 1
       hiddenWorkspaceIds = new Set(normalizeIds(ids))
+      forceRestoreHidden = true
       scheduleScan()
     },
     dispose() {
@@ -312,6 +350,10 @@ export function startWorkspaceSessionVisibilityDom(
         trigger.removeAttribute('data-codingns-hidden-menu-bound')
       }
       boundWorkspaceMenuTriggers.clear()
+      for (const tracked of hiddenContainers) {
+        if (tracked.hasAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE)) restoreHiddenWorkspaceNode(tracked)
+      }
+      hiddenContainers.clear()
       if (dom !== undefined) {
         clearHiddenWorkspaceNodes(dom)
         removeVisibilityEntries(dom)
@@ -382,13 +424,14 @@ function hasRelevantVisibilityMutation(
   mutations: readonly MutationRecord[],
   watchingMenus: boolean,
   bindMenuButtons: boolean,
+  watchTree = true,
 ): boolean {
   for (const mutation of mutations) {
     if (mutation.type === 'attributes') {
       const target = mutation.target
       if (isElementLike(target) && target.closest?.('[data-sidebar-right-panel], .workbench-auxiliary') != null) continue
       if (!isElementLike(target) || typeof target.getAttribute !== 'function') return true
-      if (target.getAttribute('role') === 'treeitem'
+      if ((watchTree && target.getAttribute('role') === 'treeitem')
         || target.getAttribute(MENU_ATTRIBUTE) === 'menu'
         || target.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true'
         || target.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null) return true
@@ -401,9 +444,21 @@ function hasRelevantVisibilityMutation(
     if (target !== null && isInsideNonSidebarPane(target)) continue
     if (watchingMenus) return true
     const inRow = target?.closest?.('[role="treeitem"]') != null
-    if (!inRow && target !== null && isSidebarOrMenuContext(target)) return true
-    if (hasVisibilityRelevantNodes(mutation.addedNodes, inRow && bindMenuButtons)
-      || hasVisibilityRelevantNodes(mutation.removedNodes, inRow && bindMenuButtons)) return true
+    if (!watchTree && (inRow || target?.closest?.('[role="tree"]') != null)) continue
+    if (!inRow && target !== null && isSidebarOrMenuContext(target, watchTree)) return true
+    if (hasVisibilityRelevantNodes(mutation.addedNodes, inRow && bindMenuButtons, watchTree)
+      || hasVisibilityRelevantNodes(mutation.removedNodes, inRow && bindMenuButtons, watchTree)) return true
+  }
+  return false
+}
+
+/** 即使当前未启用树观察，若外部把带残留隐藏属性的节点插回树中仍需恢复其可见性。 */
+function hasReinsertedHiddenNode(nodes: NodeList | readonly Node[] | undefined): boolean {
+  if (nodes === undefined || nodes.length === 0) return false
+  for (const node of nodes) {
+    if (!isElementLike(node)) continue
+    if (typeof node.getAttribute === 'function' && node.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null) return true
+    if (typeof node.querySelector === 'function' && node.querySelector(`[${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}]`) !== null) return true
   }
   return false
 }
@@ -422,20 +477,25 @@ function isInsideNonSidebarPane(element: Element): boolean {
   return element.closest('[data-conversation-session]') !== null
 }
 
-function isSidebarOrMenuContext(element: Element): boolean {
+function isSidebarOrMenuContext(element: Element, watchTree = true): boolean {
   if (typeof element.closest !== 'function') return true
-  return element.closest('[role="tree"], [role="treeitem"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]') !== null
+  const selector = watchTree
+    ? '[role="tree"], [role="treeitem"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]'
+    : '[role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content]'
+  return element.closest(selector) !== null
 }
 
-const VISIBILITY_RELEVANT_NODE_SELECTOR = `[role="tree"], [role="treeitem"], [role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content], [${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}], [${WORKSPACE_SESSION_HIDDEN_FILTER_ATTRIBUTE}]`
+const VISIBILITY_MENU_ONLY_SELECTOR = `[role="menu"], [role="listbox"], [data-menu-content], [data-radix-menu-content], [${WORKSPACE_SESSION_HIDDEN_ATTRIBUTE}], [${WORKSPACE_SESSION_HIDDEN_FILTER_ATTRIBUTE}]`
+const VISIBILITY_RELEVANT_NODE_SELECTOR = `[role="tree"], [role="treeitem"], ${VISIBILITY_MENU_ONLY_SELECTOR}`
 
-function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefined, checkButtons: boolean): boolean {
+function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefined, checkButtons: boolean, watchTree = true): boolean {
   if (nodes === undefined || nodes.length === 0) return false
+  const selector = watchTree ? VISIBILITY_RELEVANT_NODE_SELECTOR : VISIBILITY_MENU_ONLY_SELECTOR
   for (const node of nodes) {
     if (!isElementLike(node) || node.matches?.('[data-sidebar-right-panel], .workbench-auxiliary')) continue
     if (typeof node.getAttribute === 'function') {
       const role = node.getAttribute('role')
-      if (role === 'tree' || role === 'treeitem' || role === 'menu' || role === 'listbox'
+      if ((watchTree && (role === 'tree' || role === 'treeitem')) || role === 'menu' || role === 'listbox'
         || node.getAttribute('data-menu-content') !== null
         || node.getAttribute('data-radix-menu-content') !== null
         || node.getAttribute(WORKSPACE_SESSION_HIDDEN_ATTRIBUTE) !== null
@@ -443,7 +503,7 @@ function hasVisibilityRelevantNodes(nodes: NodeList | readonly Node[] | undefine
         || node.getAttribute(WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE) === 'true') return true
     }
     if (typeof node.querySelector === 'function') {
-      if (node.querySelector(VISIBILITY_RELEVANT_NODE_SELECTOR) !== null) return true
+      if (node.querySelector(selector) !== null) return true
       if (node.querySelector(`[${WORKSPACE_SESSION_HIDDEN_FILTER_BOUND_ATTRIBUTE}]`) !== null) return true
     }
     if (checkButtons) {
