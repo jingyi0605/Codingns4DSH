@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import {
   normalizeSubscriptionUsageSettings,
 } from '../data/build/dist/shared/index.js'
 import {
+  ClaudeCodeSubscriptionService,
   CodexSubscriptionService,
   GrokSubscriptionService,
   KimiSubscriptionService,
@@ -277,12 +278,316 @@ test('Codex 重置遇到未知结果或缺少方法时报稳定错误', async ()
   })
 })
 
-test('订阅重置仅对官方 Codex 开放，第三方上游与其它 Agent 被拒绝', async () => {
+test('订阅重置仅对官方 Codex 与 Claude Code 开放，第三方上游与其它 Agent 被拒绝', async () => {
   const service = new ProviderSubscriptionService({
-    sub2api: { sources: { codex: { baseUrl: 'https://upstream.example.test', apiKey: 'sub2api-secret' } } },
+    sub2api: {
+      sources: {
+        codex: { baseUrl: 'https://upstream.example.test', apiKey: 'sub2api-secret' },
+        'claude-code': { baseUrl: 'https://upstream.example.test', apiKey: 'sub2api-secret' },
+      },
+    },
   })
   await assert.rejects(() => service.reset('codex'), /第三方上游/u)
-  await assert.rejects(() => service.reset('claude-code'), /不支持重置订阅/u)
+  await assert.rejects(() => service.reset('claude-code'), /第三方上游/u)
+  await assert.rejects(() => service.reset('kimi'), /不支持重置订阅/u)
+})
+
+test('Claude Code 订阅服务携带 CLI User-Agent 与 cedar_ember 参数并解析重置卡列表', async () => {
+  await withoutAnthropicOverrides(async () => {
+    const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns-claude-reset-read-'))
+    try {
+      writeFileSync(join(homeDirectory, '.credentials.json'), JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'claude-secret-token',
+          subscriptionType: 'pro',
+          organizationUuid: '11111111-2222-3333-4444-555555555555',
+        },
+      }), 'utf8')
+      const seen: { url: string; userAgent: string | null; beta: string | null }[] = []
+      const service = new ClaudeCodeSubscriptionService({
+        homeDirectory,
+        readKeychain: async () => null,
+        fetch: (async (url: string, init?: RequestInit) => {
+          const headers = new Headers(init?.headers)
+          seen.push({ url, userAgent: headers.get('user-agent'), beta: headers.get('anthropic-beta') })
+          return Response.json({
+            five_hour: { utilization: 98, resets_at: '2026-12-22T06:40:00+00:00' },
+            seven_day: { utilization: 19, resets_at: '2026-12-28T09:00:00+00:00' },
+            cedar_ember: {
+              eligible: true,
+              next_grant_id: 'full-reset-2612',
+              grants: [
+                {
+                  id: 'later-grant',
+                  label: 'Later reset',
+                  resets_total: 2,
+                  resets_left: 2,
+                  ends_at: '2026-12-30T00:00:00+00:00',
+                  paused: false,
+                },
+                {
+                  id: 'paused-grant',
+                  label: 'Paused reset',
+                  resets_total: 1,
+                  resets_left: 1,
+                  ends_at: '2026-12-24T00:00:00+00:00',
+                  paused: true,
+                },
+                {
+                  id: 'spent-grant',
+                  label: 'Spent reset',
+                  resets_total: 1,
+                  resets_left: 0,
+                  ends_at: '2026-12-24T00:00:00+00:00',
+                  paused: false,
+                },
+                {
+                  id: 'full-reset-2612',
+                  label: 'One full limit reset (December 2026)',
+                  resets_total: 1,
+                  resets_left: 1,
+                  ends_at: '2026-12-25T07:59:00+00:00',
+                  paused: false,
+                  usable_now: true,
+                },
+              ],
+            },
+          })
+        }) as typeof fetch,
+      })
+
+      const usage = await service.read()
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1')
+      assert.match(seen[0]?.userAgent ?? '', /^claude-cli\//u)
+      assert.equal(seen[0]?.beta, 'oauth-2025-04-20')
+      assert.equal(usage?.resetCredits?.availableCount, 3)
+      assert.deepEqual(usage?.resetCredits?.credits, [
+        {
+          id: 'full-reset-2612',
+          expiresAt: Math.round(Date.parse('2026-12-25T07:59:00+00:00') / 1000),
+          title: 'One full limit reset (December 2026)',
+          description: null,
+        },
+        {
+          id: 'later-grant',
+          expiresAt: Math.round(Date.parse('2026-12-30T00:00:00+00:00') / 1000),
+          title: 'Later reset',
+          description: null,
+        },
+      ])
+    } finally {
+      rmSync(homeDirectory, { recursive: true, force: true })
+    }
+  })
+})
+
+test('Claude Code 重置卡消耗调用 reset_rate_limits 并按结果映射状态与清理缓存', async () => {
+  await withoutAnthropicOverrides(async () => {
+    const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns-claude-reset-consume-'))
+    try {
+      writeFileSync(join(homeDirectory, '.credentials.json'), JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'claude-secret-token',
+          subscriptionType: 'pro',
+        },
+      }), 'utf8')
+      const calls: { url: string; method: string; body: Record<string, unknown> | null; userAgent: string | null }[] = []
+      let usageReads = 0
+      const service = new ClaudeCodeSubscriptionService({
+        homeDirectory,
+        readKeychain: async () => null,
+        fetch: (async (url: string, init?: RequestInit) => {
+          const method = init?.method ?? 'GET'
+          const headers = new Headers(init?.headers)
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
+          calls.push({ url, method, body, userAgent: headers.get('user-agent') })
+          if (url.startsWith('https://api.anthropic.com/api/oauth/usage')) {
+            usageReads += 1
+            return Response.json({
+              five_hour: { utilization: usageReads === 1 ? 98 : 0 },
+              seven_day: { utilization: 19 },
+              cedar_ember: usageReads === 1
+                ? {
+                    eligible: true,
+                    next_grant_id: 'full-reset-2612',
+                    grants: [{ id: 'full-reset-2612', label: 'One full limit reset', resets_left: 1, ends_at: '2026-12-25T07:59:00+00:00', paused: false }],
+                  }
+                : { eligible: true, next_grant_id: null, grants: [] },
+            })
+          }
+          if (url === 'https://api.anthropic.com/api/oauth/profile') {
+            return Response.json({ organization: { uuid: 'org-from-profile-123' } })
+          }
+          if (url === 'https://api.anthropic.com/api/organizations/org-from-profile-123/reset_rate_limits') {
+            return Response.json({
+              result: 'reset',
+              reason: null,
+              reset: true,
+              grant_id: 'full-reset-2612',
+              resets_left: 0,
+              cleared: ['five_hour', 'seven_day'],
+            })
+          }
+          return new Response('', { status: 404 })
+        }) as typeof fetch,
+      })
+
+      const result = await service.reset()
+      assert.deepEqual(result, { outcome: 'reset' })
+      const postCall = calls.find((item) => item.method === 'POST')
+      assert.equal(postCall?.url, 'https://api.anthropic.com/api/organizations/org-from-profile-123/reset_rate_limits')
+      assert.equal(postCall?.body?.program, 'cedar_ember')
+      assert.equal(postCall?.body?.grant_id, 'full-reset-2612')
+      assert.match(String(postCall?.body?.request_id), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+      assert.match(postCall?.userAgent ?? '', /^claude-cli\//u)
+
+      // Cache must have been cleared by reset(), so next read hits upstream and reflects updated usage.
+      const after = await service.read()
+      assert.equal(usageReads, 2)
+      assert.equal(after?.primary?.remainingPercent, 100)
+      assert.equal(after?.resetCredits, null)
+    } finally {
+      rmSync(homeDirectory, { recursive: true, force: true })
+    }
+  })
+})
+
+test('Claude Code 重置映射 already_used、not_limited、ineligible 与异常响应', async () => {
+  await withoutAnthropicOverrides(async () => {
+    const cases: { response: Response; expected?: string; errorPattern?: RegExp }[] = [
+      { response: Response.json({ result: 'already_used', reset: false }), expected: 'alreadyRedeemed' },
+      { response: Response.json({ result: 'not_limited', reset: false }), expected: 'nothingToReset' },
+      { response: Response.json({ result: 'ineligible', reason: 'needs_limit', reset: false }), expected: 'nothingToReset' },
+      { response: Response.json({ result: 'ineligible', reason: 'unknown_grant', reset: false }), expected: 'noCredit' },
+      { response: Response.json({ result: 'cooldown', reset: false }), errorPattern: /冷却期/u },
+      { response: Response.json({ result: 'ineligible', reason: 'blocked_seven_day', reset: false }), errorPattern: /无法重置/u },
+      { response: new Response('', { status: 403 }), errorPattern: /鉴权失败/u },
+      { response: new Response('', { status: 429 }), errorPattern: /过于频繁/u },
+    ]
+    for (const item of cases) {
+      const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns-claude-reset-case-'))
+      try {
+        writeFileSync(join(homeDirectory, '.credentials.json'), JSON.stringify({
+          claudeAiOauth: { accessToken: 'tok', organizationUuid: 'org-1' },
+        }), 'utf8')
+        const service = new ClaudeCodeSubscriptionService({
+          homeDirectory,
+          readKeychain: async () => null,
+          fetch: (async (url: string) => {
+            if (url.includes('/api/oauth/usage')) {
+              return Response.json({
+                five_hour: { utilization: 90 },
+                cedar_ember: {
+                  eligible: true,
+                  next_grant_id: 'g-1',
+                  grants: [{ id: 'g-1', resets_left: 1, ends_at: '2026-12-25T07:59:00+00:00', paused: false }],
+                },
+              })
+            }
+            return item.response
+          }) as typeof fetch,
+        })
+        if (item.expected !== undefined) {
+          assert.deepEqual(await service.reset(), { outcome: item.expected })
+        } else {
+          await assert.rejects(() => service.reset(), item.errorPattern!)
+        }
+      } finally {
+        rmSync(homeDirectory, { recursive: true, force: true })
+      }
+    }
+  })
+})
+
+test('Claude Code 订阅缓存与长 429 退避跨重启持久化，切换账号时立刻失效且不落盘凭据', async () => {
+  await withoutAnthropicOverrides(async () => {
+    const homeDirectory = mkdtempSync(join(tmpdir(), 'codingns-claude-persist-'))
+    const cacheFilePath = join(homeDirectory, 'state', 'claude-usage-cache.json')
+    try {
+      writeFileSync(join(homeDirectory, '.credentials.json'), JSON.stringify({
+        claudeAiOauth: { accessToken: 'top-secret-claude-token-a', subscriptionType: 'pro' },
+      }), 'utf8')
+      let nowMs = 1_700_000_000_000
+      let fetchCalls = 0
+      let return429 = false
+      const fakeFetch = (async () => {
+        fetchCalls += 1
+        if (return429) {
+          return new Response('', { status: 429, headers: { 'retry-after': '2557' } })
+        }
+        return Response.json({
+          five_hour: { utilization: 40, resets_at: '2026-12-22T06:40:00+00:00' },
+          seven_day: { utilization: 15, resets_at: '2026-12-28T09:00:00+00:00' },
+          cedar_ember: {
+            eligible: true,
+            next_grant_id: 'full-reset-2612',
+            grants: [{ id: 'full-reset-2612', label: 'Full reset', resets_left: 1, ends_at: '2026-12-25T07:59:00+00:00', paused: false }],
+          },
+        })
+      }) as typeof fetch
+
+      const firstInstance = new ClaudeCodeSubscriptionService({
+        homeDirectory,
+        cacheFilePath,
+        cacheTtlMs: 60_000,
+        now: () => nowMs,
+        readKeychain: async () => null,
+        fetch: fakeFetch,
+      })
+
+      const initial = await firstInstance.read()
+      assert.equal(initial?.primary?.remainingPercent, 60)
+      assert.equal(initial?.resetCredits?.availableCount, 1)
+      assert.equal(fetchCalls, 1)
+
+      // Trigger a long 429 Retry-After (2557s ~ 42.6 min) after TTL expires.
+      nowMs += 61_000
+      return429 = true
+      const during429 = await firstInstance.read()
+      assert.equal(during429?.primary?.remainingPercent, 60)
+      assert.equal(during429?.resetCredits?.availableCount, 1)
+      assert.equal(fetchCalls, 2)
+
+      // Ensure raw OAuth token is never persisted to disk.
+      const persistedRaw = await readFile(cacheFilePath, 'utf8')
+      assert.doesNotMatch(persistedRaw, /top-secret-claude-token-a/u)
+
+      // Simulate Host restart 10 minutes later (past old 5-minute cap, still inside 2557s Retry-After).
+      nowMs += 10 * 60_000
+      const restartedInstance = new ClaudeCodeSubscriptionService({
+        homeDirectory,
+        cacheFilePath,
+        cacheTtlMs: 60_000,
+        now: () => nowMs,
+        readKeychain: async () => null,
+        fetch: fakeFetch,
+      })
+      const restored = await restartedInstance.read({ refresh: true })
+      assert.equal(restored?.primary?.remainingPercent, 60)
+      assert.equal(restored?.resetCredits?.availableCount, 1)
+      assert.equal(fetchCalls, 2)
+
+      // Switching Claude account immediately invalidates persisted cache & backoff.
+      writeFileSync(join(homeDirectory, '.credentials.json'), JSON.stringify({
+        claudeAiOauth: { accessToken: 'top-secret-claude-token-b', subscriptionType: 'max' },
+      }), 'utf8')
+      return429 = false
+      const switched = await restartedInstance.read()
+      assert.equal(fetchCalls, 3)
+      assert.equal(switched?.planType, 'max')
+    } finally {
+      rmSync(homeDirectory, { recursive: true, force: true })
+    }
+  })
+})
+
+test('ProviderSubscriptionService 可复用 Host 持有的 ClaudeCodeSubscriptionService 实例并同步超时', () => {
+  const shared = new ClaudeCodeSubscriptionService({ timeoutMs: 3_000 })
+  shared.setTimeoutMs(7_500)
+  const service = new ProviderSubscriptionService({ timeoutMs: 5_000, claudeCodeService: shared })
+  assert.equal(service.claudeCode, shared)
+  assert.equal((service.claudeCode as unknown as { timeoutMs: number }).timeoutMs, 7_500)
 })
 
 test('订阅重置 RPC 已注册到 Host 路由与白名单', async () => {
@@ -338,6 +643,26 @@ async function withoutOpenAiBaseUrl(run: () => Promise<void>): Promise<void> {
   } finally {
     if (previous === undefined) delete process.env.OPENAI_BASE_URL
     else process.env.OPENAI_BASE_URL = previous
+  }
+}
+
+/** 排除本机 Anthropic 自定义环境变量干扰 Claude Code 官方订阅用例。 */
+async function withoutAnthropicOverrides(run: () => Promise<void>): Promise<void> {
+  const saved = {
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+  }
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.ANTHROPIC_API_KEY
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  try {
+    await run()
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   }
 }
 

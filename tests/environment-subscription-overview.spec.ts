@@ -417,6 +417,22 @@ test('presentAdapterOverview projects flat windows, multi-group windows, and bal
   assert.deepEqual(dsh.ringPercents, [])
   assert.equal(dsh.windows.length, 0)
   assert.deepEqual(dsh.balances, [{ key: 'deepseek-CNY', label: 'CNY', value: '¥18.50' }])
+
+  const claudeWithReset = presentAdapterOverview({
+    adapterId: 'claude-code',
+    adapterName: 'Claude Code',
+    usage: emptyUsage({
+      planType: 'pro',
+      primary: { usedPercent: 98, remainingPercent: 2, windowDurationMins: 300, resetsAt: null },
+      secondary: { usedPercent: 19, remainingPercent: 81, windowDurationMins: 10080, resetsAt: null },
+      resetCredits: {
+        availableCount: 1,
+        credits: [{ id: 'full-reset-2612', expiresAt: 1_798_185_540, title: 'One full limit reset (December 2026)', description: null }],
+      },
+    }),
+  }, tZh)
+  assert.ok(claudeWithReset !== null)
+  assert.deepEqual(claudeWithReset.balances, [{ key: 'reset-credits', label: '重置次数', value: '1 次' }])
 })
 
 test('presentAdapterOverview keeps 5-hour outer and weekly inner rings across multi-group and 3-window adapters', () => {
