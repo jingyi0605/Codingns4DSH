@@ -540,7 +540,8 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
           : await callMagpieRpc<CliSubscriptionResetResult>(props.rpc, 'usage/reset', { user: resetTargetUser })
         if (result === null) throw new Error(t('usage.resetFailed'))
         setResetResult(result.outcome)
-        // 重置改变了窗口与次数，必须绕过进程内缓存重新读取。
+        // 重置改变了窗口与次数，必须绕过进程内与 Host 缓存重新读取。
+        forceHostRefreshRef.current = true
         if (adapterId !== null) invalidateSubscriptionUsageCache(subscriptionUsageCache, adapterId, providerId)
         await refreshRef.current?.()
       } catch (error) {
@@ -666,9 +667,9 @@ function CommandCodeSubscriptionSlot(props: SubscriptionSlotProps): ReactElement
             ? t('usage.providerBalanceLabel', { provider: providerName, amount: formatProviderBalance(providerBalance, t('usage.upstreamNotProvided')) })
             : t('usage.providerBalancePlanLabel', { provider: providerName, plan: providerBalancePlan, amount: formatProviderBalance(providerBalance, t('usage.upstreamNotProvided')) })
   const logoSource = providerLogoSource || (sub2api === undefined ? '' : (sub2api.logoDataUrl ?? (isRemoteWebContext() ? '' : sub2api.logoUrl)))
-  const resetCredits = usage.resetCredits
-  // 重置只对官方 Codex 订阅开放；第三方上游走 sub2api 面板，不会带出重置券。
-  const resetRequest = adapterId === 'codex' && resetCredits !== null
+  const resetCredits = usage.resetCredits ?? null
+  // 重置对官方 Codex / Claude Code 订阅开放；第三方上游走余额面板，不会带出重置券。
+  const resetRequest = (adapterId === 'codex' || adapterId === 'claude-code') && resetCredits !== null
     ? {
         enabled: resetCredits.availableCount > 0 && !resetPending,
         onRequest: (): void => {
@@ -1525,9 +1526,10 @@ function SubscriptionPopover({ usage, providerName, t, nowMs, reset, refreshing 
       : credits.balance !== null
         ? formatCreditBalance(credits.balance)
         : credits.hasCredits ? '0.00' : '--'
-  const expiries = usage.resetCredits === null
+  const resetCredits = usage.resetCredits ?? null
+  const expiries = resetCredits === null
     ? []
-    : usage.resetCredits.credits
+    : resetCredits.credits
       .map((credit) => credit.expiresAt)
       .filter((expiry): expiry is number => expiry !== null)
       .sort((left, right) => left - right)
@@ -1562,15 +1564,15 @@ function SubscriptionPopover({ usage, providerName, t, nowMs, reset, refreshing 
       ),
     ),
     ...windowSections,
-    (creditText !== null || usage.resetCredits !== null) && createElement('section', { style: resetCreditsSectionStyle },
+    (creditText !== null || resetCredits !== null) && createElement('section', { style: resetCreditsSectionStyle },
       creditText !== null && createElement('div', { style: resetCreditsRowStyle },
         createElement('span', undefined, t('usage.creditBalanceLabel')),
         createElement('span', { style: resetCreditsValueStyle }, creditText),
       ),
-      usage.resetCredits !== null && createElement('div', { style: resetCreditsRowStyle },
+      resetCredits !== null && createElement('div', { style: resetCreditsRowStyle },
         createElement('span', undefined, t('usage.resetCreditsLabel')),
         createElement('span', { style: resetCreditsValueGroupStyle },
-          createElement('span', { style: resetCreditsValueStyle }, t('usage.resetCreditsCount', { count: usage.resetCredits.availableCount })),
+          createElement('span', { style: resetCreditsValueStyle }, t('usage.resetCreditsCount', { count: resetCredits.availableCount })),
           reset !== null && createElement('button', {
             type: 'button',
             className: 'codingns4dsh-subscription-reset',

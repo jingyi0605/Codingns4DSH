@@ -488,6 +488,15 @@ export function presentAdapterOverview(
     }
   }
 
+  const resetCredits = usage.resetCredits ?? null
+  if (resetCredits !== null && resetCredits.availableCount > 0) {
+    balances.push({
+      key: 'reset-credits',
+      label: t('usage.resetCreditsLabel'),
+      value: t('usage.resetCreditsCount', { count: resetCredits.availableCount }),
+    })
+  }
+
   if (windows.length === 0 && balances.length === 0) return null
 
   const ringPercents = pickRingPercents(windows)
