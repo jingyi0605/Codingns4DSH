@@ -12,10 +12,19 @@ class FakeObserver {
   connected = false
   disconnects = 0
   observes = 0
+  observed: Array<{ readonly target: unknown; readonly options: unknown }> = []
   readonly callback: (records: unknown[]) => void
   constructor(callback: (records: unknown[]) => void) { this.callback = callback; FakeObserver.current = this }
-  observe() { this.connected = true; this.observes++ }
-  disconnect() { this.connected = false; this.disconnects++ }
+  observe(target?: unknown, options?: unknown) {
+    this.connected = true
+    this.observes++
+    this.observed.push({ target, options })
+  }
+  disconnect() {
+    this.connected = false
+    this.disconnects++
+    this.observed = []
+  }
   flush(records: unknown[] = []) { if (this.connected) this.callback(records) }
 }
 
@@ -165,6 +174,11 @@ test('pending observer ignores assistant text, batches relevant mutations and ca
   const stop = watchPendingTranslationTargets(anchor as never, next => { targets = next })
   const observer = FakeObserver.current
   assert.equal(scans, 1, 'initial scan runs synchronously')
+  assert.deepEqual(
+    observer.observed.map((entry) => entry.options),
+    [{ childList: true, subtree: true }],
+    'session root must not subscribe to characterData during assistant streaming',
+  )
   const disconnects = observer.disconnects
   const observes = observer.observes
   const stream = [{ type: 'characterData', target: { nodeType: 3, parentElement: assistant }, addedNodes: [], removedNodes: [] }]

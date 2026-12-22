@@ -145,11 +145,15 @@ test('无关流式内容和左侧树 mutation 不查询或测量右栏，相同�
   let subtreeQueries = 0
   const unrelated = { matches: () => false, closest: () => ({}), querySelector: () => { subtreeQueries++; return null } }
   const outside = { closest: () => null }
-  for (const selector of ['[data-conversation-session]', '[role="tree"]']) {
+  for (const selector of ['[data-conversation-session]', '[data-sidebar-list-area]', '[role="tree"]']) {
     const parent = { closest: (value: string) => value.includes(selector) ? parent : null }
     mutation([{ type: 'childList', target: { nodeType: 3, parentElement: parent }, addedNodes: [unrelated], removedNodes: [unrelated] }])
+    mutation([{ type: 'attributes', attributeName: 'style', target: parent, addedNodes: [], removedNodes: [] }])
     await Promise.resolve()
   }
+  const leaf = { matches: () => false, closest: () => null, childElementCount: 0, querySelector: () => { subtreeQueries++; return null } }
+  mutation([{ type: 'attributes', attributeName: 'class', target: leaf, addedNodes: [], removedNodes: [] }])
+  await Promise.resolve()
   for (const type of ['attributes', 'childList']) {
     for (let index = 0; index < 10; index++) {
       mutation([{ type, attributeName: 'style', target: unrelated, addedNodes: [unrelated], removedNodes: [] }])

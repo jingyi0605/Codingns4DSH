@@ -32,7 +32,11 @@ function NativeCompactionThreshold(props: AntigravityContextMeterProps): ReactEl
     const dock = anchor.current?.closest('[data-composer-dock]')
     if (dock === undefined || dock === null) return
     const portalObservers = new Map<Element, MutationObserver>()
+    let disposed = false
+    let queued = false
+    let currentPanel: Element | null = null
     const findPanel = () => {
+      if (disposed) return
       const anchorNames = new Set(Array.from(dock.querySelectorAll<HTMLElement>('[style]'), element =>
         element.style.getPropertyValue('anchor-name')).filter(name => name.startsWith('--dsh-context-')))
       const portals = new Set<Element>()
@@ -45,7 +49,7 @@ function NativeCompactionThreshold(props: AntigravityContextMeterProps): ReactEl
         if (child.getAttribute('data-document-portal') !== null) {
           portals.add(child)
           if (!portalObservers.has(child)) {
-            const portalObserver = new MutationObserver(findPanel)
+            const portalObserver = new MutationObserver(onMutations)
             portalObserver.observe(child, { childList: true })
             portalObservers.set(child, portalObserver)
           }
@@ -59,12 +63,40 @@ function NativeCompactionThreshold(props: AntigravityContextMeterProps): ReactEl
         portalObserver.disconnect()
         portalObservers.delete(portal)
       }
+      currentPanel = next
       setPanel(next)
     }
+    const touchesContextPortalOrDialog = (node: Node): boolean => {
+      if (node.nodeType !== 1) return false
+      const element = node as Element
+      return element.getAttribute('role') === 'dialog'
+        || element.getAttribute('data-document-portal') !== null
+    }
+    const scheduleFindPanel = () => {
+      if (disposed || queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        findPanel()
+      })
+    }
+    const onMutations = (records: readonly MutationRecord[] = []) => {
+      if (disposed || queued) return
+      if (records.length === 0 || (currentPanel !== null && !currentPanel.isConnected)) {
+        scheduleFindPanel()
+        return
+      }
+      const relevant = records.some((record) => (
+        Array.from(record.addedNodes ?? []).some(touchesContextPortalOrDialog)
+        || Array.from(record.removedNodes ?? []).some(touchesContextPortalOrDialog)
+      ))
+      if (relevant) scheduleFindPanel()
+    }
     findPanel()
-    const observer = new MutationObserver(findPanel)
+    const observer = new MutationObserver(onMutations)
     observer.observe(document.body, { childList: true })
     return () => {
+      disposed = true
       observer.disconnect()
       for (const portalObserver of portalObservers.values()) portalObserver.disconnect()
       portalObservers.clear()
