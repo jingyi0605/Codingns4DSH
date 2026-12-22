@@ -17,8 +17,11 @@ export interface LoadCliSessionConfigOptions {
   readonly force?: boolean
 }
 
+type CliSessionConfigListener = (value: CodingNsCliSessionConfig) => void
+
 const caches = new WeakMap<CodingNsRpcClient, Map<string, CacheEntry | Pending>>()
 const pendingUpdates = new WeakMap<CodingNsRpcClient, Map<string, Promise<void>>>()
+const listeners = new WeakMap<CodingNsRpcClient, Map<string, Set<CliSessionConfigListener>>>()
 
 /**
  * 读取会话当前 Agent/模型配置。
@@ -69,7 +72,10 @@ function loadCliSessionConfigImmediate(
     .then((value) => {
       // session/set 可能已经把更新后的配置写入缓存；较早的 session/get
       // 返回后不能把新选择回滚成旧 Provider。
-      if (cache.get(normalized) === request) cache.set(normalized, { value, loadedAt: Date.now() })
+      if (cache.get(normalized) === request) {
+        cache.set(normalized, { value, loadedAt: Date.now() })
+        notifyCliSessionConfig(rpc, normalized, value)
+      }
       return value
     })
     .finally(() => {
@@ -102,6 +108,43 @@ export function rememberCliSessionConfig(rpc: CodingNsRpcClient, sessionId: stri
   const normalized = sessionId.trim()
   if (normalized === '') return
   cacheFor(rpc).set(normalized, { value, loadedAt: Date.now() })
+  notifyCliSessionConfig(rpc, normalized, value)
+}
+
+/** 订阅某会话的新快照，让工具栏选择器与订阅条共享同一份最新 session/get 结果。 */
+export function subscribeCliSessionConfig(
+  rpc: CodingNsRpcClient,
+  sessionId: string,
+  listener: CliSessionConfigListener,
+): () => void {
+  const normalized = sessionId.trim()
+  if (normalized === '') return () => undefined
+  const map = listenerMapFor(rpc)
+  let entries = map.get(normalized)
+  if (entries === undefined) {
+    entries = new Set()
+    map.set(normalized, entries)
+  }
+  entries.add(listener)
+  return () => {
+    entries.delete(listener)
+    if (entries.size === 0 && map.get(normalized) === entries) map.delete(normalized)
+  }
+}
+
+function notifyCliSessionConfig(rpc: CodingNsRpcClient, normalized: string, value: CodingNsCliSessionConfig): void {
+  const entries = listeners.get(rpc)?.get(normalized)
+  if (entries === undefined || entries.size === 0) return
+  for (const listener of [...entries]) listener(value)
+}
+
+function listenerMapFor(rpc: CodingNsRpcClient): Map<string, Set<CliSessionConfigListener>> {
+  let map = listeners.get(rpc)
+  if (map === undefined) {
+    map = new Map()
+    listeners.set(rpc, map)
+  }
+  return map
 }
 
 function updateMapFor(rpc: CodingNsRpcClient): Map<string, Promise<void>> {
