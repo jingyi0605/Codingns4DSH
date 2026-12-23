@@ -1,5 +1,5 @@
 /** DSH verification target; macOS Stage0/CLI scope is recorded in the README. */
-export const DSH_VERSION = '0.3.0-rc.4' as const
+export const DSH_VERSION = '0.3.0-rc.5' as const
 
 /** DSH 测试版本别名，供新代码表达语义，保留 DSH_VERSION 兼容旧调用方。 */
 export const DSH_TESTED_VERSION = DSH_VERSION
@@ -34,7 +34,7 @@ export function isLegacyDshVersion(version: string): boolean {
 }
 
 /** Codingns4DSH 插件自身的 npm 版本。 */
-export const CODINGNS_VERSION = '0.3.0-rc.6' as const
+export const CODINGNS_VERSION = '0.3.0-rc.7' as const
 
 /** Independent Cloud Computer container/daemon semantic version. */
 export const CLOUD_COMPUTER_VERSION = '0.1.1' as const
