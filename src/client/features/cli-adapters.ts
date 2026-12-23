@@ -17,6 +17,7 @@ import { dshFormRootStyle, dshSettingsButtonStyle, dshSettingsFieldStyle, dshSet
 import { useCodingNsTranslator } from '../locale.js'
 import { CliSettingsDialog } from '../cli-settings-dialog.js'
 import { registerExternalToolStreamUi } from '../external-tool-stream.js'
+import { registerExternalContextInjectionFilter } from '../external-context-injection.js'
 import { registerExternalTerminalJobsUi } from '../external-terminal-jobs.js'
 import type { DshSessionPanelActivitiesAdapter } from '../../dsh-capabilities/client/session-panel-activities-adapter.js'
 import { readNativeTranslationDefault } from '../native-translation-default.js'
@@ -186,6 +187,7 @@ export const cliAdaptersFeature: CodingNsClientFeatureModule = {
     const slots = context.services.slots
     if (slots === undefined) return
     context.resources.add(registerExternalToolStreamUi(context.services))
+    context.resources.add(registerExternalContextInjectionFilter(context.services))
     // CLI Slot 带有浏览器图片资源，启用模块时再加载，避免 Node 侧读取 Client 元数据时解析图片。
     const { registerCliConversationSlots } = await import('../cli-slots.js')
     // 原生会话的翻译开关默认值由会话翻译模块注册；未启用该模块时按关闭处理。
