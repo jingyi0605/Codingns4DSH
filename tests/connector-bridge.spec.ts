@@ -61,6 +61,7 @@ test('connector capability requires a supported runtime, scoped tools and manage
   assert.equal(resolve('0.3.0-rc.2', context)?.status, 'ready')
   assert.equal(resolve('0.3.0-rc.3', context)?.status, 'ready')
   assert.equal(resolve('0.3.0-rc.4', context)?.status, 'ready')
+  assert.equal(resolve('0.3.0-rc.5', context)?.status, 'ready')
   assert.equal(connectorName(server, 'notion-search'), search.name)
   assert.equal(connectorName(server, 'x'.repeat(100)).length, 64)
   assert.notEqual(connectorName(server, 'a.b'), connectorName(server, 'a_b'))

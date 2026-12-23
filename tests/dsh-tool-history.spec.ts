@@ -765,3 +765,27 @@ test('八个适配器声明的交互能力与实际回传接口一致', async ()
     for (const driver of drivers) await driver.dispose?.()
   }
 })
+
+test('pwsh 省略 description 且超时转入后台时按原样投影参数与输出且不伪造 meta.cwd', () => {
+  const sink = createSink()
+  const projector = new CodingNsDshToolHistoryProjector(sink.bridge as never, 'pwsh-rc5')
+  const input = JSON.stringify({ command: 'Get-Process' })
+  const promotedOutput = 'partial\n[still running after 120000ms; moved to background job pwsh-7]'
+  projector.observe({ type: 'tool-event', toolName: 'pwsh', callId: 'pwsh-call-1', input, status: 'running' })
+  projector.observe({
+    type: 'tool-event',
+    toolName: 'pwsh',
+    callId: 'pwsh-call-1',
+    output: promotedOutput,
+    outputMode: 'snapshot',
+    status: 'completed',
+  })
+  projector.finalize('stop')
+
+  assert.deepEqual(sink.calls, [{
+    sessionId: 'pwsh-rc5',
+    call: { callId: 'pwsh-call-1', name: 'pwsh', arguments: input },
+  }])
+  assert.deepEqual(sink.results[0]?.result, { output: promotedOutput, isError: false })
+  assert.equal('meta' in (sink.results[0]?.result ?? {}), false)
+})

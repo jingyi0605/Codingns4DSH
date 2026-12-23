@@ -431,3 +431,29 @@ test('Client registerExternalTerminalJobsUi registers activity, skips native DSH
   assert.equal(projected[0]!.onStop, undefined)
   assert.equal(projected[0]!.details?.usage?.durationMs, 2500)
 })
+
+test('pwsh 省略 description 时以 command 为标签并正常追踪运行与结算', () => {
+  const registry = new CodingNsExternalTerminalJobRegistry({ now: () => 5000 })
+  registry.observeToolEvent('sess-pwsh', 'claude-code', {
+    type: 'tool-event',
+    toolName: 'pwsh',
+    callId: 'pwsh-1',
+    input: JSON.stringify({ command: 'Get-ChildItem -Force' }),
+    status: 'running',
+  })
+  const running = registry.list('sess-pwsh').jobs
+  assert.equal(running.length, 1)
+  assert.equal(running[0]!.kind, 'pwsh')
+  assert.equal(running[0]!.label, 'Get-ChildItem -Force')
+  assert.equal(running[0]!.description, undefined)
+
+  registry.observeToolEvent('sess-pwsh', 'claude-code', {
+    type: 'tool-event',
+    toolName: 'pwsh',
+    callId: 'pwsh-1',
+    output: 'done',
+    outputMode: 'snapshot',
+    status: 'completed',
+  })
+  assert.equal(registry.list('sess-pwsh').jobs.length, 0)
+})

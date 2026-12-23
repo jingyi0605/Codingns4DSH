@@ -156,6 +156,7 @@ test('external computer use capability requires DSH >=0.3.0-rc.3 and runtime ser
   assert.equal(resolve('0.3.0-rc.3', { ...context, attachments: undefined }).capability?.status, 'unavailable')
   assert.equal(resolve('0.3.0-rc.3', context).capability?.status, 'ready')
   assert.equal(resolve('0.3.0-rc.4', context).capability?.status, 'ready')
+  assert.equal(resolve('0.3.0-rc.5', context).capability?.status, 'ready')
 })
 
 test('CuaBridge binds standalone and PTC presets, projects screenshots, blocks escalation, and releases inputs on abort', async () => {
