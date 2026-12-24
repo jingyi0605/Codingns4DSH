@@ -50,7 +50,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24.9.0
-          cache: pnpm
+          cache: ${{ inputs.sync_latest_only == true && '' || 'pnpm' }}
 
       - name: 升级 npm CLI 以支持 OIDC dist-tag
         run: |
