@@ -215,7 +215,7 @@ function setupAntigravityPanel(t: TestContext, { classPrefix = 'JObwrW', fetchFa
   t.after(() => { view.dispose(); restore() })
   assert.equal(view.render().props.children, null, 'other composers and model dialogs must stay untouched')
 
-  function open() {
+  async function open() {
     const panel = new ContextElement(`.${classPrefix}_panel`)
     panel.setAttribute('role', 'dialog')
     panel.styleValues.set('position-anchor', '--dsh-context-current')
@@ -226,14 +226,17 @@ function setupAntigravityPanel(t: TestContext, { classPrefix = 'JObwrW', fetchFa
       portalLayer.setAttribute('data-document-portal', '')
       body.append(portalLayer)
       ContextObserver.instances[0]!.flush()
+      await Promise.resolve()
       portalObserver = ContextObserver.instances.find(instance => instance.target === portalLayer)
       assert.ok(portalObserver?.connected, 'portal wrapper must be observed for delayed dialog commits')
       portalLayer.append(panel)
       portalObserver.flush()
+      await Promise.resolve()
       host = portalLayer
     } else {
       body.append(panel)
       ContextObserver.instances[0]!.flush()
+      await Promise.resolve()
     }
     const getSummary = () => {
       const portal = view.render(props).props.children
@@ -255,9 +258,10 @@ function setupAntigravityPanel(t: TestContext, { classPrefix = 'JObwrW', fetchFa
         const settled = summaryView.render(getSummary().props)
         return renderToStaticMarkup(beforeEffects ? firstRender! : settled)
       },
-      close() {
+      async close() {
         host.remove()
         ContextObserver.instances[0]!.flush()
+        await Promise.resolve()
         if (portalObserver !== undefined) {
           assert.equal(portalObserver.connected, false, 'removing a portal wrapper must disconnect its observer')
         }
@@ -354,7 +358,7 @@ async function assertAntigravityNativePanel(t: TestContext, classPrefix: string,
   const { open, requests, pending } = setupAntigravityPanel(t, { classPrefix, fetchFallback, portalWrapper })
   await setImmediate()
   assert.deepEqual(requests, [], 'a closed popup must not request context details')
-  const panel = open()
+  const panel = await open()
   const beforeResponse = panel.render()
   assert.match(beforeResponse, /\[role="dialog"\]:has\(> \[data-codingns-antigravity-summary\]\) > div:nth-child\(-n \+ 2\)/u)
   assert.match(beforeResponse, /上下文已用<strong[^>]*> 12%<\/strong><\/span><strong[^>]*>~128K \/ 1M<\/strong>/u)
@@ -391,13 +395,13 @@ async function assertAntigravityNativePanel(t: TestContext, classPrefix: string,
   assert.match(markup, /系统提示词<\/dt><dd[^>]*>~3\.7K<\/dd>/u)
   assert.match(markup, /工具定义<\/dt><dd[^>]*>~7K<\/dd>/u)
   assert.match(markup, /对话消息<\/dt><dd[^>]*>~1\.8K<\/dd>/u)
-  panel.close()
+  await panel.close()
   assert.equal(pending[0]!.signal.aborted, true)
 }
 
 test('Antigravity context usage returns to the accent fill when a refreshed estimate has no positive token counts', async t => {
   const { open, pending } = setupAntigravityPanel(t)
-  const panel = open()
+  const panel = await open()
   const cases = [
     { value: { breakdown: {} } },
     { value: {} },
@@ -432,7 +436,7 @@ test('Antigravity context usage returns to the accent fill when a refreshed esti
 
 test('Antigravity distributes usage across positive counts and caps both progress bars at their own limits', async t => {
   const { open, pending } = setupAntigravityPanel(t)
-  const panel = open()
+  const panel = await open()
   const shares = { systemTokens: 0.25, messageTokens: 0.75 }
   const cases = [
     { pressure: initialPressure, breakdown: { systemTokens: 2_000, toolsTokens: 0, messageTokens: 6_000 }, zeroTools: true },
@@ -460,7 +464,7 @@ test('Antigravity distributes usage across positive counts and caps both progres
 
 test('Antigravity keeps each positive segment visible with a crisp gap at low usage', async t => {
   const { open, pending } = setupAntigravityPanel(t)
-  const panel = open()
+  const panel = await open()
   const pressure = 1_000
   panel.render({ pressureTokens: pressure })
   pending[0]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
@@ -472,7 +476,7 @@ test('Antigravity keeps each positive segment visible with a crisp gap at low us
 
 test('Antigravity omits both progress bars when usage or their limits are invalid', async t => {
   const { open, pending } = setupAntigravityPanel(t)
-  const panel = open()
+  const panel = await open()
   const cases = [
     { pressure: Number.NaN, capacity: contextWindow, threshold: compactionThreshold },
     { pressure: Number.POSITIVE_INFINITY, capacity: contextWindow, threshold: compactionThreshold },
@@ -492,9 +496,9 @@ test('Antigravity omits both progress bars when usage or their limits are invali
   }
 })
 
-test('Antigravity shows pending usage for invalid counts when capacity is unknown', t => {
+test('Antigravity shows pending usage for invalid counts when capacity is unknown', async t => {
   const { open } = setupAntigravityPanel(t, { capacityKnown: false })
-  const panel = open()
+  const panel = await open()
   for (const pressureTokens of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
     const markup = panel.render({ pressureTokens })
     assert.match(markup, /<div>暂无上下文用量<\/div>/u)
@@ -506,19 +510,19 @@ test('Antigravity shows pending usage for invalid counts when capacity is unknow
 test('Antigravity aborts a pending context read on close and requests the breakdown again on reopen', async t => {
   const { open, requests, pending } = setupAntigravityPanel(t)
   const request = { channel: '/codingns', endpoint: 'cli/session/antigravity-context', payload: { sessionId: 'agy-session' } }
-  const panel = open()
+  const panel = await open()
   panel.render()
   assert.equal(pending.length, 1)
   const first = pending[0]!
   assert.equal(first.signal.aborted, false)
   const onAbort = t.mock.fn()
   first.signal.addEventListener('abort', onAbort, { once: true })
-  panel.close()
+  await panel.close()
   assert.equal(first.signal.aborted, true)
   assert.equal(onAbort.mock.callCount(), 1)
   assert.deepEqual(requests, [request])
 
-  const reopened = open()
+  const reopened = await open()
   reopened.render()
   assert.deepEqual(requests, [request, request])
   assert.equal(pending.length, 2)
@@ -535,7 +539,7 @@ test('Antigravity aborts a pending context read on close and requests the breakd
 
 test('Antigravity switches sessions without showing old segments and ignores an aborted response', async t => {
   const { open, requests, pending } = setupAntigravityPanel(t)
-  const panel = open()
+  const panel = await open()
   panel.render()
   pending[0]!.resolve({ ok: true, value: { compactionThreshold, breakdown: completeBreakdown } })
   await setImmediate()
