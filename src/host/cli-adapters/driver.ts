@@ -8,7 +8,20 @@ import type { ZcodeRecoveredReply } from './zcode-background-recovery.js'
 export type CodingNsExternalBackgroundTaskEvent =
   | { readonly type: 'upsert'; readonly task: CodingNsExternalBackgroundTaskUpdate }
   | { readonly type: 'snapshot'; readonly snapshot: CodingNsExternalBackgroundTaskSnapshot }
-  | { readonly type: 'process-exit'; readonly sessionId: string; readonly adapterId: string; readonly reason?: string }
+  | { readonly type: 'process-start'; readonly sessionId: string; readonly adapterId: string; readonly runtimeId: string }
+  | {
+    readonly type: 'process-exit'
+    readonly sessionId: string
+    readonly adapterId: string
+    readonly reason?: string
+    /**
+     * `'detached'` moves live background tasks out of `running` without fabricating
+     * failure, preserving `taskId` for later reconciliation. Defaults to `'failed'`.
+     */
+    readonly outcome?: 'failed' | 'detached'
+    /** Scopes exit settlement to jobs observed under the exiting process instance. */
+    readonly runtimeId?: string
+  }
 import type {
   CodingNsCliAdapterDescriptor,
   CodingNsCliAttachment,

@@ -1,5 +1,6 @@
 import { runAsyncCommand } from './process-utils.js'
 import { spawn, spawnSync, type SpawnOptions } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 import type {
   CodingNsCliAdapterDescriptor,
@@ -59,6 +60,7 @@ export abstract class StandardStreamDriver implements CodingNsCliDriver {
   private cachedBinary: string | null = null
   private cachedEnvironment: Record<string, string | undefined> | undefined
   private readonly processes = new Set<CodingNsChildProcess>()
+  private readonly processExitNotifiers = new Map<CodingNsChildProcess, (reason: string) => void>()
 
   protected constructor(
     descriptor: Omit<CodingNsCliAdapterDescriptor, 'installed' | 'enabled' | 'version' | 'command'>,
@@ -117,6 +119,23 @@ export abstract class StandardStreamDriver implements CodingNsCliDriver {
       throw new Error(`${this.descriptor.name} 执行失败：${toError(error).message}`)
     }
     if (reused === undefined) this.processes.add(child)
+    let exitNotified = false
+    let notifyProcessExit: ((reason: string) => void) | undefined
+    if (reused === undefined) {
+      const runtimeId = randomUUID()
+      notifyProcessExit = (reason: string): void => {
+        if (exitNotified) return
+        exitNotified = true
+        this.processExitNotifiers.delete(child)
+        this.onStreamProcessExited(input, runtimeId, reason)
+      }
+      this.processExitNotifiers.set(child, notifyProcessExit)
+      this.onStreamProcessStarted(input, runtimeId)
+      const eventChild = child as unknown as { once?: (event: string, listener: () => void) => unknown }
+      if (typeof eventChild.once === 'function') {
+        eventChild.once('close', () => notifyProcessExit?.('process exited'))
+      }
+    }
     let emittedFinish = false
     const segmentState = this.supportsToolStepSplitting === true ? createCodingNsSegmentState() : undefined
     let emittedBinding = input.providerSessionId !== undefined
@@ -219,11 +238,15 @@ export abstract class StandardStreamDriver implements CodingNsCliDriver {
       }
     } finally {
       input.signal?.removeEventListener('abort', onAbort)
-      if (!retained) {
+      if (retained) {
+        exitNotified = true
+        this.processExitNotifiers.delete(child)
+      } else {
         reused?.closeLines()
         if (this.usesStdin) closeStdin(child)
         this.processes.delete(child)
         terminateChildProcess(child)
+        notifyProcessExit?.(input.signal?.aborted ? 'turn cancelled' : 'process exited')
       }
     }
   }
@@ -271,9 +294,18 @@ export abstract class StandardStreamDriver implements CodingNsCliDriver {
   /** 续接会话时由需要强一致性的 Provider 校验原生会话 ID。 */
   protected validateProviderSessionBinding(_input: CodingNsCliTurnInput, _providerSessionId: string): void {}
 
+  /** Optional hook notified when a non-reused stream child process starts for a turn. */
+  protected onStreamProcessStarted(_input: CodingNsCliTurnInput, _runtimeId: string): void {}
+
+  /** Optional hook notified once when a non-retained stream child process exits or is terminated. */
+  protected onStreamProcessExited(_input: CodingNsCliTurnInput, _runtimeId: string, _reason: string): void {}
+
   dispose(): void {
+    const notifiers = [...this.processExitNotifiers.values()]
+    this.processExitNotifiers.clear()
     for (const child of this.processes) terminateChildProcess(child)
     this.processes.clear()
+    for (const notify of notifiers) notify('driver disposed')
     this.cachedBinary = null
     this.cachedEnvironment = undefined
   }

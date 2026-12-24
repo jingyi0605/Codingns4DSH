@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { acpPlanEvent } from './agent-plan.js'
 import type {
   CodingNsAgentEvent,
@@ -110,6 +111,11 @@ export interface AcpCliDriverOptions {
    * 迟到的同 ID 工具通知也会被丢弃。
    */
   readonly loadReplayGuard?: { readonly quietMs: number; readonly maxMs: number }
+  /** Optional process lifecycle hooks scoped to each spawned ACP runtime instance. */
+  readonly onProcessStart?: (sessionId: string, runtimeId: string) => void
+  readonly onProcessExit?: (sessionId: string, runtimeId: string, reason: string) => void
+  /** Close only the ACP process instance owned by a turn once its iterator finishes. */
+  readonly closeSessionOnTurnEnd?: boolean
 }
 
 /** Provider 逐请求用量的增量读取器；`take` 只返回自上次调用以来的新增请求。 */
@@ -132,6 +138,9 @@ export interface AcpPendingQuestionRequest {
 }
 
 interface AcpSession {
+  readonly runtimeId: string
+  readonly notifyExit: (reason: string) => void
+  pendingExitReason?: string
   readonly teamToken: string | undefined
   readonly rpc: JsonRpcProcess
   readonly cwd: string | undefined
@@ -188,6 +197,9 @@ export class AcpCliDriver implements CodingNsCliDriver {
   private readonly enrichUsage: AcpCliDriverOptions['enrichUsage']
   private readonly stepUsage: AcpCliDriverOptions['stepUsage']
   private readonly loadReplayGuard: AcpCliDriverOptions['loadReplayGuard']
+  private readonly onProcessStart: AcpCliDriverOptions['onProcessStart']
+  private readonly onProcessExit: AcpCliDriverOptions['onProcessExit']
+  private readonly closeSessionOnTurnEnd: boolean
   private cachedBinary: string | null = null
   private readonly processes = new Set<JsonRpcProcess>()
   private readonly sessions = new Map<string, AcpSession>()
@@ -223,6 +235,9 @@ export class AcpCliDriver implements CodingNsCliDriver {
     this.enrichUsage = options.enrichUsage
     this.stepUsage = options.stepUsage
     this.loadReplayGuard = options.loadReplayGuard
+    this.onProcessStart = options.onProcessStart
+    this.onProcessExit = options.onProcessExit
+    this.closeSessionOnTurnEnd = options.closeSessionOnTurnEnd ?? false
   }
 
   async detect(): Promise<{ installed: boolean; version: string | null; command: string | null }> {
@@ -273,21 +288,22 @@ export class AcpCliDriver implements CodingNsCliDriver {
     const command = this.cachedBinary ?? (await this.detect()).command
     if (command === null) throw new Error(`${this.descriptor.name} 未安装`)
     let session = await this.getSession(input, command, this.buildArgsForTurn(input))
-    const openedSession = await this.openAcpSession(session, input)
-    let providerSessionId = session.acpSessionId
-    yield { type: 'session-binding', providerSessionId }
-
-    const configured = await this.configureWithRecovery(session, providerSessionId, input, openedSession)
-    if (configured.session !== session) {
-      // 会话配置失败已被恢复：换了新的进程和会话，必须把新的绑定告诉 DSH，
-      // 否则下一轮还会拿着旧会话 ID 去恢复一个已经不存在的 Provider 会话。
-      session = configured.session
-      providerSessionId = configured.providerSessionId
+    try {
+      const openedSession = await this.openAcpSession(session, input)
+      let providerSessionId = session.acpSessionId
       yield { type: 'session-binding', providerSessionId }
-    }
-    if (this.runtimeModelSelection && input.modelId && input.modelId !== 'provider-default') {
-      await session.rpc.request('session/set_model', { sessionId: providerSessionId, modelId: input.modelId }, { signal: input.signal, killOnAbort: false }).catch(error => { if (session.teamToken) throw error })
-    }
+
+      const configured = await this.configureWithRecovery(session, providerSessionId, input, openedSession)
+      if (configured.session !== session) {
+        // 会话配置失败已被恢复：换了新的进程和会话，必须把新的绑定告诉 DSH，
+        // 否则下一轮还会拿着旧会话 ID 去恢复一个已经不存在的 Provider 会话。
+        session = configured.session
+        providerSessionId = configured.providerSessionId
+        yield { type: 'session-binding', providerSessionId }
+      }
+      if (this.runtimeModelSelection && input.modelId && input.modelId !== 'provider-default') {
+        await session.rpc.request('session/set_model', { sessionId: providerSessionId, modelId: input.modelId }, { signal: input.signal, killOnAbort: false }).catch(error => { if (session.teamToken) throw error })
+      }
 
     let emittedFinish = false
     let pendingFinish: Extract<CodingNsAgentEvent, { type: 'finish' }> | null = null
@@ -454,6 +470,11 @@ export class AcpCliDriver implements CodingNsCliDriver {
         try { session.rpc.notify('session/cancel', { sessionId: providerSessionId }) } catch { /* 进程可能已退出 */ }
       }
     }
+    } finally {
+      if (this.closeSessionOnTurnEnd) {
+        this.abandonSession(input.sessionId, session, input.signal?.aborted ? 'turn cancelled' : 'session closed')
+      }
+    }
   }
 
   /**
@@ -514,16 +535,18 @@ export class AcpCliDriver implements CodingNsCliDriver {
   }
 
   /** 丢弃一个会话及其进程，下次执行会重新 spawn 并按需建立新会话。 */
-  private abandonSession(sessionKey: string, session: AcpSession): void {
+  private abandonSession(sessionKey: string, session: AcpSession, reason = 'session closed'): void {
     if (this.sessions.get(sessionKey) === session) this.sessions.delete(sessionKey)
     this.processes.delete(session.rpc)
+    session.pendingExitReason ??= reason
     session.rpc.dispose()
+    session.notifyExit(reason)
   }
 
   /** 关闭一个 DSH 会话持有的 ACP 进程；供只在个别回合临时借用 Provider 进程的适配器使用。 */
   closeSession(sessionKey: string): void {
     const session = this.sessions.get(sessionKey)
-    if (session !== undefined) this.abandonSession(sessionKey, session)
+    if (session !== undefined) this.abandonSession(sessionKey, session, 'session closed')
   }
 
   async interrupt(sessionId: string): Promise<void> {
@@ -533,9 +556,16 @@ export class AcpCliDriver implements CodingNsCliDriver {
   }
 
   dispose(): void {
+    const sessions = [...this.sessions.values()]
+    this.sessions.clear()
+    for (const session of sessions) {
+      this.processes.delete(session.rpc)
+      session.pendingExitReason ??= 'driver disposed'
+      session.rpc.dispose()
+      session.notifyExit('driver disposed')
+    }
     for (const rpc of this.processes) rpc.dispose()
     this.processes.clear()
-    this.sessions.clear()
     this.cachedBinary = null
   }
 
@@ -547,7 +577,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
       previous.currentInput = input
       return previous
     }
-    previous?.rpc.dispose()
+    if (previous !== undefined) this.abandonSession(input.sessionId, previous, 'session replaced')
     // 会话级注入必须在每次创建 ACP 进程时重新计算：桥接端点、令牌和父会话身份
     // 都是运行时状态，不能在驱动构造时静态捕获。runtimeEnv 先于专用注入合并，
     // 让桥接身份始终由 Host 掌握，避免调用方覆盖 CODINGNS_* 变量。
@@ -560,7 +590,16 @@ export class AcpCliDriver implements CodingNsCliDriver {
       command, args, cwd: input.cwd, env: sessionEnvironment, spawn: this.runSpawn,
       ...(this.resolveWindowsCommand ? { shell: false, explicitWindowsShell: isWindowsBatchCommand(command) } : {}),
     })
+    const runtimeId = randomUUID()
+    let exitReported = false
+    const notifyExit = (reason: string): void => {
+      if (exitReported) return
+      exitReported = true
+      this.onProcessExit?.(input.sessionId, runtimeId, reason)
+    }
     const state: AcpSession = {
+      runtimeId,
+      notifyExit,
       teamToken,
       rpc,
       cwd: input.cwd,
@@ -574,9 +613,11 @@ export class AcpCliDriver implements CodingNsCliDriver {
     }
     this.processes.add(rpc)
     this.sessions.set(input.sessionId, state)
-    rpc.addExitListener(() => {
+    this.onProcessStart?.(input.sessionId, runtimeId)
+    rpc.addExitListener((error) => {
       this.processes.delete(rpc)
       if (this.sessions.get(input.sessionId)?.rpc === rpc) this.sessions.delete(input.sessionId)
+      state.notifyExit(state.pendingExitReason ?? (error.message || 'process exited'))
     })
     // ACP 标准权限请求必须等待 DSH 原生审批；未知扩展请求仍快速取消，避免
     // Provider 因没有对应能力而永久挂起。
@@ -610,8 +651,7 @@ export class AcpCliDriver implements CodingNsCliDriver {
       if (this.authenticate !== undefined) await this.authenticate(rpc, input)
       return state
     } catch (error) {
-      rpc.dispose()
-      if (this.sessions.get(input.sessionId)?.rpc === rpc) this.sessions.delete(input.sessionId)
+      this.abandonSession(input.sessionId, state, 'process initialization failed')
       throw error
     }
   }
