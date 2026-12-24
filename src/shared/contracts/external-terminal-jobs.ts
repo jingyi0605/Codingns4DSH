@@ -4,7 +4,7 @@
  * (such as Claude Code's task output_file) stay strictly inside the Host.
  */
 
-export type ExternalTerminalJobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+export type ExternalTerminalJobStatus = 'running' | 'stopping' | 'detached' | 'completed' | 'killed' | 'failed'
 
 export interface ExternalTerminalJobView {
   readonly id: string

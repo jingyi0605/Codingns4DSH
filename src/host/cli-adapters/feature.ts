@@ -610,7 +610,12 @@ export function createCliAdaptersFeature(options: {
       context.resources.add(registry.subscribeBackgroundTasks((event) => {
         if (event.type === 'upsert') externalTerminalJobs.upsertBackgroundTask(event.task)
         else if (event.type === 'snapshot') externalTerminalJobs.reconcileBackgroundTasks(event.snapshot)
-        else externalTerminalJobs.onAdapterProcessExited(event.sessionId, event.adapterId, event.reason)
+        else if (event.type === 'process-start') externalTerminalJobs.onAdapterProcessStarted(event.sessionId, event.adapterId, event.runtimeId)
+        else externalTerminalJobs.onAdapterProcessExited(event.sessionId, event.adapterId, {
+          ...(event.reason === undefined ? {} : { reason: event.reason }),
+          ...(event.outcome === undefined ? {} : { outcome: event.outcome }),
+          ...(event.runtimeId === undefined ? {} : { runtimeId: event.runtimeId }),
+        })
       }))
       context.resources.add(() => externalTerminalJobs.clear())
       const setZcodeInstallDirectory = async (payload: unknown, signal?: AbortSignal): Promise<ZcodeInstallDirectoryResult> => {

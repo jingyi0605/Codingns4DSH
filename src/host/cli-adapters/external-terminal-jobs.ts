@@ -14,6 +14,8 @@ const OUTPUT_FILE_TAIL_MAX_BYTES = 256 * 1024
 const MAX_SETTLED_JOBS_PER_SESSION = 20
 const MAX_TRACKED_SESSIONS = 256
 const MAX_LABEL_CHARS = 512
+const MAX_EXITED_RUNTIMES_PER_SESSION = 32
+const MAX_FOLLOWUP_CALLS_PER_SESSION = 128
 
 /** Driver-reported lifecycle update for an external background shell/terminal task. */
 export interface CodingNsExternalBackgroundTaskUpdate {
@@ -47,8 +49,14 @@ interface InternalJobRecord {
   readonly adapterId: string
   /** Optional external task id (e.g. Claude task_id, Antigravity TaskId, Codex session ID). */
   taskId?: string
+  /** Exact key stored in `bucket.byTaskId` for 1:1 cleanup on rebind/remove. */
+  taskKey?: string | undefined
   /** Optional originating tool call id linked to this job. */
   toolUseId?: string
+  /** Exact key stored in `bucket.byToolUseId` for 1:1 cleanup on merge/remove. */
+  toolUseKey?: string
+  /** Process runtime instance active when this job was observed. */
+  runtimeId?: string
   kind: string
   label: string
   description?: string
@@ -58,6 +66,8 @@ interface InternalJobRecord {
   exitCode?: number | undefined
   startedAt: number
   finishedAt?: number
+  /** Internal timestamp used to prune inactive detached jobs alongside settled ones. */
+  detachedAt?: number | undefined
   background: boolean
   stoppable: boolean
   output: string
@@ -65,12 +75,34 @@ interface InternalJobRecord {
   outputFile?: string
 }
 
+interface ExitedRuntimeRecord {
+  readonly adapterId: string
+  readonly outcome: 'failed' | 'detached'
+  readonly reason?: string
+}
+
+interface FollowupCallContext {
+  readonly adapterId: string
+  readonly runtimeId?: string
+  readonly callId: string
+  readonly key: string
+  readonly refId?: string
+  readonly action?: string
+}
+
 interface SessionJobBucket {
   revision: number
   readonly jobs: Map<string, InternalJobRecord>
   readonly byTaskId: Map<string, string>
   readonly byToolUseId: Map<string, string>
+  readonly followupCalls: Map<string, FollowupCallContext>
   updatedAt: number
+}
+
+export interface AdapterProcessExitOptions {
+  readonly reason?: string
+  readonly outcome?: 'failed' | 'detached'
+  readonly runtimeId?: string
 }
 
 export interface CodingNsExternalTerminalJobRegistryOptions {
@@ -120,6 +152,12 @@ const FOLLOWUP_STATUS_TOOL_KEYS = new Set([
  */
 export class CodingNsExternalTerminalJobRegistry {
   private readonly buckets = new Map<string, SessionJobBucket>()
+  /**
+   * Runtime lifecycle state kept separate from evictable job buckets so pure-chat
+   * turns do not consume bucket slots and bucket eviction cannot drop pending exit state.
+   */
+  private readonly activeRuntimes = new Map<string, Map<string, string>>()
+  private readonly exitedRuntimes = new Map<string, Map<string, ExitedRuntimeRecord>>()
   private readonly now: () => number
   private readonly readFileTailImpl: (filePath: string, maxBytes: number) => Promise<{ readonly text: string; readonly truncated: boolean } | null>
   private readonly stopTaskImpl?: (sessionId: string, adapterId: string, taskId: string) => Promise<boolean> | boolean
@@ -136,38 +174,61 @@ export class CodingNsExternalTerminalJobRegistry {
     if (sid === '') return
     const key = normalizeToolKey(event.toolName)
     if (FOLLOWUP_STATUS_TOOL_KEYS.has(key)) {
-      this.observeFollowupToolEvent(sid, event, key)
+      this.observeFollowupToolEvent(sid, adapterId, event, key)
       return
     }
     if (!SHELL_TOOL_KEYS.has(key)) return
 
     const bucket = this.ensureBucket(sid)
     const callId = event.callId?.trim() || undefined
-    const existingId = callId === undefined ? undefined : bucket.byToolUseId.get(callId)
-    let record = existingId === undefined ? undefined : bucket.jobs.get(existingId)
-
+    const activeRuntimeId = this.activeRuntimes.get(sid)?.get(adapterId)
+    const callLookupKey = callId === undefined ? undefined : makeToolUseLookupKey(adapterId, activeRuntimeId, callId)
     const parsedInput = parseJsonRecord(event.input)
     const command = extractCommandText(parsedInput, event.input)
     const description = extractDescriptionText(parsedInput, event.detail)
     const kind = inferJobKind(key, command)
     const explicitBackground = isExplicitBackgroundTool(key, parsedInput)
     const resultText = event.output ?? event.error
-    const bgSignal = extractBackgroundSignalFromOutput(resultText, adapterId)
-    const isBackground = explicitBackground || bgSignal !== null || record?.background === true
+    const callExistingId = callLookupKey === undefined ? undefined : bucket.byToolUseId.get(callLookupKey)
+    let record = callExistingId === undefined ? undefined : bucket.jobs.get(callExistingId)
+    const knownBackground = explicitBackground || record?.background === true
+    const bgSignal = extractBackgroundSignalFromOutput(resultText, adapterId, knownBackground)
+    const taskExistingId = bgSignal?.taskId === undefined ? undefined : bucket.byTaskId.get(makeTaskLookupKey(adapterId, bgSignal.taskId))
+    if (record === undefined && taskExistingId !== undefined) {
+      const candidate = bucket.jobs.get(taskExistingId)
+      // Reuse an existing task record only when it belongs to the same adapter and is not a hard terminal record.
+      if (candidate !== undefined && candidate.adapterId === adapterId && !isTerminalStatus(candidate.status)) {
+        record = candidate
+      }
+    }
+    const isBackground = knownBackground || bgSignal !== null || record?.background === true
 
     const terminalEvent = event.status === 'completed' || event.status === 'failed'
     if (record === undefined) {
       // Ignore already-settled foreground-only events that never ran in the background.
       if (terminalEvent && !isBackground) return
-      const jobId = bgSignal?.taskId !== undefined
+      let jobId = bgSignal?.taskId !== undefined
         ? makeTaskJobId(adapterId, bgSignal.taskId)
         : makeToolJobId(adapterId, callId ?? `${this.now()}-${bucket.jobs.size + 1}`)
+      if (bucket.jobs.has(jobId)) {
+        const suffix = activeRuntimeId ?? `${this.now()}-${bucket.jobs.size + 1}`
+        jobId = `${jobId}#${suffix}`
+        let counter = 2
+        while (bucket.jobs.has(jobId)) {
+          jobId = `${jobId}-${counter}`
+          counter += 1
+        }
+      }
+      const taskKey = bgSignal?.taskId === undefined ? undefined : makeTaskLookupKey(adapterId, bgSignal.taskId)
       record = {
         id: jobId,
         sessionId: sid,
         adapterId,
         ...(bgSignal?.taskId === undefined ? {} : { taskId: bgSignal.taskId }),
+        ...(taskKey === undefined ? {} : { taskKey }),
         ...(callId === undefined ? {} : { toolUseId: callId }),
+        ...(callLookupKey === undefined ? {} : { toolUseKey: callLookupKey }),
+        ...(activeRuntimeId === undefined ? {} : { runtimeId: activeRuntimeId }),
         kind,
         label: trimLabel(command ?? description ?? event.toolName),
         ...(description !== undefined ? { description } : {}),
@@ -180,9 +241,15 @@ export class CodingNsExternalTerminalJobRegistry {
         ...(bgSignal?.outputFile === undefined ? {} : { outputFile: bgSignal.outputFile }),
       }
       bucket.jobs.set(record.id, record)
-      if (callId !== undefined) bucket.byToolUseId.set(callId, record.id)
-      if (bgSignal?.taskId !== undefined) bucket.byTaskId.set(bgSignal.taskId, record.id)
+      if (callLookupKey !== undefined) bucket.byToolUseId.set(callLookupKey, record.id)
+      if (taskKey !== undefined) bucket.byTaskId.set(taskKey, record.id)
     } else {
+      if (callId !== undefined && callLookupKey !== undefined && record.toolUseKey === undefined) {
+        record.toolUseId = callId
+        record.toolUseKey = callLookupKey
+        bucket.byToolUseId.set(callLookupKey, record.id)
+      }
+      if (record.runtimeId === undefined && activeRuntimeId !== undefined) record.runtimeId = activeRuntimeId
       if (command !== undefined && (record.label === '' || record.label === record.description || isGenericLabel(record.label))) {
         record.label = trimLabel(command)
       }
@@ -218,6 +285,16 @@ export class CodingNsExternalTerminalJobRegistry {
           this.settleRecord(bucket, record, 'failed', {
             detail: firstLine(event.error) ?? 'failed',
           })
+        } else if (adapterId === 'antigravity' && bgSignal === null && event.output !== undefined) {
+          // An Antigravity command originally flagged background (e.g. IsDaemon) may still
+          // report an explicit exit code directly in its terminal tool output.
+          const exited = detectCommandExitFromOutput(event.output)
+          if (exited !== null) {
+            this.settleRecord(bucket, record, exited.status, {
+              exitCode: exited.exitCode,
+              detail: exited.detail,
+            })
+          }
         }
         // Otherwise keep `running` until the driver reports background task settlement.
       } else {
@@ -226,6 +303,20 @@ export class CodingNsExternalTerminalJobRegistry {
       }
     }
 
+    // If the owning process already exited before this buffered tool event was drained,
+    // immediately reconcile the newly observed background record so it cannot stay stuck running.
+    if (record.runtimeId !== undefined && isLiveStatus(record.status) && bucket.jobs.has(record.id)) {
+      const exited = this.exitedRuntimes.get(sid)?.get(record.runtimeId)
+      if (exited !== undefined && exited.adapterId === adapterId) {
+        if (!record.background) {
+          this.removeRecord(bucket, record.id)
+        } else {
+          this.applyProcessExitToRecord(bucket, record, exited.outcome, exited.reason)
+        }
+      }
+    }
+
+    this.pruneSettled(bucket)
     this.touchBucket(bucket)
   }
 
@@ -237,12 +328,15 @@ export class CodingNsExternalTerminalJobRegistry {
     const bucket = this.ensureBucket(sid)
 
     let record: InternalJobRecord | undefined
-    const byTask = bucket.byTaskId.get(taskId)
+    const taskKey = makeTaskLookupKey(update.adapterId, taskId)
+    const byTask = bucket.byTaskId.get(taskKey)
     if (byTask !== undefined) record = bucket.jobs.get(byTask)
 
     const toolUseId = update.toolUseId?.trim() || undefined
-    if (toolUseId !== undefined) {
-      const byTool = bucket.byToolUseId.get(toolUseId)
+    const activeRuntimeId = this.activeRuntimes.get(sid)?.get(update.adapterId)
+    const toolUseKey = toolUseId === undefined ? undefined : makeToolUseLookupKey(update.adapterId, activeRuntimeId, toolUseId)
+    if (toolUseId !== undefined && toolUseKey !== undefined) {
+      const byTool = bucket.byToolUseId.get(toolUseKey)
       const toolRecord = byTool === undefined ? undefined : bucket.jobs.get(byTool)
       if (record === undefined && toolRecord !== undefined) {
         record = this.linkTaskId(bucket, toolRecord, taskId)
@@ -259,7 +353,10 @@ export class CodingNsExternalTerminalJobRegistry {
         sessionId: sid,
         adapterId: update.adapterId,
         taskId,
+        taskKey,
         ...(toolUseId === undefined ? {} : { toolUseId }),
+        ...(toolUseKey === undefined ? {} : { toolUseKey }),
+        ...(activeRuntimeId === undefined ? {} : { runtimeId: activeRuntimeId }),
         kind: normalizeJobKind(update.kind),
         label: trimLabel(update.label ?? update.description ?? taskId),
         ...(update.description !== undefined ? { description: update.description } : {}),
@@ -276,13 +373,14 @@ export class CodingNsExternalTerminalJobRegistry {
         ...(update.outputFile === undefined ? {} : { outputFile: update.outputFile }),
       }
       bucket.jobs.set(record.id, record)
-      bucket.byTaskId.set(taskId, record.id)
-      if (toolUseId !== undefined) bucket.byToolUseId.set(toolUseId, record.id)
+      bucket.byTaskId.set(taskKey, record.id)
+      if (toolUseKey !== undefined) bucket.byToolUseId.set(toolUseKey, record.id)
     } else {
       record.background = true
-      if (toolUseId !== undefined && record.toolUseId === undefined) {
+      if (toolUseId !== undefined && toolUseKey !== undefined && record.toolUseKey === undefined) {
         record.toolUseId = toolUseId
-        bucket.byToolUseId.set(toolUseId, record.id)
+        record.toolUseKey = toolUseKey
+        bucket.byToolUseId.set(toolUseKey, record.id)
       }
       if (update.kind !== undefined && (record.kind === 'bash' || update.kind !== 'bash')) {
         record.kind = normalizeJobKind(update.kind)
@@ -298,7 +396,7 @@ export class CodingNsExternalTerminalJobRegistry {
         record.outputFile = update.outputFile.trim()
       }
       if (update.stoppable !== undefined) record.stoppable = update.stoppable
-      if (update.progress !== undefined && !isTerminalStatus(record.status)) {
+      if (update.progress !== undefined && isLiveStatus(record.status)) {
         record.progress = update.progress
       }
       if (update.outputAppend !== undefined && update.outputAppend !== '') {
@@ -310,8 +408,11 @@ export class CodingNsExternalTerminalJobRegistry {
             ...(update.detail === undefined ? {} : { detail: update.detail }),
             ...(update.exitCode === undefined ? {} : { exitCode: update.exitCode }),
           })
+        } else if (update.status === 'detached') {
+          this.detachRecord(bucket, record, update.detail)
         } else if (!isTerminalStatus(record.status)) {
           record.status = update.status
+          record.detachedAt = undefined
         }
       }
     }
@@ -342,7 +443,7 @@ export class CodingNsExternalTerminalJobRegistry {
     let changed = false
     for (const record of bucket.jobs.values()) {
       if (record.adapterId !== snapshot.adapterId || !record.background || record.taskId === undefined) continue
-      if (isTerminalStatus(record.status)) continue
+      if (!isLiveStatus(record.status)) continue
       if (liveTaskIds.has(record.taskId)) continue
       // Task vanished from authoritative running list without an explicit notification.
       const finalStatus: ExternalTerminalJobStatus = record.status === 'stopping' ? 'killed' : 'completed'
@@ -359,31 +460,93 @@ export class CodingNsExternalTerminalJobRegistry {
 
   /** Clean up foreground-only running entries when a turn finishes (not when suspended for next step). */
   onTurnSettled(sessionId: string): void {
-    const bucket = this.buckets.get(sessionId.trim())
+    const sid = sessionId.trim()
+    // Release active-runtime protection for runtimes whose process already exited and whose turn stream has now drained.
+    const active = this.activeRuntimes.get(sid)
+    const exited = this.exitedRuntimes.get(sid)
+    if (active !== undefined && exited !== undefined) {
+      for (const [adapterId, runtimeId] of active) {
+        if (exited.has(runtimeId)) active.delete(adapterId)
+      }
+      if (active.size === 0) this.activeRuntimes.delete(sid)
+    }
+    const bucket = this.buckets.get(sid)
     if (bucket === undefined) return
+    bucket.followupCalls.clear()
     let changed = false
     for (const [id, record] of [...bucket.jobs.entries()]) {
-      if (record.background || isTerminalStatus(record.status)) continue
+      if (record.background || !isLiveStatus(record.status)) continue
       this.removeRecord(bucket, id)
       changed = true
     }
     if (changed) this.touchBucket(bucket)
   }
 
-  /** Settle all still-running background tasks owned by a driver process that exited. */
-  onAdapterProcessExited(sessionId: string, adapterId: string, reason?: string): void {
-    const bucket = this.buckets.get(sessionId.trim())
-    if (bucket === undefined) return
+  /** Track a newly started adapter runtime instance and detach any unclosed jobs from an earlier instance. */
+  onAdapterProcessStarted(sessionId: string, adapterId: string, runtimeId: string): void {
+    const sid = sessionId.trim()
+    const rid = runtimeId.trim()
+    if (sid === '' || rid === '') return
+    let sessionRuntimes = this.activeRuntimes.get(sid)
+    if (sessionRuntimes === undefined) {
+      sessionRuntimes = new Map()
+      this.activeRuntimes.set(sid, sessionRuntimes)
+    }
+    const previousRuntimeId = sessionRuntimes.get(adapterId)
+    sessionRuntimes.set(adapterId, rid)
+    const bucket = this.buckets.get(sid)
+    if (bucket === undefined || previousRuntimeId === undefined || previousRuntimeId === rid) return
     let changed = false
-    for (const record of bucket.jobs.values()) {
-      if (record.adapterId !== adapterId || isTerminalStatus(record.status)) continue
+    for (const record of [...bucket.jobs.values()]) {
+      if (record.adapterId !== adapterId || !isLiveStatus(record.status)) continue
+      if (record.runtimeId !== undefined && record.runtimeId !== previousRuntimeId) continue
       if (!record.background) {
         this.removeRecord(bucket, record.id)
       } else {
-        const status: ExternalTerminalJobStatus = record.status === 'stopping' ? 'killed' : 'failed'
-        this.settleRecord(bucket, record, status, {
-          ...(reason === undefined ? {} : { detail: reason }),
-        })
+        this.applyProcessExitToRecord(bucket, record, 'detached')
+      }
+      changed = true
+    }
+    if (changed) {
+      this.pruneSettled(bucket)
+      this.touchBucket(bucket)
+    }
+  }
+
+  /** Settle or detach still-running background tasks owned by a driver process that exited. */
+  onAdapterProcessExited(sessionId: string, adapterId: string, reasonOrOptions?: string | AdapterProcessExitOptions): void {
+    const sid = sessionId.trim()
+    if (sid === '') return
+    const options: AdapterProcessExitOptions = typeof reasonOrOptions === 'string'
+      ? { reason: reasonOrOptions }
+      : (reasonOrOptions ?? {})
+    const outcome = options.outcome ?? 'failed'
+    const runtimeId = options.runtimeId?.trim() || undefined
+    if (runtimeId !== undefined) {
+      this.rememberExitedRuntime(sid, runtimeId, {
+        adapterId,
+        outcome,
+        ...(options.reason === undefined ? {} : { reason: options.reason }),
+      })
+    }
+    const bucket = this.buckets.get(sid)
+    if (bucket === undefined) return
+    const currentRuntimeId = this.activeRuntimes.get(sid)?.get(adapterId)
+    let changed = false
+    for (const record of [...bucket.jobs.values()]) {
+      if (record.adapterId !== adapterId || !isLiveStatus(record.status)) continue
+      if (runtimeId !== undefined) {
+        if (record.runtimeId !== undefined) {
+          if (record.runtimeId !== runtimeId) continue
+        } else if (currentRuntimeId !== undefined && currentRuntimeId !== runtimeId) {
+          // A newer runtime is already active; do not touch untagged jobs that may belong to it.
+          continue
+        }
+      }
+      if (!record.background) {
+        this.removeRecord(bucket, record.id)
+      } else {
+        this.applyProcessExitToRecord(bucket, record, outcome, options.reason)
       }
       changed = true
     }
@@ -439,6 +602,9 @@ export class CodingNsExternalTerminalJobRegistry {
     if (isTerminalStatus(record.status)) {
       return { ok: true, status: record.status }
     }
+    if (!isLiveStatus(record.status)) {
+      return { ok: false, status: record.status, reason: 'job is no longer tracked' }
+    }
     if (!record.stoppable || record.taskId === undefined || this.stopTaskImpl === undefined) {
       return { ok: false, status: record.status, reason: 'stop is not supported for this job' }
     }
@@ -454,65 +620,156 @@ export class CodingNsExternalTerminalJobRegistry {
   }
 
   clearSession(sessionId: string): void {
-    this.buckets.delete(sessionId.trim())
+    const sid = sessionId.trim()
+    this.buckets.delete(sid)
+    this.activeRuntimes.delete(sid)
+    this.exitedRuntimes.delete(sid)
   }
 
   clear(): void {
     this.buckets.clear()
+    this.activeRuntimes.clear()
+    this.exitedRuntimes.clear()
   }
 
-  private observeFollowupToolEvent(sessionId: string, event: CodingNsAgentToolEvent, key: string): void {
+  private observeFollowupToolEvent(sessionId: string, adapterId: string, event: CodingNsAgentToolEvent, key: string): void {
     const bucket = this.buckets.get(sessionId)
     if (bucket === undefined) return
     const parsedInput = parseJsonRecord(event.input)
-    const refId = extractFollowupTaskRef(parsedInput, key)
+    const callId = event.callId?.trim() || undefined
+    const activeRuntimeId = this.activeRuntimes.get(sessionId)?.get(adapterId)
+    const callKey = callId === undefined ? undefined : makeFollowupCallKey(adapterId, activeRuntimeId, callId)
+    let matchedKey = callKey
+    let cached = callKey === undefined ? undefined : bucket.followupCalls.get(callKey)
+    if (cached === undefined && callId !== undefined) {
+      // A buffered terminal follow-up event may arrive after the runtime changed or exited;
+      // fall back to an unconsumed context matching the same adapter and callId.
+      for (const [candidateKey, candidate] of bucket.followupCalls) {
+        if (candidate.adapterId === adapterId && candidate.callId === callId) {
+          matchedKey = candidateKey
+          cached = candidate
+          break
+        }
+      }
+    }
+    const refId = extractFollowupTaskRef(parsedInput, key) ?? cached?.refId
+    const action = (parsedInput === null ? undefined : stringField(parsedInput, 'Action', 'action')?.toLowerCase()) ?? cached?.action
+    const terminal = event.status === 'completed' || event.status === 'failed'
+
+    if (callId !== undefined) {
+      if (terminal) {
+        if (matchedKey !== undefined) bucket.followupCalls.delete(matchedKey)
+        if (callKey !== undefined && callKey !== matchedKey) bucket.followupCalls.delete(callKey)
+      } else if (callKey !== undefined && (refId !== undefined || action !== undefined)) {
+        if (bucket.followupCalls.size >= MAX_FOLLOWUP_CALLS_PER_SESSION && !bucket.followupCalls.has(callKey)) {
+          const oldest = bucket.followupCalls.keys().next().value
+          if (oldest !== undefined) bucket.followupCalls.delete(oldest)
+        }
+        bucket.followupCalls.set(callKey, {
+          adapterId,
+          ...(activeRuntimeId === undefined ? {} : { runtimeId: activeRuntimeId }),
+          callId,
+          key,
+          ...(refId === undefined ? {} : { refId }),
+          ...(action === undefined ? {} : { action }),
+        })
+      }
+    }
+
     if (refId === undefined) return
-    const jobId = bucket.byTaskId.get(refId)
+    const jobId = bucket.byTaskId.get(makeTaskLookupKey(adapterId, refId))
     if (jobId === undefined) return
     const record = bucket.jobs.get(jobId)
     if (record === undefined) return
 
-    const terminal = event.status === 'completed' || event.status === 'failed'
     if (event.output !== undefined && event.output.trim() !== '') {
       applyOutput(record, event.output, 'snapshot', LIVE_OUTPUT_MAX_BYTES)
     }
-    if (terminal && (key === 'task_stop' || key === 'taskstop' || key === 'kill_shell' || key === 'killshell'
-      || (key === 'manage_task' && parsedInput !== null && stringField(parsedInput, 'Action', 'action')?.toLowerCase() === 'kill'))) {
+    const isKillAction = key === 'task_stop' || key === 'taskstop' || key === 'kill_shell' || key === 'killshell'
+      || (key === 'manage_task' && action === 'kill')
+    if (event.status === 'completed' && isKillAction) {
+      if (adapterId === 'antigravity' && isMissingTaskMessage(event.output, refId)) {
+        if (isLiveStatus(record.status)) {
+          this.detachRecord(bucket, record)
+          this.pruneSettled(bucket)
+        }
+        this.touchBucket(bucket)
+        return
+      }
+      if (isExplicitKillFailureOutput(event.output)
+        || (event.output !== undefined && hasExplicitRunningStatus(event.output))
+        || mentionsDifferentTaskId(event.output, refId)) {
+        this.touchBucket(bucket)
+        return
+      }
       if (!isTerminalStatus(record.status)) {
         this.settleRecord(bucket, record, 'killed', { detail: 'stopped' })
       }
+      this.pruneSettled(bucket)
       this.touchBucket(bucket)
       return
     }
-    if (terminal && event.output !== undefined) {
-      const settled = detectFollowupSettlement(event.output)
+    if (event.status === 'failed') {
+      if (adapterId === 'antigravity' && key === 'manage_task') {
+        const missingText = event.error ?? event.output
+        if (isMissingTaskMessage(missingText, refId) && isLiveStatus(record.status)) {
+          this.detachRecord(bucket, record)
+          this.pruneSettled(bucket)
+          this.touchBucket(bucket)
+        }
+      }
+      return
+    }
+    if (event.status === 'completed' && event.output !== undefined) {
+      const settled = detectFollowupSettlement(event.output, refId)
       if (settled !== null && !isTerminalStatus(record.status)) {
         this.settleRecord(bucket, record, settled.status, {
           ...(settled.exitCode === undefined ? {} : { exitCode: settled.exitCode }),
           ...(settled.detail === undefined ? {} : { detail: settled.detail }),
         })
+        this.pruneSettled(bucket)
       }
       this.touchBucket(bucket)
     }
   }
 
   private linkTaskId(bucket: SessionJobBucket, record: InternalJobRecord, taskId: string): InternalJobRecord {
-    const existingTaskJobId = bucket.byTaskId.get(taskId)
+    const nextTaskKey = makeTaskLookupKey(record.adapterId, taskId)
+    const existingTaskJobId = bucket.byTaskId.get(nextTaskKey)
     const existingTaskRecord = existingTaskJobId === undefined ? undefined : bucket.jobs.get(existingTaskJobId)
     if (existingTaskRecord !== undefined && existingTaskRecord.id !== record.id) {
-      this.mergeInto(bucket, existingTaskRecord, record)
-      return existingTaskRecord
+      if (existingTaskRecord.adapterId === record.adapterId && !isTerminalStatus(existingTaskRecord.status)) {
+        this.mergeInto(bucket, existingTaskRecord, record)
+        return existingTaskRecord
+      }
+      // Never merge a fresh invocation into an already-settled record that happened to share the same TaskId.
+      if (bucket.byTaskId.get(nextTaskKey) === existingTaskRecord.id) bucket.byTaskId.delete(nextTaskKey)
+      existingTaskRecord.taskKey = undefined
+    }
+    if (record.taskKey !== undefined && record.taskKey !== nextTaskKey && bucket.byTaskId.get(record.taskKey) === record.id) {
+      bucket.byTaskId.delete(record.taskKey)
     }
     const previousJobId = record.id
-    const nextJobId = makeTaskJobId(record.adapterId, taskId)
+    let nextJobId = makeTaskJobId(record.adapterId, taskId)
+    if (previousJobId !== nextJobId && bucket.jobs.has(nextJobId)) {
+      const suffix = record.runtimeId ?? `${this.now()}-${bucket.jobs.size + 1}`
+      let candidate = `${nextJobId}#${suffix}`
+      let counter = 2
+      while (bucket.jobs.has(candidate)) {
+        candidate = `${nextJobId}#${suffix}-${counter}`
+        counter += 1
+      }
+      nextJobId = candidate
+    }
     record.taskId = taskId
+    record.taskKey = nextTaskKey
     if (previousJobId !== nextJobId && !bucket.jobs.has(nextJobId)) {
       bucket.jobs.delete(previousJobId)
       record.id = nextJobId
       bucket.jobs.set(nextJobId, record)
-      if (record.toolUseId !== undefined) bucket.byToolUseId.set(record.toolUseId, nextJobId)
+      if (record.toolUseKey !== undefined) bucket.byToolUseId.set(record.toolUseKey, nextJobId)
     }
-    bucket.byTaskId.set(taskId, record.id)
+    bucket.byTaskId.set(nextTaskKey, record.id)
     return record
   }
 
@@ -532,26 +789,74 @@ export class CodingNsExternalTerminalJobRegistry {
       target.output = source.output
       target.outputTruncated = source.outputTruncated
     }
-    if (source.toolUseId !== undefined) {
-      target.toolUseId = source.toolUseId
-      bucket.byToolUseId.set(source.toolUseId, target.id)
+    if (source.toolUseKey !== undefined) {
+      if (target.toolUseKey !== undefined && target.toolUseKey !== source.toolUseKey && bucket.byToolUseId.get(target.toolUseKey) === target.id) {
+        bucket.byToolUseId.delete(target.toolUseKey)
+      }
+      if (source.toolUseId !== undefined) target.toolUseId = source.toolUseId
+      target.toolUseKey = source.toolUseKey
+      bucket.byToolUseId.set(source.toolUseKey, target.id)
     }
-    if (source.taskId !== undefined && target.taskId === undefined) {
-      target.taskId = source.taskId
-      bucket.byTaskId.set(source.taskId, target.id)
+    if (source.taskKey !== undefined) {
+      if (target.taskKey === undefined) {
+        if (source.taskId !== undefined) target.taskId = source.taskId
+        target.taskKey = source.taskKey
+        bucket.byTaskId.set(source.taskKey, target.id)
+      } else if (source.taskKey !== target.taskKey && bucket.byTaskId.get(source.taskKey) === source.id) {
+        bucket.byTaskId.delete(source.taskKey)
+      }
+    }
+    if (target.runtimeId === undefined && source.runtimeId !== undefined) {
+      target.runtimeId = source.runtimeId
     }
     bucket.jobs.delete(source.id)
+  }
+
+  private applyProcessExitToRecord(
+    bucket: SessionJobBucket,
+    record: InternalJobRecord,
+    outcome: 'failed' | 'detached',
+    reason?: string,
+  ): void {
+    if (record.status === 'stopping') {
+      this.settleRecord(bucket, record, 'killed', {
+        ...(reason === undefined ? {} : { detail: reason }),
+      })
+      return
+    }
+    if (outcome === 'detached') {
+      // Leave `detail` unset on routine process exit so the Client renders localized `detached` status text.
+      this.detachRecord(bucket, record)
+      return
+    }
+    this.settleRecord(bucket, record, 'failed', {
+      ...(reason === undefined ? {} : { detail: reason }),
+    })
+  }
+
+  private detachRecord(bucket: SessionJobBucket, record: InternalJobRecord, detail?: string): void {
+    if (!isLiveStatus(record.status)) return
+    record.status = 'detached'
+    record.progress = undefined
+    record.stoppable = false
+    record.detachedAt = this.now()
+    // Clear stale running-phase detail unless an explicit replacement detail was supplied,
+    // so the Client falls back cleanly to the localized `detached` label.
+    record.detail = detail !== undefined && detail.trim() !== '' ? detail.trim() : undefined
+    trimOutputTail(record, SETTLED_OUTPUT_MAX_BYTES)
+    bucket.updatedAt = this.now()
   }
 
   private settleRecord(
     bucket: SessionJobBucket,
     record: InternalJobRecord,
-    status: Exclude<ExternalTerminalJobStatus, 'running' | 'stopping'>,
+    status: Exclude<ExternalTerminalJobStatus, 'running' | 'stopping' | 'detached'>,
     meta: { readonly detail?: string; readonly exitCode?: number } = {},
   ): void {
     if (isTerminalStatus(record.status)) return
     record.status = status
     record.progress = undefined
+    record.detachedAt = undefined
     record.finishedAt = this.now()
     if (meta.exitCode !== undefined) record.exitCode = meta.exitCode
     if (meta.detail !== undefined && meta.detail.trim() !== '') record.detail = meta.detail.trim()
@@ -560,20 +865,54 @@ export class CodingNsExternalTerminalJobRegistry {
     bucket.updatedAt = this.now()
   }
 
+  private rememberExitedRuntime(sessionId: string, runtimeId: string, record: ExitedRuntimeRecord): void {
+    let perSession = this.exitedRuntimes.get(sessionId)
+    if (perSession === undefined) {
+      if (this.exitedRuntimes.size >= MAX_TRACKED_SESSIONS) {
+        // Evict sessions whose exited runtimes are no longer actively awaiting turn drain.
+        for (const [candidateSessionId, candidateExited] of this.exitedRuntimes) {
+          if (this.exitedRuntimes.size < MAX_TRACKED_SESSIONS) break
+          const active = this.activeRuntimes.get(candidateSessionId)
+          const stillDraining = active !== undefined && [...active.values()].some((id) => candidateExited.has(id))
+          if (!stillDraining) {
+            this.exitedRuntimes.delete(candidateSessionId)
+          }
+        }
+      }
+      perSession = new Map()
+      this.exitedRuntimes.set(sessionId, perSession)
+    } else {
+      // Refresh LRU order for this session.
+      this.exitedRuntimes.delete(sessionId)
+      this.exitedRuntimes.set(sessionId, perSession)
+    }
+    perSession.delete(runtimeId)
+    perSession.set(runtimeId, record)
+    if (perSession.size > MAX_EXITED_RUNTIMES_PER_SESSION) {
+      const active = this.activeRuntimes.get(sessionId)
+      const protectedIds = active === undefined ? undefined : new Set(active.values())
+      for (const candidateId of perSession.keys()) {
+        if (perSession.size <= MAX_EXITED_RUNTIMES_PER_SESSION) break
+        if (protectedIds?.has(candidateId) === true) continue
+        perSession.delete(candidateId)
+      }
+    }
+  }
+
   private removeRecord(bucket: SessionJobBucket, jobId: string): void {
     const record = bucket.jobs.get(jobId)
     if (record === undefined) return
     bucket.jobs.delete(jobId)
-    if (record.taskId !== undefined && bucket.byTaskId.get(record.taskId) === jobId) bucket.byTaskId.delete(record.taskId)
-    if (record.toolUseId !== undefined && bucket.byToolUseId.get(record.toolUseId) === jobId) bucket.byToolUseId.delete(record.toolUseId)
+    if (record.taskKey !== undefined && bucket.byTaskId.get(record.taskKey) === jobId) bucket.byTaskId.delete(record.taskKey)
+    if (record.toolUseKey !== undefined && bucket.byToolUseId.get(record.toolUseKey) === jobId) bucket.byToolUseId.delete(record.toolUseKey)
   }
 
   private pruneSettled(bucket: SessionJobBucket): void {
-    const settled = [...bucket.jobs.values()]
-      .filter((job) => isTerminalStatus(job.status))
-      .sort((left, right) => (right.finishedAt ?? right.startedAt) - (left.finishedAt ?? left.startedAt))
-    for (let index = MAX_SETTLED_JOBS_PER_SESSION; index < settled.length; index += 1) {
-      const target = settled[index]
+    const inactive = [...bucket.jobs.values()]
+      .filter((job) => !isLiveStatus(job.status))
+      .sort((left, right) => (right.finishedAt ?? right.detachedAt ?? right.startedAt) - (left.finishedAt ?? left.detachedAt ?? left.startedAt))
+    for (let index = MAX_SETTLED_JOBS_PER_SESSION; index < inactive.length; index += 1) {
+      const target = inactive[index]
       if (target !== undefined) this.removeRecord(bucket, target.id)
     }
   }
@@ -585,7 +924,7 @@ export class CodingNsExternalTerminalJobRegistry {
       let oldestKey: string | undefined
       let oldestTime = Infinity
       for (const [key, candidate] of this.buckets) {
-        const hasLive = [...candidate.jobs.values()].some((job) => !isTerminalStatus(job.status))
+        const hasLive = [...candidate.jobs.values()].some((job) => isLiveStatus(job.status))
         if (hasLive) continue
         if (candidate.updatedAt < oldestTime) {
           oldestTime = candidate.updatedAt
@@ -599,6 +938,7 @@ export class CodingNsExternalTerminalJobRegistry {
       jobs: new Map(),
       byTaskId: new Map(),
       byToolUseId: new Map(),
+      followupCalls: new Map(),
       updatedAt: this.now(),
     }
     this.buckets.set(sessionId, bucket)
@@ -612,7 +952,7 @@ export class CodingNsExternalTerminalJobRegistry {
 }
 
 function toView(record: InternalJobRecord): ExternalTerminalJobView {
-  const live = !isTerminalStatus(record.status)
+  const live = isLiveStatus(record.status)
   return {
     id: record.id,
     sessionId: record.sessionId,
@@ -632,7 +972,11 @@ function toView(record: InternalJobRecord): ExternalTerminalJobView {
   }
 }
 
-function isTerminalStatus(status: ExternalTerminalJobStatus): status is Exclude<ExternalTerminalJobStatus, 'running' | 'stopping'> {
+function isLiveStatus(status: ExternalTerminalJobStatus): boolean {
+  return status === 'running' || status === 'stopping'
+}
+
+function isTerminalStatus(status: ExternalTerminalJobStatus): status is Exclude<ExternalTerminalJobStatus, 'running' | 'stopping' | 'detached'> {
   return status === 'completed' || status === 'killed' || status === 'failed'
 }
 
@@ -692,7 +1036,11 @@ interface BackgroundOutputSignal {
   readonly outputFile?: string
 }
 
-function extractBackgroundSignalFromOutput(text: string | undefined, adapterId: string): BackgroundOutputSignal | null {
+function extractBackgroundSignalFromOutput(
+  text: string | undefined,
+  adapterId: string,
+  explicitBackground = false,
+): BackgroundOutputSignal | null {
   if (text === undefined || text.trim() === '') return null
   // Claude Code Bash `run_in_background`: "Command running in background with ID: <id>. Output is being written to: <path>"
   const claudeId = text.match(/running in background with ID:\s*([A-Za-z0-9_.:-]+)/iu)?.[1]
@@ -708,10 +1056,10 @@ function extractBackgroundSignalFromOutput(text: string | undefined, adapterId: 
   if (codexSession !== undefined) {
     return { taskId: `session-${codexSession}` }
   }
-  // Antigravity `run_command` async backgrounding: "Command ID: <id>" / "TaskId: <id>" / "background"
+  // Antigravity `run_command` async backgrounding: "Command ID: <id>" / "TaskId: <id>" / "task id: <conversation>/<task>"
   if (adapterId === 'antigravity') {
-    const agyId = text.match(/(?:Command ID|TaskId|Task ID)\s*:\s*([A-Za-z0-9_.:-]+)/iu)?.[1]
-    if (agyId !== undefined && /(?:background|running|async|daemon)/iu.test(text)) {
+    const agyId = text.match(/(?:Command ID|TaskId|Task ID)\s*:\s*([A-Za-z0-9_.:/-]+)/iu)?.[1]?.replace(/[.,;:/]+$/u, '')
+    if (agyId !== undefined && agyId !== '' && (explicitBackground || /(?:background|running|async|daemon)/iu.test(text))) {
       return { taskId: agyId }
     }
   }
@@ -731,26 +1079,78 @@ function extractFollowupTaskRef(input: Record<string, unknown> | null, key: stri
   return undefined
 }
 
-function detectFollowupSettlement(output: string): { readonly status: 'completed' | 'failed' | 'killed'; readonly exitCode?: number; readonly detail?: string } | null {
-  const exitedMatch = output.match(/Process exited with (?:exit )?code\s*(-?\d+)/iu)
-    ?? output.match(/\bexit code[:\s]+(-?\d+)/iu)
-    ?? output.match(/\bstatus:\s*(?:done|completed)\b.*?exit(?:ed)?\s*(?:with\s*)?(?:code\s*)?(-?\d+)/iu)
+function hasExplicitRunningStatus(output: string): boolean {
+  return /(?:^|\r?\n)\s*status:\s*(?:running|in_progress|pending|started)\s*(?:\r?\n|$)/iu.test(output)
+}
+
+function detectCommandExitFromOutput(output: string): { readonly status: 'completed'; readonly exitCode: number; readonly detail: string } | null {
+  if (hasExplicitRunningStatus(output)) return null
+  const exitedMatch = output.match(/(?:^|\r?\n)\s*(?:Process|Command) exited with (?:exit )?code\s*(-?\d+)\.?\s*(?:\r?\n|$)/iu)
+    ?? output.match(/(?:^|\r?\n)\s*exit code[:\s]+(-?\d+)\.?\s*(?:\r?\n|$)/iu)
+    ?? output.match(/(?:^|\r?\n)\s*status:\s*(?:done|completed)\b[^\r\n]*?exit(?:ed)?\s*(?:with\s*)?(?:code\s*)?(-?\d+)\.?\s*(?:\r?\n|$)/iu)
   if (exitedMatch?.[1] !== undefined) {
     const code = Number.parseInt(exitedMatch[1], 10)
     if (Number.isFinite(code)) {
       return { status: 'completed', exitCode: code, detail: `exit code: ${code}` }
     }
   }
-  if (/\b(?:status:\s*killed|terminated|killed)\b/iu.test(output)) {
+  return null
+}
+
+function detectFollowupSettlement(output: string, refId?: string): { readonly status: 'completed' | 'failed' | 'killed'; readonly exitCode?: number; readonly detail?: string } | null {
+  if (hasExplicitRunningStatus(output)) return null
+  const exited = detectCommandExitFromOutput(output)
+  if (exited !== null) return exited
+  if (/(?:^|\r?\n)\s*status:\s*(?:killed|terminated|canceled|cancelled|stopped)\s*(?:\r?\n|$)/iu.test(output)) {
     return { status: 'killed', detail: 'killed' }
   }
-  if (/\bstatus:\s*(?:done|completed)\b/iu.test(output)) {
+  const taskCancelMatch = output.match(/(?:^|\r?\n)\s*Task\s+(?:"([^"\r\n]+)"|([A-Za-z0-9_.:/-]+))\s+(?:was\s+)?(?:canceled|cancelled|killed|terminated)\.?\s*(?:\r?\n|$)/iu)
+  if (taskCancelMatch !== null) {
+    const mentionedId = (taskCancelMatch[1] ?? taskCancelMatch[2])?.trim()
+    if (refId === undefined || mentionedId === refId) {
+      return { status: 'killed', detail: 'killed' }
+    }
+  }
+  if (/(?:^|\r?\n)\s*status:\s*(?:done|completed)\s*(?:\r?\n|$)/iu.test(output)) {
     return { status: 'completed' }
   }
-  if (/\bstatus:\s*failed\b/iu.test(output)) {
+  if (/(?:^|\r?\n)\s*status:\s*failed\s*(?:\r?\n|$)/iu.test(output)) {
     return { status: 'failed' }
   }
   return null
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+function isMissingTaskMessage(text: string | undefined, refId: string): boolean {
+  if (text === undefined || text.trim() === '') return false
+  if (hasExplicitRunningStatus(text)) return false
+  const escapedRef = escapeRegExp(refId)
+  // Match protocol errors that explicitly name the queried task id.
+  const mentionsTarget = new RegExp(
+    `(?:^|\\r?\\n)\\s*(?:error:\\s*)?(?:(?:background\\s+)?task(?:\\s+id)?\\s+["'\`]?${escapedRef}["'\`]?\\s+(?:not found|does not exist|no longer exists)|(?:no such|unknown)\\s+(?:background\\s+)?task(?:\\s+id)?\\s*[:#]?\\s*["'\`]?${escapedRef}["'\`]?)\\.?\\s*(?:\\r?\\n|$)`,
+    'iu',
+  )
+  if (mentionsTarget.test(text)) return true
+  const singleLine = text.trim()
+  if (singleLine.includes('\n') || singleLine.length > 200) return false
+  // Allow concise protocol errors only when no explicit task ID is named (never match a different task's ID).
+  return /^(?:error:\s*)?(?:(?:no such|unknown)\s+(?:background\s+)?task(?:\s+id)?|(?:background\s+)?task(?:\s+id)?\s+(?:not found|does not exist|no longer exists))\.?$/iu.test(singleLine)
+}
+
+function isExplicitKillFailureOutput(output: string | undefined): boolean {
+  if (output === undefined || output.trim() === '') return false
+  return /(?:^|\r?\n)\s*(?:error:|failed to (?:kill|stop|cancel)|permission denied|unable to (?:kill|stop|cancel)|cannot (?:kill|stop|cancel))/iu.test(output)
+}
+
+function mentionsDifferentTaskId(text: string | undefined, refId: string): boolean {
+  if (text === undefined || text.trim() === '') return false
+  const taskLine = text.match(/(?:^|\r?\n)\s*(?:error:\s*)?(?:(?:background\s+)?task(?:\s+id)?\s+(?:"([^"\r\n]+)"|([A-Za-z0-9_.:/-]+))\s+(?:not found|does not exist|no longer exists|(?:was\s+)?(?:canceled|cancelled|killed|terminated))|(?:no such|unknown)\s+(?:background\s+)?task(?:\s+id)?\s*[:#]\s*(?:"([^"\r\n]+)"|([A-Za-z0-9_.:/-]+)))\.?\s*(?:\r?\n|$)/iu)
+  if (taskLine === null) return false
+  const mentioned = (taskLine[1] ?? taskLine[2] ?? taskLine[3] ?? taskLine[4])?.replace(/[.,;]+$/u, '').trim()
+  return mentioned !== undefined && mentioned !== '' && mentioned !== refId
 }
 
 function applyOutput(record: InternalJobRecord, incoming: string, mode: 'delta' | 'snapshot', maxBytes: number): void {
@@ -796,6 +1196,18 @@ function makeTaskJobId(adapterId: string, taskId: string): string {
 
 function makeToolJobId(adapterId: string, callId: string): string {
   return `ext-${adapterId}-call-${callId}`
+}
+
+function makeTaskLookupKey(adapterId: string, taskId: string): string {
+  return `${adapterId}\0${taskId}`
+}
+
+function makeToolUseLookupKey(adapterId: string, runtimeId: string | undefined, callId: string): string {
+  return `${adapterId}\0${runtimeId ?? ''}\0${callId}`
+}
+
+function makeFollowupCallKey(adapterId: string, runtimeId: string | undefined, callId: string): string {
+  return `${adapterId}\0${runtimeId ?? ''}\0${callId}`
 }
 
 function isGenericLabel(label: string): boolean {

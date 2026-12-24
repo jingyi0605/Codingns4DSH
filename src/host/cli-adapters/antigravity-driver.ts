@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { CodingNsAgentEvent, CodingNsAgentPermissionResponse, CodingNsAgentQuestionResponse, CodingNsAgentToolEvent, CodingNsCliAdapterDescriptor, CodingNsCliModelCatalog, CodingNsCliTurnInput } from '../../shared/contracts/cli-adapter.js'
 import { isAntigravityOrchestratorModel, readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
-import type { CodingNsCliDriver } from './driver.js'
+import type { CodingNsCliDriver, CodingNsExternalBackgroundTaskEvent } from './driver.js'
 import { AcpCliDriver, type AcpPendingQuestionRequest } from './acp-cli-driver.js'
 import { acpElicitationResponse, readAcpElicitationRequest } from './acp-elicitation.js'
 import { JsonRpcRequestError, type JsonRpcMessage, type JsonRpcProcess } from './json-rpc-process.js'
@@ -198,6 +198,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
   private readonly onPlanTypeObserved: ((planType: string) => void) | undefined
   private readonly onNativeActivity: ((kind: 'turn-completed' | 'auth-recovered') => void) | undefined
   private readonly acp: AcpCliDriver
+  private readonly backgroundTaskListeners = new Set<(event: CodingNsExternalBackgroundTaskEvent) => void>()
   private readonly readToolDetail: (request: AntigravityToolDetailRequest) => AntigravityToolDetail | null
   private readonly readRequestSamples: (providerSessionId: string, afterStepIndex: number | 'latest') => AntigravityRequestSamples | null
 
@@ -255,6 +256,22 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
       // agy 的 session/load 会把整段历史（工具调用、推理、正文）当成 session/update 重放，
       // 实测 1000+ 条通知在约 350ms 内发完，横跨 load 响应前后，没有任何重放标记。
       loadReplayGuard: { quietMs: 300, maxMs: 10_000 },
+      onProcessStart: (sessionId, runtimeId) => this.emitBackgroundTaskEvent({
+        type: 'process-start',
+        sessionId,
+        adapterId: 'antigravity',
+        runtimeId,
+      }),
+      onProcessExit: (sessionId, runtimeId, reason) => this.emitBackgroundTaskEvent({
+        type: 'process-exit',
+        sessionId,
+        adapterId: 'antigravity',
+        runtimeId,
+        outcome: 'detached',
+        reason,
+      }),
+      // Agy ACP 进程带完整 Language Server，只为这一回合借用，回合结束时仅关闭本回合所属实例。
+      closeSessionOnTurnEnd: true,
       readQuestionRequest: antigravityQuestionRequest,
       decidePermission: (_message, input) => antigravityPermissionDecision(input.permission),
       enrichUsage: (usage, input) => {
@@ -426,72 +443,67 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
       attachments: attachments.filter((attachment) => attachment.kind === 'image'),
       acpAddDirectories: [...new Set(attachments.filter((attachment) => attachment.kind !== 'image').map((attachment) => dirname(attachment.path)))],
     }
-    try {
-      let providerSessionId = acpInput.providerSessionId
-      // 只统计本回合新增的模型调用：续聊时先记下库里已有的最后一个序号。
-      const performance = { sessionId: providerSessionId, after: -1 }
-      const baseline = providerSessionId ? this.readRequestSamples(providerSessionId, 'latest') : null
-      performance.after = baseline?.lastStepIndex ?? -1
-      // 续聊时回合一开始就先给出上一次调用的上下文占用，原生圆环不必等到第一次工具调用结束。
-      // 只带上下文量、不带耗时，避免把旧调用重复计入 tok/s。
-      let pendingContext: CodingNsAgentEvent | null = providerSessionId && baseline !== null
-        ? this.buildAcpPerformanceObservation(acpInput, providerSessionId, baseline, false) : null
-      // DSH 的当前步骤要在第一个内容事件之后才打开，样本过早到达会被丢弃。
-      const takePendingContext = (event: CodingNsAgentEvent): CodingNsAgentEvent[] => {
-        if (pendingContext === null || event.type === 'session-binding' || event.type === 'finish') return []
-        const next = pendingContext
-        pendingContext = null
-        return [next]
-      }
-      const flushPerformance = (): CodingNsAgentEvent[] => {
-        if (!performance.sessionId) return []
-        const read = this.readRequestSamples(performance.sessionId, performance.after)
-        if (read === null) return []
-        performance.after = read.lastStepIndex
-        const observation = this.buildAcpPerformanceObservation(acpInput, performance.sessionId, read)
-        return observation === null ? [] : [observation]
-      }
-      for await (const event of this.acp.executeTurn(acpInput)) {
-        if (event.type === 'session-binding') {
-          providerSessionId = event.providerSessionId
-          this.validateProviderSessionBinding(acpInput, providerSessionId)
-          if (performance.sessionId !== providerSessionId) {
-            performance.sessionId = providerSessionId
-            // 恢复失败后换成全新会话时，旧基线不再适用。
-            if (providerSessionId !== acpInput.providerSessionId) { performance.after = -1; pendingContext = null }
-          }
+    let providerSessionId = acpInput.providerSessionId
+    // 只统计本回合新增的模型调用：续聊时先记下库里已有的最后一个序号。
+    const performance = { sessionId: providerSessionId, after: -1 }
+    const baseline = providerSessionId ? this.readRequestSamples(providerSessionId, 'latest') : null
+    performance.after = baseline?.lastStepIndex ?? -1
+    // 续聊时回合一开始就先给出上一次调用的上下文占用，原生圆环不必等到第一次工具调用结束。
+    // 只带上下文量、不带耗时，避免把旧调用重复计入 tok/s。
+    let pendingContext: CodingNsAgentEvent | null = providerSessionId && baseline !== null
+      ? this.buildAcpPerformanceObservation(acpInput, providerSessionId, baseline, false) : null
+    // DSH 的当前步骤要在第一个内容事件之后才打开，样本过早到达会被丢弃。
+    const takePendingContext = (event: CodingNsAgentEvent): CodingNsAgentEvent[] => {
+      if (pendingContext === null || event.type === 'session-binding' || event.type === 'finish') return []
+      const next = pendingContext
+      pendingContext = null
+      return [next]
+    }
+    const flushPerformance = (): CodingNsAgentEvent[] => {
+      if (!performance.sessionId) return []
+      const read = this.readRequestSamples(performance.sessionId, performance.after)
+      if (read === null) return []
+      performance.after = read.lastStepIndex
+      const observation = this.buildAcpPerformanceObservation(acpInput, performance.sessionId, read)
+      return observation === null ? [] : [observation]
+    }
+    for await (const event of this.acp.executeTurn(acpInput)) {
+      if (event.type === 'session-binding') {
+        providerSessionId = event.providerSessionId
+        this.validateProviderSessionBinding(acpInput, providerSessionId)
+        if (performance.sessionId !== providerSessionId) {
+          performance.sessionId = providerSessionId
+          // 恢复失败后换成全新会话时，旧基线不再适用。
+          if (providerSessionId !== acpInput.providerSessionId) { performance.after = -1; pendingContext = null }
         }
-        // finish 之后 DSH 不再接收样本，必须在它之前把本回合剩余的调用结算出去。
-        if (event.type === 'finish') {
+      }
+      // finish 之后 DSH 不再接收样本，必须在它之前把本回合剩余的调用结算出去。
+      if (event.type === 'finish') {
+        yield* flushPerformance()
+        if (acpInput.magpieRoute !== true && event.reason === 'stop') {
+          this.onNativeActivity?.('turn-completed')
+        }
+      }
+      if (event.type === 'tool-event' && providerSessionId && event.callId && (event.status === 'completed' || event.status === 'failed')) {
+        const detail = this.readToolDetail({ providerSessionId, callId: event.callId, toolName: event.toolName })
+        if (detail !== null) {
+          const input = event.toolName === 'update_steps' && event.input === undefined
+            ? serializeToolValue(detail.parameters) : undefined
+          yield {
+            ...event,
+            ...(input === undefined ? {} : { input }),
+            ...(detail.output ? { output: detail.output, outputMode: 'snapshot' as const } : {}),
+            ...(detail.images ? { outputImages: detail.images } : {}),
+            ...(detail.error ? { status: 'failed' as const, error: detail.error } : {}),
+          }
+          yield* takePendingContext(event)
           yield* flushPerformance()
-          if (acpInput.magpieRoute !== true && event.reason === 'stop') {
-            this.onNativeActivity?.('turn-completed')
-          }
+          continue
         }
-        if (event.type === 'tool-event' && providerSessionId && event.callId && (event.status === 'completed' || event.status === 'failed')) {
-          const detail = this.readToolDetail({ providerSessionId, callId: event.callId, toolName: event.toolName })
-          if (detail !== null) {
-            const input = event.toolName === 'update_steps' && event.input === undefined
-              ? serializeToolValue(detail.parameters) : undefined
-            yield {
-              ...event,
-              ...(input === undefined ? {} : { input }),
-              ...(detail.output ? { output: detail.output, outputMode: 'snapshot' as const } : {}),
-              ...(detail.images ? { outputImages: detail.images } : {}),
-              ...(detail.error ? { status: 'failed' as const, error: detail.error } : {}),
-            }
-            yield* takePendingContext(event)
-            yield* flushPerformance()
-            continue
-          }
-        }
-        yield event
-        yield* takePendingContext(event)
-        if (event.type === 'tool-event' && (event.status === 'completed' || event.status === 'failed')) yield* flushPerformance()
       }
-    } finally {
-      // Agy ACP 进程带完整 Language Server，只为这一回合借用，不留常驻进程。
-      this.acp.closeSession(input.sessionId)
+      yield event
+      yield* takePendingContext(event)
+      if (event.type === 'tool-event' && (event.status === 'completed' || event.status === 'failed')) yield* flushPerformance()
     }
   }
 
@@ -612,12 +624,44 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     })
   }
 
+  subscribeBackgroundTasks(listener: (event: CodingNsExternalBackgroundTaskEvent) => void): () => void {
+    this.backgroundTaskListeners.add(listener)
+    return () => { this.backgroundTaskListeners.delete(listener) }
+  }
+
+  private emitBackgroundTaskEvent(event: CodingNsExternalBackgroundTaskEvent): void {
+    for (const listener of this.backgroundTaskListeners) {
+      try { listener(event) } catch { /* 订阅者异常不能影响驱动主流程 */ }
+    }
+  }
+
+  protected override onStreamProcessStarted(input: CodingNsCliTurnInput, runtimeId: string): void {
+    this.emitBackgroundTaskEvent({
+      type: 'process-start',
+      sessionId: input.sessionId,
+      adapterId: 'antigravity',
+      runtimeId,
+    })
+  }
+
+  protected override onStreamProcessExited(input: CodingNsCliTurnInput, runtimeId: string, reason: string): void {
+    this.emitBackgroundTaskEvent({
+      type: 'process-exit',
+      sessionId: input.sessionId,
+      adapterId: 'antigravity',
+      runtimeId,
+      outcome: 'detached',
+      reason,
+    })
+  }
+
   dispose(): void {
     this.autoUpdater.dispose()
     this.modelProbeAbort.abort()
     this.cumulativeUsages.clear()
     this.acp.dispose()
     super.dispose()
+    this.backgroundTaskListeners.clear()
   }
 
   protected validateProviderSessionBinding(input: CodingNsCliTurnInput, providerSessionId: string): void {

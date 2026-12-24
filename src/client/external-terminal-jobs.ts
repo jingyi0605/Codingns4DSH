@@ -65,12 +65,16 @@ function activityStatusOf(job: ExternalTerminalJobView): DshSessionPanelActivity
     case 'running':
     case 'stopping':
       return 'running'
+    case 'detached':
+      return 'inactive'
     case 'completed':
       return 'done'
     case 'killed':
       return 'canceled'
     case 'failed':
       return 'failed'
+    default:
+      return 'inactive'
   }
 }
 
@@ -78,9 +82,11 @@ function statusLabel(status: ExternalTerminalJobView['status'], t: CodingNsTrans
   switch (status) {
     case 'running': return t('externalJobs.status.running')
     case 'stopping': return t('externalJobs.status.stopping')
+    case 'detached': return t('externalJobs.status.detached')
     case 'completed': return t('externalJobs.status.completed')
     case 'killed': return t('externalJobs.status.killed')
     case 'failed': return t('externalJobs.status.failed')
+    default: return status
   }
 }
 
@@ -135,7 +141,7 @@ export function projectExternalTerminalJobActivities(
   const { stopHandler, t } = options
   return rows.map((job): DshSessionPanelActivityItem => {
     const live = isLiveJob(job)
-    const durationMs = live ? undefined : Math.max(0, (job.finishedAt ?? job.startedAt) - job.startedAt)
+    const durationMs = live || job.finishedAt === undefined ? undefined : Math.max(0, job.finishedAt - job.startedAt)
     return {
       id: job.id,
       status: activityStatusOf(job),
