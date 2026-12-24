@@ -7,6 +7,8 @@ All notable changes to DSH More Agents (`@jingyi0605/dsh-more-agents`, formerly 
 ### 修复 / Fixed
 
 - 适配上游 DSH `v0.3.0-rc.5`：核对上游 `tool-pwsh` 省略 `description` 参数兼容变更及 `ui-tool` 前台命令超时转入后台状态展示优化无破坏影响，确认 `compaction-basic` 接口签名未变，将外部 CLI Agent 自动压缩守护能力 `session.external-compaction-pressure` 的支持上限从 `<=0.3.0-rc.4` 扩展至 `<=0.3.0-rc.5`，避免在 DSH `0.3.0-rc.5` 上失去自动压缩保护。
+- 修复外部 Agent 回合展示未消费的 DSH 上下文注入、Fork 首轮历史被系统注入污染，以及外部会话仍对 DSH 原生系统提示与目录发起冗余翻译的问题（PR #161，感谢 @yrt083）。
+- 修复 Antigravity 进程退出或重启后遗留 `running` 后台任务不结算的问题，新增 `detached` 断开跟踪状态与跨 runtime 隔离保护（PR #162，感谢 @yrt083）。
 
 ### 优化 / Improved
 
