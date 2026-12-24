@@ -100,7 +100,7 @@ for (const adapterId of ['codex', 'opencode']) {
       assert.equal(inputs[0]?.prompt, 'Translated task')
       assert.equal(inputs[1]?.prompt, completion.content)
       assert.equal(inputs[1]?.peerInput, true)
-      assert.equal(generation, 2, 'Internal completion notices never enter user-input translation')
+      assert.equal(generation, 0, 'External agents skip DSH system-prompt translation and internal completion notices never enter user-input translation')
     } finally { await features.disable('cliAdapters') }
   })
 }
