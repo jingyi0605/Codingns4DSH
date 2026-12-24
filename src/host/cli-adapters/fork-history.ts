@@ -1,4 +1,6 @@
 import type { CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
+import { isHumanUserMessage } from './native-step-input.js'
+import { isTeamPeerMessage } from './team-input.js'
 
 const DEFAULT_MAX_FORK_HISTORY_CHARS = 48_000
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
@@ -113,6 +115,7 @@ function formatHistoryMessage(
       if (text === '') return null
       return { role: 'reference', block: `[Referenced Context]\n${truncateMiddle(text, MAX_REFERENCE_CHARS)}` }
     }
+    if (!isHumanUserMessage(message) && !isTeamPeerMessage(message)) return null
     const text = formatUserContent(message.content)
     if (text === '') return null
     return { role: 'user', block: `[User]\n${truncateMiddle(text, MAX_SINGLE_MESSAGE_CHARS)}` }

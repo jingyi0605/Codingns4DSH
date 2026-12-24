@@ -86,7 +86,35 @@ test('formatForkHistoryPrompt returns undefined when there are no meaningful pri
   assert.equal(formatForkHistoryPrompt([
     { role: 'system', content: 'sys' },
     { role: 'user', source: { form: 'notice' }, content: 'step continuation' },
+    { role: 'user', source: { kind: 'agent-instructions', form: 'instructions' }, content: '<system-reminder>AGENTS.md</system-reminder>' },
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: '<system-reminder>cwd</system-reminder>' },
+    { role: 'user', source: { kind: 'skill-catalog', form: 'catalog' }, content: '<system-reminder>skills</system-reminder>' },
+    { role: 'user', source: { kind: 'time-context', form: 'snapshot' }, content: '<system-reminder>time</system-reminder>' },
+    { role: 'user', source: { kind: 'skill-invocation', form: 'instructions' }, content: '<skill_content>demo</skill_content>' },
   ], 'Hello'), undefined)
+})
+
+test('formatForkHistoryPrompt omits DSH context injections while retaining human, reference, and team relay messages', () => {
+  const formatted = formatForkHistoryPrompt([
+    { role: 'user', source: { kind: 'agent-instructions', form: 'instructions' }, content: 'INJECTED_AGENTS_MD' },
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: 'INJECTED_RUNTIME_CONTEXT' },
+    { role: 'user', source: { kind: 'skill-catalog', form: 'catalog' }, content: 'INJECTED_SKILL_CATALOG' },
+    { role: 'user', source: { kind: 'time-context', form: 'snapshot' }, content: 'INJECTED_TIME_CONTEXT' },
+    { role: 'user', source: { kind: 'user' }, content: 'REAL_HUMAN_QUESTION' },
+    { role: 'user', source: { kind: 'session-reference', form: 'recall' }, content: 'REFERENCED_SNIPPET' },
+    { role: 'user', source: { kind: 'agent-message', form: 'relay' }, content: 'TEAM_PEER_RELAY' },
+    { role: 'assistant', content: 'ASSISTANT_ANSWER' },
+  ], 'Follow up')
+
+  assert.notEqual(formatted, undefined)
+  assert.match(formatted!, /REAL_HUMAN_QUESTION/)
+  assert.match(formatted!, /\[Referenced Context\]\nREFERENCED_SNIPPET/)
+  assert.match(formatted!, /TEAM_PEER_RELAY/)
+  assert.match(formatted!, /ASSISTANT_ANSWER/)
+  assert.doesNotMatch(formatted!, /INJECTED_AGENTS_MD/)
+  assert.doesNotMatch(formatted!, /INJECTED_RUNTIME_CONTEXT/)
+  assert.doesNotMatch(formatted!, /INJECTED_SKILL_CATALOG/)
+  assert.doesNotMatch(formatted!, /INJECTED_TIME_CONTEXT/)
 })
 
 test('formatForkHistoryPrompt enforces character budget while keeping opening goal and latest turns', () => {

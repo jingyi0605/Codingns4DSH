@@ -20,6 +20,8 @@ import type { CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessio
 import { firstToolText, serializeToolValue } from './tool-observation.js'
 import { usageChunk } from './rpc-driver-utils.js'
 import { commandEnvironment, terminateChildProcess, type CodingNsChildProcess } from './process-utils.js'
+import { isHumanUserMessage } from './native-step-input.js'
+import { isTeamPeerMessage } from './team-input.js'
 import { prepareAttachmentPaths, promptWithAttachmentPaths } from './attachment-utils.js'
 import { parseSkillFrontmatter } from './skill-filesystem.js'
 import { commandCodeNativeAgentArgs, commandCodeNativeAgentEnvironment, subagentBridgeActive, teamBridgeToken } from '../cli-bridge/injections.js'
@@ -1963,6 +1965,12 @@ function writeTranscript(path: string, input: CodingNsCliTurnInput): void {
   const lines = [JSON.stringify({ type: 'session', version: 3, id: input.sessionId, timestamp: new Date().toISOString(), cwd: input.cwd ?? process.cwd() })]
   history.forEach((message, index) => {
     if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') return
+    if (message.role === 'user'
+      && !isHumanUserMessage(message)
+      && !isTeamPeerMessage(message)
+      && !(message.source?.kind === 'session-reference' && message.source?.form === 'recall')) {
+      return
+    }
     const content = extractText(message.content, message)
     if (content.length === 0) return
     const id = message.id ?? `message-${index}`

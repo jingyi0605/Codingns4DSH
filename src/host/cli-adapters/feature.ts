@@ -546,10 +546,31 @@ export function createCliAdaptersFeature(options: {
         })
         context.resources.add(disposeNativeEvents)
       }
+      const readRouteSession = (sessionId: string): CodingNsCliSessionConfig => {
+        if (sessionId === '') return { adapterId: 'dsh' }
+        const configured = registry.getSession(sessionId)
+        if (configured.adapterId !== 'dsh' || configured.providerId !== undefined) return configured
+        // A newly opened fork may still need to inherit its parent's persisted binding.
+        if (nativeSessions !== undefined) {
+          const session = nativeSessions.get(sessionId)
+          if (session !== undefined) sessionStore.migrateLegacySessions(collectMigrationChain(nativeSessions, session))
+        }
+        return registry.getSession(sessionId)
+      }
+      const resolveDelegateParent = (sessionId: string): string => {
+        const session = readRouteSession(sessionId)
+        const liveSelection = readLiveAgentModelSelection(context.services.dshContext, sessionId)
+        const providerId = liveSelection?.providerId
+          ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
+        return resolveParentAdapter(registry, session, providerId, () => readSessionModelSource(nativeSessions, sessionId), undefined, liveSelection !== undefined)
+      }
       const promptTranslation = createSessionPromptTranslation(translation, sessionId => {
         if (!sessionId || isAssistantSession(sessionId) || readNativeSessionHeader(nativeSessions, sessionId)?.origin === 'subagent') return undefined
-        const config = registry.getSession(sessionId)
-        return (config.translationEnabled ?? (config.adapterId === 'dsh' && translation?.nativeEnabled === true)) ? config.adapterId : undefined
+        // DSH 系统提示和内置上下文注入（skill-catalog / agent-instructions）不会被转发给外部 Agent，
+        // 仅在原生 DSH 会话中执行翻译，避免外部 Agent 会话额外消耗翻译调用与延迟。
+        if (resolveDelegateParent(sessionId) !== 'dsh') return undefined
+        const config = readRouteSession(sessionId)
+        return (config.translationEnabled ?? translation?.nativeEnabled === true) ? 'dsh' : undefined
       })
       context.resources.add(() => promptTranslation.dispose())
       if (context.services.dshContext !== undefined && context.services.dshVersion !== undefined) {
@@ -591,24 +612,6 @@ export function createCliAdaptersFeature(options: {
       }
       const delegationLocale = () => resolveHostPushLocale(context.services.settingsProvider)
       const delegationTurnEnded = new DOMException('The delegation turn has ended.', 'AbortError')
-      const readRouteSession = (sessionId: string): CodingNsCliSessionConfig => {
-        if (sessionId === '') return { adapterId: 'dsh' }
-        const configured = registry.getSession(sessionId)
-        if (configured.adapterId !== 'dsh' || configured.providerId !== undefined) return configured
-        // A newly opened fork may still need to inherit its parent's persisted binding.
-        if (nativeSessions !== undefined) {
-          const session = nativeSessions.get(sessionId)
-          if (session !== undefined) sessionStore.migrateLegacySessions(collectMigrationChain(nativeSessions, session))
-        }
-        return registry.getSession(sessionId)
-      }
-      const resolveDelegateParent = (sessionId: string): string => {
-        const session = readRouteSession(sessionId)
-        const liveSelection = readLiveAgentModelSelection(context.services.dshContext, sessionId)
-        const providerId = liveSelection?.providerId
-          ?? (session.adapterId === 'dsh' ? session.providerId : undefined)
-        return resolveParentAdapter(registry, session, providerId, () => readSessionModelSource(nativeSessions, sessionId), undefined, liveSelection !== undefined)
-      }
       registerDelegationAgentHooks(context.services.dshContext, registry, context.resources, publishExternalStatus, translation, translationRecovery, promptTranslation, context.services.credentialBroker, delegationLocale, lifetime.signal, readRouteSession, nativeSessions, teamInputs, activeAgentRoles)
       const interactionTranslation = createInteractionTranslation(translation, sessionId => registry.getSession(sessionId))
       context.resources.add(() => interactionTranslation.dispose())
@@ -1716,7 +1719,23 @@ function registerDelegationAgentHooks(
         return replacement === undefined ? [] : [replacement]
       })
       const scope = sessionPromptScope(record?.agent, signal)
-      const translated = await promptTranslation.translateMessages(accepted, scope)
+      const stepSession = readRouteSession(sessionId)
+      const stepLiveSelection = requestedProvider === undefined
+        ? readLiveAgentModelSelection(dshContext, sessionId, record?.agent)
+        : undefined
+      const stepProviderId = requestedProvider ?? stepLiveSelection?.providerId
+        ?? (stepSession.adapterId === 'dsh' ? stepSession.providerId : undefined)
+      const stepAdapterId = resolveParentAdapter(
+        registry,
+        stepSession,
+        stepProviderId,
+        () => readMessageModelSource(accepted) ?? readSessionModelSource(nativeSessions, sessionId),
+        readDshSelection(record).providerId,
+        stepLiveSelection !== undefined,
+      )
+      const translated = stepAdapterId === 'dsh'
+        ? await promptTranslation.translateMessages(accepted, scope)
+        : accepted
       if (stale()) return { kind: 'reject' }
       if (hasCarrier && isDelegationBridgeUnavailable(sessionId, adapterId)) return decision
       if (registry.getSession(sessionId).adapterId !== 'dsh') teamInputs?.accept(sessionId, translated)

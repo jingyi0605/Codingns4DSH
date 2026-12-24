@@ -200,6 +200,74 @@ test('pre-step preserves downstream instructions inserted before the human messa
   } finally { await harness.features.disable('cliAdapters') }
 })
 
+test('external agent sessions skip translating DSH skill-catalog and agent-instructions while keeping user input translation', async () => {
+  const translation = createTranslation({ translateInput: text => text.replaceAll('中文描述', 'Translated description') })
+  const harness = createHarness({ translation, adapterId: 'codex', translationEnabled: true }) as Harness & { start(): Promise<void> }
+  await harness.start()
+  try {
+    const user = { id: 'user', role: 'user', source: { kind: 'user' }, content: '中文描述' }
+    const catalog = { id: 'catalog', role: 'user', source: { kind: 'skill-catalog', entries: [{ name: 'skill', description: '中文描述' }] }, content: '中文描述' }
+    const instructions = { id: 'instructions', role: 'user', source: { kind: 'agent-instructions' }, content: '中文描述' }
+    const decision = await harness.preStepListener({ agent: { id: 'native-session' }, messages: [user] }, async () => ({ kind: 'enter', messages: [instructions, user, catalog] })) as any
+    assert.deepEqual(decision.messages.map((message: any) => message.id), ['instructions', 'user', 'catalog'])
+    assert.equal(decision.messages[0].content, '中文描述')
+    assert.equal(decision.messages[0].source.codingnsTranslationContext, undefined)
+    assert.equal(decision.messages[1].source.codingnsTranslationInput.translated, 'Translated description')
+    assert.equal(decision.messages[2].content, '中文描述')
+    assert.equal(decision.messages[2].source.codingnsTranslationContext, undefined)
+    assert.equal(translation.requests.length, 1, 'only the human message should be translated')
+  } finally { await harness.features.disable('cliAdapters') }
+})
+
+test('external agent sessions skip DSH system-prompt assembly translation while native DSH sessions still translate it', async () => {
+  const ctx = new Context()
+  const systemPrompt = {
+    async assemble(context?: any) {
+      const base = { sections: [{ name: 'host', order: 10, text: '中文系统提示' }], tools: [] }
+      return await ctx.waterfall('system-prompt/assemble' as never, base, context, () => Promise.resolve(base))
+    },
+  }
+  ;(ctx as any).systemPrompt = systemPrompt
+  const translation = createTranslation({ translateInput: text => text.replaceAll('中文系统提示', 'Translated system prompt') })
+  const registry = new CodingNsCliAdapterRegistry([{
+    descriptor: { id: 'codex', name: 'Codex' },
+    async detect() { return { installed: true, version: 'test', command: 'fake-codex' } },
+    async listModels() { return { groups: [], currentModel: null, currentEffort: null } },
+    async *executeTurn() { yield { type: 'finish', reason: 'stop' } },
+  }])
+  const features = new FeatureRegistry({
+    rpc: new CodingNsRpcTable(),
+    dshContext: ctx as never,
+    dshVersion: '0.3.0-rc.4',
+    sessionTranslation: translation as never,
+  })
+  features.register(createCliAdaptersFeature({ registry }))
+  await features.start('cliAdapters')
+  try {
+    registry.setSession('external-session', { adapterId: 'codex', translationEnabled: true })
+    registry.setSession('native-dsh-session', { adapterId: 'dsh', translationEnabled: true })
+
+    const externalResult = await systemPrompt.assemble({ agent: { id: 'external-session' } }) as any
+    assert.equal(externalResult.sections[0].text, '中文系统提示')
+    assert.equal(translation.requests.length, 0)
+
+    const nativeResult = await systemPrompt.assemble({ agent: { id: 'native-dsh-session' } }) as any
+    assert.equal(nativeResult.sections[0].text, 'Translated system prompt')
+    assert.equal(translation.requests.length, 1)
+
+    // Mid-session switch from DSH to an external virtual provider via live agent model selection skips assembly translation
+    ctx.provide('agents')
+    ;(ctx as any).agents = {
+      get: (id: string) => id === 'native-dsh-session'
+        ? { model: { current: () => ({ provider: 'codingns-cli-codex', model: 'gpt-5' }) } }
+        : undefined,
+    }
+    const switchedToExternal = await systemPrompt.assemble({ agent: { id: 'native-dsh-session' } }) as any
+    assert.equal(switchedToExternal.sections[0].text, '中文系统提示')
+    assert.equal(translation.requests.length, 1)
+  } finally { await features.disable('cliAdapters') }
+})
+
 test('native translation retains image payloads and unresolved file references', async () => {
   const translation = createTranslation({ translateInput: () => 'Read the attachments.' })
   const harness = createHarness({ translation }) as Harness & { start(): Promise<void> }
