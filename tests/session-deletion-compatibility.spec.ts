@@ -39,7 +39,7 @@ const fullClientContext = {
 }
 
 test('0.2.2-rc.5 and 0.2.3-alpha.1 resolve session deletion capabilities when services are present and degrade when absent', () => {
-  for (const version of ['0.2.2-rc.5', '0.2.3-alpha.1', '0.3.0-rc.4']) {
+  for (const version of ['0.2.2-rc.5', '0.2.3-alpha.1', '0.3.0-rc.4', '0.3.0-rc.5']) {
     const readyHost = createDshCapabilityRegistry(version, 'host', fullHostContext).getProfile(fullHostContext)
     assert.equal(readyHost.capabilities.get('session.deletion.persistence-location')?.status, 'ready', version)
     assert.equal(readyHost.capabilities.get('session.deletion.immediate')?.status, 'ready', version)

@@ -2,6 +2,18 @@
 
 All notable changes to DSH More Agents (`@jingyi0605/dsh-more-agents`, formerly Codingns4DSH / `@jingyi0605/codingns4dsh`) are documented in this file.
 
+## v0.3.0-rc.7 (2026-12-24)
+
+### 修复 / Fixed
+
+- 适配上游 DSH `v0.3.0-rc.5`：核对上游 `tool-pwsh` 省略 `description` 参数兼容变更及 `ui-tool` 前台命令超时转入后台状态展示优化无破坏影响，确认 `compaction-basic` 接口签名未变，将外部 CLI Agent 自动压缩守护能力 `session.external-compaction-pressure` 的支持上限从 `<=0.3.0-rc.4` 扩展至 `<=0.3.0-rc.5`，避免在 DSH `0.3.0-rc.5` 上失去自动压缩保护。
+
+### 优化 / Improved
+
+- 将插件版本递进至 `0.3.0-rc.7`，测试基线与依赖矩阵同步至 DSH `0.3.0-rc.5`（`version.json`、`package.json`、`pnpm-lock.yaml`、`profile/`、`src/shared/contracts/version.ts`、`scripts/run-dsh-stage0.sh`、中英文 README），最低兼容范围保持 `DSH >=0.2.2-alpha.2`。
+- 优化设置页中未验证 DSH 版本提示条样式：采用随宿主缩放的小字号（`12px`）、柔和琥珀色浅底与描边、圆角及圆点状态指示，与设置页视觉风格保持一致。
+- 补充 DSH `0.3.0-rc.5` 兼容性调查报告（`docs/调查报告/20261223-DSH-0.3.0-rc.5接口与调用变化.md`）、适配记录以及版本兼容、能力路由与 `pwsh` 省略 `description` / 超时转后台投影回归测试。
+
 ## v0.3.0-rc.6 (2026-12-21)
 
 ### 变更 / Changed

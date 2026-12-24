@@ -41,6 +41,7 @@ import { uiFontSize } from './font-scale.js'
 const settingsSectionClass = {
   root: 'codingns4dsh-settings-page',
   header: 'codingns4dsh-settings-header',
+  versionNotice: 'codingns4dsh-settings-version-notice',
   card: 'codingns4dsh-settings-card',
   summary: 'codingns4dsh-settings-summary',
   summaryText: 'codingns4dsh-settings-summary-text',
@@ -102,7 +103,19 @@ export function CodingNsSettingsSection({ settings, registry, services, restartS
     createElement(CodingNsSettingsUpdate, { services }),
     isDshVersionNewerThanTested(services.dshVersion) ? createElement('div', {
       role: 'status',
-      style: { padding: '10px 12px', border: `1px solid ${dshThemeColor.warning}`, borderRadius: 6, background: dshThemeColor.surfaceSubtle },
+      className: settingsSectionClass.versionNotice,
+      style: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 8,
+        padding: '8px 12px',
+        border: `1px solid color-mix(in srgb, ${dshThemeColor.warning} 34%, ${dshThemeColor.border})`,
+        borderRadius: 8,
+        background: `color-mix(in srgb, ${dshThemeColor.warning} 8%, ${dshThemeColor.cardBackground})`,
+        color: dshThemeColor.labelSecondary,
+        fontSize: uiFontSize(12),
+        lineHeight: 1.55,
+      },
     }, t('settings.untestedDshWarning', { version: services.dshVersion, tested: DSH_TESTED_VERSION })) : null,
     // 标题交给 DSH 设置页自己的导航项；这里只保留一句作用域说明，避免同一页出现两级标题。
     createElement('header', { className: settingsSectionClass.header, style: dshSettingsHeaderStyle },
@@ -264,6 +277,7 @@ function FeatureCard({ entry, snapshot, services, restartStates, notify }: Featu
 
 const settingsSectionCss = `
 .${settingsSectionClass.root}{font-family:var(--dsw-font-family,inherit);}
+.${settingsSectionClass.versionNotice}::before{content:"";flex:0 0 6px;width:6px;height:6px;margin-top:6px;border-radius:999px;background:${dshThemeColor.warning}}
 .${settingsSectionClass.card}{transition:border-color 160ms ease,box-shadow 160ms ease,background 160ms ease}
 .${settingsSectionClass.card}:hover{border-color:var(--dsw-alias-border-l1,var(--dsw-alias-border-l2));box-shadow:var(--dsw-elevation-soft,0 2px 8px rgba(0,0,0,.08))}
 .${settingsSectionClass.card}[open]{border-color:color-mix(in srgb,var(--dsw-alias-button-info-fill) 42%,var(--dsw-alias-border-l2));box-shadow:var(--dsw-elevation-soft,0 2px 8px rgba(0,0,0,.08))}

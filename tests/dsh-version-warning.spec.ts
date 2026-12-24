@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { CodingNsSettingsSection } from '../data/build/dist/client/settings-section.js'
+import { uiFontSize } from '../data/build/dist/client/font-scale.js'
 import { SUPPORTED_DSH_VERSION } from '../data/build/dist/shared/index.js'
 import { createHookRenderer } from './fixtures/react-hook-renderer.js'
 
@@ -39,6 +40,8 @@ test('settings displays an advisory for newer DSH versions and records the teste
   try {
     const warning = view.elements().find(element => element.type === 'div' && element.props.role === 'status' && typeof element.props.children === 'string' && element.props.children.includes('0.4.0-alpha.1'))
     assert.ok(warning, JSON.stringify(view.elements().map(element => ({ type: element.type, role: element.props.role, children: element.props.children }))))
+    assert.equal(warning.props.className, 'codingns4dsh-settings-version-notice')
+    assert.equal(warning.props.style?.fontSize, uiFontSize(12))
     assert.match(String(warning.props.children), new RegExp(SUPPORTED_DSH_VERSION.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'))
     const testedVersion = view.elements().find(element => element.type === 'div' && element.props.children === 'settings.testedDshVersion')
     assert.ok(testedVersion)
