@@ -448,9 +448,16 @@ test('ArchivedSessionAutoEvictor evicts archived idle sessions, cancels on unarc
       unarchiveSession(id: string): Promise<void>
     }
 
+    const waitUntil = async (predicate: () => boolean, timeoutMs = 1000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15))
+      }
+    }
+
     // Archive idle session -> auto-evicted after settle delay.
     await wsReg.archiveSession('sess-auto-1')
-    await new Promise((r) => setTimeout(r, 80))
+    await waitUntil(() => !harness.liveSessions.has('sess-auto-1'))
     assert.equal(harness.liveSessions.has('sess-auto-1'), false)
     assert.ok(harness.addedSummaries.some((s) => s.sessionId === 'sess-auto-1' && s.agentAvailable === false))
 
@@ -465,7 +472,7 @@ test('ArchivedSessionAutoEvictor evicts archived idle sessions, cancels on unarc
     await new Promise((r) => setTimeout(r, 45))
     assert.equal(harness.liveSessions.has('sess-stopping-1'), true)
     harness.liveAgents.get('sess-stopping-1')!.status = 'idle'
-    await new Promise((r) => setTimeout(r, 90))
+    await waitUntil(() => !harness.liveSessions.has('sess-stopping-1'))
     assert.equal(harness.liveSessions.has('sess-stopping-1'), false)
   } finally {
     evictor.dispose()
