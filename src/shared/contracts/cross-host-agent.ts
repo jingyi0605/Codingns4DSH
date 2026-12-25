@@ -400,6 +400,7 @@ export const AGENT_PLANE_NATIVE_METHODS = Object.freeze([
 export const SHARED_PLANE_NATIVE_METHODS = Object.freeze([
   'workspace/archiveAllSessions',
   'workspace/archiveSession',
+  'workspace/checkResources',
   'workspace/create',
   'workspace/delete',
   'workspace/follow',
@@ -410,6 +411,7 @@ export const SHARED_PLANE_NATIVE_METHODS = Object.freeze([
   'workspace/rename',
   'workspace/unarchiveSession',
   'workspace/unpinSession',
+  'workspace/updateEnvironment',
 ] as const)
 
 const WORKSPACE_PLANE_SET = new Set<string>(WORKSPACE_PLANE_NATIVE_METHODS)

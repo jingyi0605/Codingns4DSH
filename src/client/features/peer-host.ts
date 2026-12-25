@@ -1110,7 +1110,7 @@ export function createPeerHostPageTransport(
               if (prompted !== undefined) markCrossHostSessionEngaged(prompted.uiSessionId)
             }
             const rawCreated = decodeNativeResponseBytes(await codingNsCall('peerHost/native', { method, payload: body, scope }, signal))
-            const directoryCrossHost = (method === 'session/page' || method === 'session/projections')
+            const directoryCrossHost = (method === 'session/events' || method === 'session/page' || method === 'session/projections')
               ? findCrossHostBindingInPayload(body, lookupCrossHostBinding)
               : undefined
             const created = directoryCrossHost === undefined
@@ -1175,7 +1175,7 @@ export function createPeerHostPageTransport(
         if (prompted !== undefined) markCrossHostSessionEngaged(prompted.uiSessionId)
       }
       const rawResult = await request(channel, method, body, signal)
-      const localDirectoryCrossHost = channel === '/api' && (method === 'session/page' || method === 'session/projections')
+      const localDirectoryCrossHost = channel === '/api' && (method === 'session/events' || method === 'session/page' || method === 'session/projections')
         ? findCrossHostBindingInPayload(body, lookupCrossHostBinding)
         : undefined
       const result = localDirectoryCrossHost === undefined
@@ -1326,7 +1326,7 @@ export function createPeerHostPageTransport(
       if (plane === 'agent' && method !== 'session/create') {
         const crossHost = findCrossHostBindingInPayload(value, lookupCrossHostBinding)
         if (crossHost !== undefined) {
-          if (method === 'session/follow' || method === 'session/page' || method === 'session/projections') return true
+          if (method === 'session/follow' || method === 'session/events' || method === 'session/page' || method === 'session/projections') return true
           return crossHost.agentHostId !== 'local'
         }
       }
