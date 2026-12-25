@@ -23,7 +23,7 @@ import { ZCODE_CATALOG } from './model-catalog.js'
 import { desktopCliRuntimeCommand, resolveZCodeDesktopRuntime, ZCODE_INSTALL_DIRECTORY_ERROR, type CodingNsDesktopAppRuntime } from './desktop-app-runtime.js'
 import { adapterInstallPathEnvVar, missingOverrideDiagnostic, readAdapterInstallLocationOverride, resolveOverrideBinaries, uninstalledOverrideHint } from './install-location-override.js'
 import { attachmentMimeType, promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
-import { zcodeBridgeMcpServers } from '../cli-bridge/injections.js'
+import { scheduleToken, zcodeBridgeMcpServers } from '../cli-bridge/injections.js'
 import { readZcodeInteraction, zcodePermissionMode, type ZcodeInteraction } from './zcode-interactions.js'
 import { ZcodeTurnTelemetry } from './zcode-telemetry.js'
 import { ZcodeBackgroundTurns } from './zcode-background-turns.js'
@@ -52,6 +52,7 @@ interface ZcodeSession {
   replyLanguage?: string | undefined
   readonly background: ZcodeBackgroundTurns
   readonly runtimeRevision: number
+  readonly scheduleToken: string | undefined
   readonly backgroundPermissions: Map<string, CodingNsCliTurnInput['permission']>
   foregroundNotification: ((message: JsonRpcMessage) => void) | undefined
   queueSteer?: (prompt: string) => void
@@ -1010,10 +1011,12 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
   /** 复用同 cwd 的常驻 app 进程；cwd 变化或进程死亡时重建并重新挂载会话。 */
   private async getSession(input: CodingNsCliTurnInput): Promise<ZcodeSession> {
     const previous = this.sessions.get(input.sessionId)
+    const schedule = scheduleToken(input.sessionId)
     if (previous !== undefined && previous.runtimeRevision !== this.runtimeRevision && previous.background.hasPending) {
       throw new Error('Wait for the ZCode background turn to finish before resuming this session.')
     }
     if (previous !== undefined && previous.runtimeRevision === this.runtimeRevision && previous.cwd === input.cwd && !previous.rpc.isClosed
+      && (previous.scheduleToken === schedule || previous.background.hasPending)
       && (input.providerSessionId === undefined || previous.acpSessionId === input.providerSessionId)) return previous
     if (previous !== undefined) { previous.background.cancel(); cancelZcodeInteractions(previous) }
     previous?.rpc.dispose()
@@ -1021,6 +1024,7 @@ export class ZcodeAppServerDriver implements CodingNsCliDriver {
     const runtime = this.resolveRuntime()
     const session: ZcodeSession = {
       runtimeRevision: this.runtimeRevision,
+      scheduleToken: schedule,
       background: new ZcodeBackgroundTurns(turnId => {
         session.backgroundPermissions.set(turnId, session.permission ? { ...session.permission } : undefined)
         for (const listener of this.backgroundListeners) {

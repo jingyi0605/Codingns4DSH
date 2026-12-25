@@ -18,7 +18,7 @@ import { probeStoredSession } from './session-probe.js'
 import { buildAcpPromptBlocks, promptWithAttachmentPaths, withAttachmentPaths } from './attachment-utils.js'
 import { acpToolStatusFields, firstToolText, serializeToolValue } from './tool-observation.js'
 import { terminateChildProcess, WINDOWS, type CodingNsChildProcess } from './process-utils.js'
-import { acpBridgeMcpServers, teamBridgeToken } from '../cli-bridge/injections.js'
+import { acpBridgeMcpServers, scheduleToken, teamBridgeToken } from '../cli-bridge/injections.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest as parseAcpElicitationRequest, type AcpElicitationRequest } from './acp-elicitation.js'
 
 export interface MiniMaxCodeDriverOptions {
@@ -30,6 +30,7 @@ export interface MiniMaxCodeDriverOptions {
 
 interface McodeSession {
   readonly teamToken: string | undefined
+  readonly scheduleToken: string | undefined
   readonly rpc: JsonRpcProcess
   readonly cwd: string | undefined
   /** '' 表示尚未创建 ACP 会话；创建后为 CLI 原生 mvs_* 标识。 */
@@ -300,11 +301,13 @@ export class MiniMaxCodeDriver implements CodingNsCliDriver {
   private async getSession(input: CodingNsCliTurnInput, command: string): Promise<McodeSession> {
     const previous = this.sessions.get(input.sessionId)
     const teamToken = teamBridgeToken(input.sessionId)
-    if (previous !== undefined && previous.cwd === input.cwd && previous.teamToken === teamToken && !previous.rpc.isClosed) return previous
+    const schedule = scheduleToken(input.sessionId)
+    if (previous !== undefined && previous.cwd === input.cwd && previous.teamToken === teamToken && previous.scheduleToken === schedule && !previous.rpc.isClosed) return previous
     previous?.rpc.dispose()
     const rpc = new JsonRpcProcess({ command, args: ['acp'], cwd: input.cwd, env: { ...(input.runtimeEnv ?? {}) }, spawn: this.runSpawn })
     const session: McodeSession = {
       teamToken,
+      scheduleToken: schedule,
       rpc,
       cwd: input.cwd,
       acpSessionId: '',

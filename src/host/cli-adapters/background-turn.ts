@@ -1,5 +1,6 @@
 import type { CodingNsCliMessage } from '../../shared/contracts/cli-adapter.js'
 import { randomUUID } from 'node:crypto'
+import { isScheduledDelivery } from './native-step-input.js'
 
 /** Host-owned control input. It consumes existing output; it is never a prompt. */
 export const EXTERNAL_TURN_SOURCE = 'codingns-external-turn'
@@ -36,7 +37,7 @@ export function readExternalTurn(messages: readonly CodingNsCliMessage[]): { tur
     if (s?.kind === EXTERNAL_TURN_SOURCE && typeof s.externalTurnId === 'string' && typeof s.providerSessionId === 'string') {
       return { turnId: s.externalTurnId, providerSessionId: s.providerSessionId }
     }
-    if (!s?.kind || s.kind === 'user') return undefined
+    if (!s?.kind || s.kind === 'user' || isScheduledDelivery(m)) return undefined
   }
   return undefined
 }

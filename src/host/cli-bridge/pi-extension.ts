@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { CONNECTOR_TOOLS, requestConnector } from './connector-tools.js'
 import { CUA_TOOLS, requestCua } from './cua-tools.js'
+import { requestSchedule, type ScheduleSchema } from './schedule-tools.js'
 import { AGENT_ROLE_TOOL_SCHEMAS } from '../../shared/contracts/agent-role.js'
 import { TERMINAL_BRIDGE_TOOL_SCHEMAS } from '../../shared/contracts/terminal-bridge.js'
 import { PEER_WORKSPACE_TOOL_SCHEMAS } from '../../shared/contracts/cross-host-agent.js'
@@ -72,6 +73,7 @@ const BRIDGE_ENV_KEYS = [
   'CODINGNS_TERMINAL_ENABLED',
   'CODINGNS_CONNECTOR_TOKEN',
   'CODINGNS_CUA_TOKEN',
+  'CODINGNS_SCHEDULE_TOKEN',
   'CODINGNS_BRIDGE_URL',
   'CODINGNS_BRIDGE_TOKEN',
   'CODINGNS_DSH_SESSION_ID',
@@ -112,7 +114,8 @@ export function createPiBridgeExtension(
   const hasTerminal = environment.CODINGNS_TERMINAL_ENABLED === '1'
   const connector = environment.CODINGNS_CONNECTOR_TOKEN
   const cua = environment.CODINGNS_CUA_TOKEN
-  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !hasTerminal && !connector && !cua)
+  const schedule = environment.CODINGNS_SCHEDULE_TOKEN
+  const hasSubagentBridge = environment.CODINGNS_SUBAGENT_BRIDGE === '1' || (!hasCloudComputer && !hasPeerWorkspace && !hasAgentRoles && !hasTerminal && !connector && !cua && !schedule)
 
   if (typeof pi.registerTool !== 'function') {
     registerPiBridgeMcpServer(pi, environment)
@@ -178,6 +181,14 @@ export function createPiBridgeExtension(
     for (const { name, description, inputSchema } of CONNECTOR_TOOLS) {
       pi.registerTool({ name, description, label: name, exposure: 'direct', parameters: inputSchema,
         execute: async (_, input, signal) => ({ ...await requestConnector(fetcher, baseUrl, connector, name, input, signal), details: undefined }),
+      })
+    }
+  }
+  if (schedule) {
+    const schemas = JSON.parse(environment.CODINGNS_SCHEDULE_SCHEMAS ?? '[]') as ScheduleSchema[]
+    for (const { name, description, inputSchema } of schemas) {
+      pi.registerTool({ name, description, label: name, exposure: 'direct', parameters: inputSchema,
+        execute: async (_, args, signal) => ({ ...await requestSchedule(fetcher, baseUrl, schedule, { toolName: name, args }, signal), details: undefined }),
       })
     }
   }

@@ -147,6 +147,7 @@ export async function startSubagentBridgeServer(options: {
       lifetime.abort()
       runtime.connectors?.clear()
       runtime.cua?.clear()
+      runtime.schedule?.clear()
       runtime.revokeTeamSessions?.()
       server.close(() => resolve())
       server.closeIdleConnections()
@@ -205,22 +206,17 @@ async function handleRequest(
   const peerWorkspaceRoute = url === '/v1/peer-workspace'
   const agentRolesRoute = url === '/v1/roles'
   const terminalRoute = url === '/v1/terminal'
-  const connectorRoute = url === '/v1/connectors'
-  const cuaRoute = url === '/v1/cua'
-  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute && !terminalRoute && !connectorRoute && !cuaRoute)) {
+  const scopedBridge = url === '/v1/connectors' ? runtime.connectors
+    : url === '/v1/cua' ? runtime.cua
+    : url === '/v1/schedule' ? runtime.schedule : undefined
+  if (request.method !== 'POST' || (url !== '/v1/dispatch' && url !== '/v1/team' && !webRoute && !cloudComputerRoute && !peerWorkspaceRoute && !agentRolesRoute && !terminalRoute && !scopedBridge)) {
     respondJson(response, 404, { ok: false, error: 'not found' })
     return
   }
   const teamSession = url === '/v1/team' || webRoute || cloudComputerRoute || peerWorkspaceRoute || agentRolesRoute || terminalRoute ? runtime.authorizeTeam?.(bearerToken(request)) : undefined
-  const connector = connectorRoute ? runtime.connectors?.authorize(bearerToken(request)) : undefined
-  const cua = cuaRoute ? runtime.cua?.authorize(bearerToken(request)) : undefined
-  if (connectorRoute) {
-    if (!connector) {
-      respondJson(response, 401, { ok: false, error: 'unauthorized' })
-      return
-    }
-  } else if (cuaRoute) {
-    if (!cua) {
+  const scopedDispatch = scopedBridge?.authorize(bearerToken(request))
+  if (scopedBridge) {
+    if (!scopedDispatch) {
       respondJson(response, 401, { ok: false, error: 'unauthorized' })
       return
     }
@@ -245,18 +241,12 @@ async function handleRequest(
     respondJson(response, 400, { ok: false, error: 'invalid JSON body' })
     return
   }
-  if (connector) {
-    const cancellation = new AbortController()
-    response.once('close', () => cancellation.abort())
-    respondJson(response, 200, await connector(parsed, AbortSignal.any([lifetime, cancellation.signal])))
-    return
-  }
-  if (cua) {
+  if (scopedDispatch) {
     const cancellation = new AbortController()
     const disconnect = (): void => { if (!response.writableEnded) cancellation.abort() }
     response.once('close', disconnect)
     try {
-      respondJson(response, 200, await cua(parsed, AbortSignal.any([lifetime, cancellation.signal])))
+      respondJson(response, 200, await scopedDispatch(parsed, AbortSignal.any([lifetime, cancellation.signal])))
     } finally {
       response.off('close', disconnect)
     }
