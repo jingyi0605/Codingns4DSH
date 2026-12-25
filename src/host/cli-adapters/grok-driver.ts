@@ -13,7 +13,7 @@ import { GROK_CATALOG, isProviderDefaultModel } from './model-catalog.js'
 import { isRegularFile, probeStoredSession, resolveSessionDirectory } from './session-probe.js'
 import { acpToolStatusFields, firstToolText, isToolRecord, serializeToolValue } from './tool-observation.js'
 import { buildAcpPromptBlocks } from './attachment-utils.js'
-import { acpBridgeMcpServers, bridgeSessionGuidance, subagentBridgeActive, teamBridgeToken } from '../cli-bridge/injections.js'
+import { acpBridgeMcpServers, bridgeSessionGuidance, scheduleToken, subagentBridgeActive, teamBridgeToken } from '../cli-bridge/injections.js'
 import { getSubagentBridge } from '../cli-bridge/bridge-holder.js'
 import { reasoningText } from './reasoning-content.js'
 import { ACP_FORM_CLIENT_CAPABILITIES, acpElicitationResponse, readAcpElicitationRequest, type AcpElicitationRequest } from './acp-elicitation.js'
@@ -48,6 +48,7 @@ interface GrokStreamedToolInput {
 
 interface GrokSessionState {
   readonly teamToken?: string | undefined
+  readonly scheduleToken?: string | undefined
   readonly bridgeToken?: string | undefined
   readonly contextUsage: GrokContextUsage
   readonly rpc: JsonRpcProcess
@@ -392,7 +393,8 @@ export class GrokBuildDriver implements CodingNsCliDriver {
     const previous = this.sessions.get(input.sessionId)
     const teamToken = teamBridgeToken(input.sessionId)
     const bridgeToken = getSubagentBridge()?.token
-    if (previous !== undefined && previous.cwd === input.cwd && previous.alwaysApprove === alwaysApprove && previous.teamToken === teamToken && previous.bridgeToken === bridgeToken && !previous.rpc.isClosed) return previous
+    const schedule = scheduleToken(input.sessionId)
+    if (previous !== undefined && previous.cwd === input.cwd && previous.alwaysApprove === alwaysApprove && previous.teamToken === teamToken && previous.bridgeToken === bridgeToken && previous.scheduleToken === schedule && !previous.rpc.isClosed) return previous
     if (previous !== undefined) {
       await previous.rpc.disposeAndWait()
       this.processes.delete(previous.rpc)
@@ -406,7 +408,7 @@ export class GrokBuildDriver implements CodingNsCliDriver {
       spawn: this.runSpawn,
     })
     this.processes.add(rpc)
-    const state: GrokSessionState = { teamToken, bridgeToken, rpc, contextUsage: new GrokContextUsage(), cwd: input.cwd, rawStoreRef: input.rawStoreRef, alwaysApprove, providerSessionId: '', requests: new Map(), permissionDenials: new Map(), questions: new Map(), grokQuestions: new Map(), grokQuestionCallIds: new Set(), grokQuestionEventIds: new Set() }
+    const state: GrokSessionState = { teamToken, scheduleToken: schedule, bridgeToken, rpc, contextUsage: new GrokContextUsage(), cwd: input.cwd, rawStoreRef: input.rawStoreRef, alwaysApprove, providerSessionId: '', requests: new Map(), permissionDenials: new Map(), questions: new Map(), grokQuestions: new Map(), grokQuestionCallIds: new Set(), grokQuestionEventIds: new Set() }
     rpc.addNotificationListener(message => {
       const params = isRecord(message.params) ? message.params : {}
       const owner = state.providerSessionId || resumeId

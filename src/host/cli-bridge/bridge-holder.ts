@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { ConnectorBridge } from './connector-dispatch.js'
 import { CuaBridge } from './cua-dispatch.js'
+import { ScheduleBridge } from './schedule-dispatch.js'
 import type { CodingNsTeamIdentity } from '../../shared/contracts/agent-team.js'
 
 /**
@@ -23,6 +24,7 @@ export interface SubagentBridgeRedirect {
 export interface SubagentBridgeRuntime {
   readonly connectors?: ConnectorBridge
   readonly cua?: CuaBridge
+  readonly schedule?: ScheduleBridge
   readonly baseUrl: string
   readonly token: string
   readonly subagentEnabled?: boolean | (() => boolean)
@@ -77,6 +79,7 @@ export function createSubagentBridgeRuntime(options: { readonly baseUrl: string;
   return {
     connectors: new ConnectorBridge(),
     cua: new CuaBridge(),
+    schedule: new ScheduleBridge(),
     baseUrl: options.baseUrl,
     token: options.token,
     ...(options.subagentEnabled !== undefined ? { subagentEnabled: options.subagentEnabled } : {}),

@@ -18,7 +18,7 @@ import type {
 import type { CodingNsCliDriver, CodingNsCliSessionProbeInput, CodingNsCliSessionProbeResult } from './driver.js'
 import { JsonRpcProcess, type JsonRpcMessage } from './json-rpc-process.js'
 import { buildAcpPromptBlocks } from './attachment-utils.js'
-import { acpBridgeMcpServers } from '../cli-bridge/injections.js'
+import { acpBridgeMcpServers, scheduleToken } from '../cli-bridge/injections.js'
 import { isRecord, usageChunk } from './rpc-driver-utils.js'
 import { acpToolStatusFields, firstToolText, serializeToolValue } from './tool-observation.js'
 import { reasoningText } from './reasoning-content.js'
@@ -79,6 +79,7 @@ interface PendingPermission {
 
 interface QoderSession {
   readonly rpc: JsonRpcProcess
+  readonly scheduleToken: string | undefined
   readonly cwd: string | undefined
   readonly effortId: string | undefined
   readonly permissionMode: string
@@ -292,9 +293,12 @@ export class QoderCliDriver implements CodingNsCliDriver {
   private async getSession(input: CodingNsCliTurnInput, command: string): Promise<QoderSession> {
     const previous = this.sessions.get(input.sessionId)
     const permissionMode = qoderPermissionMode(input.permission)
-    if (previous !== undefined && previous.cwd === input.cwd && previous.effortId === normalizedEffort(input.effortId) && previous.permissionMode === permissionMode && !previous.rpc.isClosed) return previous
+    const schedule = scheduleToken(input.sessionId)
+    if (previous !== undefined && previous.cwd === input.cwd && previous.effortId === normalizedEffort(input.effortId)
+      && previous.permissionMode === permissionMode && previous.scheduleToken === schedule && !previous.rpc.isClosed) return previous
     previous?.rpc.dispose()
     const session: QoderSession = {
+      scheduleToken: schedule,
       rpc: new JsonRpcProcess({ command, args: qoderAcpArgs(input.effortId, input.permission), cwd: input.cwd, env: { ...commandEnvironment(command), ...this.baseEnvironment, ...(input.runtimeEnv ?? {}) }, spawn: this.runSpawn }),
       cwd: input.cwd,
       effortId: normalizedEffort(input.effortId),

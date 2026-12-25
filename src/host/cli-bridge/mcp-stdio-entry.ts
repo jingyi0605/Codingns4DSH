@@ -8,6 +8,7 @@
 import { teamToolSchema, teamGuidance } from '../../shared/contracts/agent-team.js'
 import { CONNECTOR_TOOLS, requestConnector } from './connector-tools.js'
 import { CUA_TOOLS, requestCua } from './cua-tools.js'
+import { requestSchedule, type ScheduleSchema } from './schedule-tools.js'
 import {
   CLOUD_COMPUTER_TOOL_NAMES,
   COMPUTER_BROWSER_ACTIONS,
@@ -44,7 +45,8 @@ const AGENT_ROLES_ENABLED = process.env.CODINGNS_AGENT_ROLES_ENABLED === '1'
 const TERMINAL_ENABLED = process.env.CODINGNS_TERMINAL_ENABLED === '1'
 const CONNECTOR_TOKEN = process.env.CODINGNS_CONNECTOR_TOKEN
 const CUA_TOKEN = process.env.CODINGNS_CUA_TOKEN
-const SUBAGENT_BRIDGE_ENABLED = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!CLOUD_COMPUTER_ENABLED && !PEER_WORKSPACE_ENABLED && !AGENT_ROLES_ENABLED && !TERMINAL_ENABLED && !CONNECTOR_TOKEN && !CUA_TOKEN)
+const SCHEDULE_TOKEN = process.env.CODINGNS_SCHEDULE_TOKEN
+const SUBAGENT_BRIDGE_ENABLED = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!CLOUD_COMPUTER_ENABLED && !PEER_WORKSPACE_ENABLED && !AGENT_ROLES_ENABLED && !TERMINAL_ENABLED && !CONNECTOR_TOKEN && !CUA_TOKEN && !SCHEDULE_TOKEN)
 const HAS_COORDINATION_TOOL = SUBAGENT_BRIDGE_ENABLED && (!IS_ANTIGRAVITY || TEAM_TOKEN !== '' || IS_SUBAGENT_CHILD || SUBAGENT_MODE === 'delegate' || (TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'))
 const FOLLOW_UP_ONLY = IS_ANTIGRAVITY && TEAM_TOKEN === '' && !IS_SUBAGENT_CHILD && SUBAGENT_MODE === 'follow-up'
 /** 子会话的协调工具只保留回传入口，避免在多个历史 codingns_* 桥接间猜路由。 */
@@ -274,6 +276,13 @@ const AVAILABLE_TOOLS = [
   ...(CUA_TOKEN ? CUA_TOOLS : []),
 ]
 
+// Load the actual preset's RRULE/target schema without putting long JSON on Windows command lines.
+async function scheduleTools(): Promise<ScheduleSchema[]> {
+  if (!SCHEDULE_TOKEN) return []
+  const result = await requestSchedule(fetch, BRIDGE_URL, SCHEDULE_TOKEN, { action: 'tools/list' }, AbortSignal.timeout(5000))
+  return result.isError ? [] : JSON.parse(result.content[0]!.text)
+}
+
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk: string) => {
@@ -315,7 +324,7 @@ async function handleLine(line: string): Promise<void> {
       return
     }
     if (method === 'tools/list') {
-      respond(id, { tools: AVAILABLE_TOOLS })
+      respond(id, { tools: [...AVAILABLE_TOOLS, ...await scheduleTools()] })
       return
     }
     if (method === 'tools/call') {
@@ -332,6 +341,9 @@ async function callTool(params: unknown): Promise<Record<string, unknown>> {
   const record = asRecord(params)
   const name = typeof record?.name === 'string' ? record.name : ''
   const args = asRecord(record?.arguments) ?? {}
+  if (SCHEDULE_TOKEN && name.startsWith('schedule_')) {
+    return requestSchedule(fetch, BRIDGE_URL, SCHEDULE_TOKEN, { toolName: name, args })
+  }
   if (!AVAILABLE_TOOLS.some(tool => tool.name === name)) return textResult(`Unknown tool: ${name}`, true)
   if (CLOUD_COMPUTER_TOOL_SET.has(name)) return callCloudComputer(name, args)
   if (isPeerWorkspaceToolName(name)) return callPeerWorkspace(name, args)

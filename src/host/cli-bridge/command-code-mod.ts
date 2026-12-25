@@ -64,7 +64,8 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   const terminalEnabled = process.env.CODINGNS_TERMINAL_ENABLED === '1'
   const connector = process.env.CODINGNS_CONNECTOR_TOKEN
   const cua = process.env.CODINGNS_CUA_TOKEN
-  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !terminalEnabled && !connector && !cua)
+  const schedule = process.env.CODINGNS_SCHEDULE_TOKEN
+  const subagentBridgeEnabled = process.env.CODINGNS_SUBAGENT_BRIDGE === '1' || (!cloudComputerEnabled && !peerWorkspaceEnabled && !agentRolesEnabled && !terminalEnabled && !connector && !cua && !schedule)
   const bridgeConfigured = baseUrl !== '' && token !== '' && sessionId !== ''
   // 未注入屏蔽标记且没有桥接配置时才是独立运行的 Command Code；DSH 启动的
   // 会话始终带标记，不能因为桥接暂时不可用而回退到原生 agent。
@@ -83,9 +84,13 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
   if (terminalEnabled && bridgeConfigured) {
     addTerminalTools(cmd, baseUrl, teamToken || token, sessionId, process.env.CODINGNS_ADAPTER_ID ?? 'command-code')
   }
-  if (connector && bridgeConfigured) {
+  for (const [route, credential, schemaJson, label] of [
+    ['connectors', connector, process.env.CODINGNS_CONNECTOR_SCHEMAS, 'Connector'],
+    ['schedule', schedule, process.env.CODINGNS_SCHEDULE_SCHEMAS, 'Schedule'],
+  ] as const) {
+    if (!credential || !bridgeConfigured) continue
     // This standalone mod receives the same schemas as the stdio entry.
-    const schemas = JSON.parse(process.env.CODINGNS_CONNECTOR_SCHEMAS ?? '[]') as {
+    const schemas = JSON.parse(schemaJson ?? '[]') as {
       name: string; description: string; inputSchema: Record<string, unknown>
     }[]
     for (const { name, description, inputSchema } of schemas) {
@@ -93,15 +98,15 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
         schema: { name, description, input_schema: inputSchema },
         run: async ({ input }) => {
           try {
-            const response = await fetch(baseUrl + '/v1/connectors', {
-              method: 'POST', headers: { authorization: 'Bearer ' + connector, 'content-type': 'application/json' },
+            const response = await fetch(baseUrl + '/v1/' + route, {
+              method: 'POST', headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
               body: JSON.stringify({ toolName: name, args: input ?? {} }), signal: AbortSignal.timeout(260_000),
             })
             const result = await response.json() as { ok?: boolean; text?: string }
-            if (!response.ok || !result.ok) return { ok: false, error: result.text ?? 'DSH connector unavailable.' }
+            if (!response.ok || !result.ok) return { ok: false, error: result.text ?? 'DSH ' + label + ' unavailable.' }
             return { ok: true, content: [{ type: 'text', text: result.text ?? '' }] }
           } catch {
-            return { ok: false, error: 'Connector result unavailable. Verify the outcome before retrying.' }
+            return { ok: false, error: label + ' result unavailable. Verify the outcome before retrying.' }
           }
         },
       })
@@ -141,7 +146,7 @@ export default function codingNsSubagentMod(cmd: ModApiLike): void {
       })
     }
   }
-  if ((connector || cua) && !subagentBridgeEnabled && nativeAgentDisabled) {
+  if ((connector || cua || schedule) && !subagentBridgeEnabled && nativeAgentDisabled) {
     cmd.hooks({
       onSessionStart: () => {
         if (cmd.getActiveTools && cmd.setActiveTools) cmd.setActiveTools(cmd.getActiveTools().filter(name => !['agent', 'agent_output'].includes(name)))

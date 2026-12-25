@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { hasNativeStepNoticeInput } from './native-step-input.js'
+import { hasNativeStepNoticeInput, isScheduledDelivery } from './native-step-input.js'
 import { isNativeApprovalMode } from '../../shared/native-approval-modes.js'
 import type { CodingNsBackgroundTurn } from './background-turn.js'
 import type {
@@ -2246,6 +2246,7 @@ function latestHumanMessageKey(messages: readonly CodingNsCliMessage[]): string 
     const message = messages[index]
     if (message === undefined || message.role !== 'user') continue
     const source = isRecord(message.source) ? message.source : null
+    if (isScheduledDelivery(message)) return undefined
     if (source !== null && source.kind !== undefined && source.kind !== 'user') continue
     return stringValue(message.id) ?? stringValue(source?.rpcId)
   }

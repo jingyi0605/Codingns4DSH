@@ -19,9 +19,10 @@ import { firstToolText, normalizeToolStatus, serializeToolValue } from './tool-o
 import { AntigravityAutoUpdater, antigravityCommandEnvironment, spawnAntigravity } from './antigravity-updater.js'
 import { readAntigravityToolDetail, type AntigravityToolDetailRequest, type AntigravityToolDetail } from './antigravity-tool-detail.js'
 import { readAntigravityRequestSamples, type AntigravityRequestSamples } from './antigravity-session-db.js'
-import { antigravityTurnDelegationMode, connectorToken, cuaToken, subagentBridgeActive } from '../cli-bridge/injections.js'
+import { antigravityTurnDelegationMode, connectorToken, cuaToken, scheduleToken, subagentBridgeActive } from '../cli-bridge/injections.js'
 import { CONNECTOR_GUIDANCE } from '../cli-bridge/connector-tools.js'
 import { CUA_GUIDANCE } from '../cli-bridge/cua-tools.js'
+import { SCHEDULE_GUIDANCE } from '../cli-bridge/schedule-tools.js'
 import { AntigravityPlanTracker } from './antigravity-plan.js'
 
 const ANTIGRAVITY_MODEL_DISCOVERY_TIMEOUT_MS = 30_000
@@ -339,7 +340,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const canUseMagpieStream = magpie !== null && modelId?.startsWith('magpie/') === true
       && nativeMode === 'full-access' && antigravityPermissionMode(input.permission) === null
     const useAcp = hasImage || (nativeMode !== undefined && !canUseMagpieStream)
-      || (magpie === null && (!!connectorToken(input.sessionId) || !!cuaToken(input.sessionId)))
+      || (magpie === null && (!!connectorToken(input.sessionId) || !!cuaToken(input.sessionId) || !!scheduleToken(input.sessionId)))
     const bridgeActive = subagentBridgeActive(input.sessionId)
     if ((!bridgeActive || !useAcp) && antigravityTurnDelegationMode(input.sessionId, input.messages) !== undefined) {
       if (!bridgeActive) {
@@ -434,6 +435,7 @@ export class AntigravityDriver extends StandardStreamDriver implements CodingNsC
     const bridgeGuidances = [
       ...(connectorToken(input.sessionId) ? [CONNECTOR_GUIDANCE] : []),
       ...(cuaToken(input.sessionId) ? [CUA_GUIDANCE] : []),
+      ...(scheduleToken(input.sessionId) ? [SCHEDULE_GUIDANCE] : []),
     ]
     const acpInput: AntigravityTurnInput = {
       ...input,
