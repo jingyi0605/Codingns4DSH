@@ -43,6 +43,7 @@ import { WorkspaceAnchorStore } from '../modules/peer-host/workspace-anchor-stor
 import { CrossHostAgentRuntime } from '../modules/peer-host/cross-host-agent-runtime.js'
 import { PeerWorkspaceToolExecutor } from '../modules/peer-host/peer-workspace-tool-executor.js'
 import { CrossHostCoordinator } from '../modules/peer-host/cross-host-coordinator.js'
+import { readWorkspaceEntityPath } from '../workspace-root.js'
 import { installCrossHostNativeTools } from '../modules/peer-host/cross-host-native-tools.js'
 import { setPeerWorkspaceBridge } from '../cli-bridge/peer-workspace-bridge-holder.js'
 import { nativeStreamOwnerPeer } from '../../dsh-capabilities/host/connection-peer-adapter.js'
@@ -981,7 +982,7 @@ export function ensureLocalWorkspaceSummaries(
     if (!isRecordValue(item)) return []
     const workspaceId = textValue(item.id) ?? textValue(item.workspaceId) ?? textValue(item.key)
     if (workspaceId === undefined || known.has(workspaceId)) return []
-    const path = textValue(item.path) ?? textValue(item.cwd) ?? workspaceId
+    const path = readWorkspaceEntityPath(item, registry) ?? workspaceId
     return [{
       key: `${local.hostId}:${workspaceId}`,
       hostId: local.hostId,

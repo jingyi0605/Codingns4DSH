@@ -10,6 +10,7 @@ import {
   readRestartReplayAdapter,
   readService,
   readWorkspaceCleanupAdapter,
+  readWorkspaceEntityMainDirectory,
   type DshSessionHeaderLike,
   type DshSessionPersistenceSnapshotLike,
 } from '../../dsh-capabilities/host/session-deletion-adapter.js'
@@ -123,9 +124,10 @@ export async function buildSessionCleanupCatalog(
   const workspacesRaw = workspaceRegistry?.list() ?? []
   const workspaceBySessionId = new Map<string, { readonly id: string; readonly title: string; readonly path: string }>()
   for (const ws of workspacesRaw) {
+    const wsPath = readWorkspaceEntityMainDirectory(workspaceRegistry, ws)
     for (const sid of ws.sessionIds) {
       if (!workspaceBySessionId.has(sid)) {
-        workspaceBySessionId.set(sid, { id: ws.id, title: ws.title, path: ws.path })
+        workspaceBySessionId.set(sid, { id: ws.id, title: ws.title, path: wsPath })
       }
     }
   }
@@ -257,7 +259,7 @@ export async function buildSessionCleanupCatalog(
   const workspaceOptions: SessionCleanupWorkspaceOption[] = workspacesRaw.map((ws) => ({
     id: ws.id,
     title: ws.title,
-    path: ws.path,
+    path: readWorkspaceEntityMainDirectory(workspaceRegistry, ws),
     sessionCount: workspaceCounts.get(ws.id) ?? 0,
   }))
   const adapterOptions: SessionCleanupAdapterOption[] = [...adapterCounts.entries()]

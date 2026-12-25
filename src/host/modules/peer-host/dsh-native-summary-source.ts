@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AggregateWorkspaceSource, PeerHostWorkspaceSessionSummarySource } from './peer-host-aggregate-service.js'
+import { readWorkspaceEntityPath } from '../../workspace-root.js'
 
 export interface DshNativeSummaryFilter {
   readonly isHiddenSession?: (sessionId: string) => boolean
@@ -102,18 +103,27 @@ export function createDshNativeSummarySource(
       const membership = buildMembershipFingerprint(workspaceRegistry, workspaces, liveSessions)
       const sessionsValue = await loadSessions(membership.fingerprint, membership.hasKnownSessions, signal)
       // 始终用最新内存态 workspaces 与 filter 重新投影，确保隐藏规则与工作区名称即时生效。
-      return buildSummary(readList(workspaceRegistry), sessionsValue, filter)
+      return buildSummary(readList(workspaceRegistry), sessionsValue, filter, workspaceRegistry)
     },
   }
 }
 
-function buildSummary(workspaces: readonly unknown[], sessions: readonly unknown[], filter?: DshNativeSummaryFilter): readonly AggregateWorkspaceSource[] {
+function buildSummary(
+  workspaces: readonly unknown[],
+  sessions: readonly unknown[],
+  filter?: DshNativeSummaryFilter,
+  workspaceRegistry?: Record<string, unknown>,
+): readonly AggregateWorkspaceSource[] {
   const entries = new Map<string, { name: string; path: string; sessions: unknown[] }>()
   for (const raw of workspaces) {
     const value = asRecord(raw)
     const id = readText(value, ['id', 'workspaceId', 'key'])
     if (id === null || filter?.isHiddenWorkspace?.(id) === true) continue
-    entries.set(id, { name: readText(value, ['displayName', 'name', 'title']) ?? id, path: readText(value, ['path', 'cwd']) ?? id, sessions: [] })
+    entries.set(id, {
+      name: readText(value, ['displayName', 'name', 'title']) ?? id,
+      path: readWorkspaceEntityPath(value, workspaceRegistry) ?? id,
+      sessions: [],
+    })
   }
   for (const raw of sessions) {
     const value = asRecord(raw)

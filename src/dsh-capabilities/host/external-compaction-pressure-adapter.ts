@@ -8,7 +8,7 @@ interface CompactionAgent {
 
 interface BasicCompaction {
   compactIfNeeded(agent: CompactionAgent, trigger: string, signal: AbortSignal): Promise<unknown>
-  compactPressure(agent: CompactionAgent, header: RoutedHeader, signal: AbortSignal, requireBelowThreshold: boolean): Promise<unknown>
+  compactPressure(agent: CompactionAgent, header: RoutedHeader, signal: AbortSignal, requireBelowThreshold: boolean, ...extra: unknown[]): Promise<unknown>
 }
 
 interface PresetRegistry {
@@ -33,7 +33,7 @@ export function supportsExternalCompactionPressure(context: unknown): boolean {
   return typeof ctx?.get === 'function' && typeof ctx.on === 'function'
 }
 
-/** DSH 0.3.0-rc.5 still has no per-provider opt-out for automatic compaction. */
+/** DSH 0.4.0-alpha.1 still has no per-provider opt-out for automatic compaction. */
 export function createExternalCompactionPressureAdapter(context: unknown): ExternalCompactionPressureAdapter {
   const ctx = context as HostContext
   return {
@@ -61,7 +61,9 @@ export function createExternalCompactionPressureAdapter(context: unknown): Exter
         }
         return next()
       }
-      const stops = ['agent/pre-step', 'agent/request', 'agent/request-error'].map(name =>
+      // DSH 0.4.0-alpha.1 replaced `agent/request-error` with `agent/request-finish`;
+      // register both so 0.3.x and 0.4.x runtimes install the guard before compaction.
+      const stops = ['agent/pre-step', 'agent/request', 'agent/request-finish', 'agent/request-error'].map(name =>
         ctx.on(name, before, { global: true, prepend: true }))
       return async () => {
         if (!active) return
@@ -91,9 +93,9 @@ function guardBasicCompaction(engine: BasicCompaction, ownsProvider: (provider: 
     return auto.call(this, agent, trigger, signal)
   })
   if (restoreAuto === undefined) return undefined
-  const restorePressure = replaceMethod(engine, 'compactPressure', function (this: BasicCompaction, agent, header, signal, required) {
+  const restorePressure = replaceMethod(engine, 'compactPressure', function (this: BasicCompaction, agent, header, signal, required, ...extra) {
     if (ownsProvider(header.config?.provider)) return Promise.resolve(null)
-    return pressure.call(this, agent, header, signal, required)
+    return pressure.call(this, agent, header, signal, required, ...extra)
   })
   if (restorePressure === undefined) {
     restoreAuto(engine)
