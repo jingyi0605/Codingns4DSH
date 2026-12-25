@@ -4,7 +4,7 @@ import type { NativeAttachment } from '../../shared/attachments.js'
 import { parseDelegationCarriers } from '../../shared/delegation-carrier.js'
 import { buildDelegationInstruction, delegationMention, DELEGATION_ATTACHMENT_NOTICE } from '../../shared/delegation-instruction.js'
 import { hostBrowserText, type HostLocale } from '../browser-text.js'
-import { isHumanUserMessage, isInjectedStepNotice } from './native-step-input.js'
+import { isHumanUserMessage, isInjectedStepNotice, isScheduledDelivery } from './native-step-input.js'
 
 export interface DelegationRewriteTarget {
   readonly assignmentIds?: readonly string[]
@@ -168,7 +168,7 @@ function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message === undefined) continue
-    if (message.role === 'assistant' || isInjectedStepNotice(message)) return -1
+    if (message.role === 'assistant' || isInjectedStepNotice(message) || isScheduledDelivery(message)) return -1
     if (isHumanUserMessage(message)) return index
   }
   return -1

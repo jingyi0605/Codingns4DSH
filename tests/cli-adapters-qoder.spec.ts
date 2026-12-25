@@ -5,6 +5,8 @@ import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { QoderCliDriver, parseQoderModelList } from '../data/build/dist/host/cli-adapters/qoder-driver.js'
+import { setSubagentBridge } from '../data/build/dist/host/cli-bridge/bridge-holder.js'
+import { startSubagentBridgeServer } from '../data/build/dist/host/cli-bridge/bridge-server.js'
 import { QoderSubscriptionService, readLatestQoderQuota, readLatestQoderQuotaAsync } from '../data/build/dist/host/cli-adapters/qoder-subscription.js'
 
 function fakeRpcSpawn(onRequest: (request: Record<string, any>, stdout: PassThrough) => void, onOptions?: (options: Record<string, any>) => void) {
@@ -19,6 +21,39 @@ function fakeRpcSpawn(onRequest: (request: Record<string, any>, stdout: PassThro
     return { command, args, stdout, stderr, stdin, kill() { stdout.end(); stderr.end(); return true } }
   }) as never
 }
+
+test('Qoder reloads the same ACP session when Schedule tools appear or are withdrawn', async t => {
+  const host = await startSubagentBridgeServer({ subagentEnabled: false, dispatch: async () => assert.fail() })
+  setSubagentBridge(host.runtime)
+  t.after(async () => { setSubagentBridge(undefined); await host.close() })
+  const agent = { session: { id: 's', header: {} } }
+  const tool = { name: 'schedule_list', description: 'List tasks', parameters: { type: 'object' } }
+  const adapter = { agent: () => agent, list: () => [tool], run: async () => assert.fail() }
+  const attached: [string, boolean][] = []
+  const driver = new QoderCliDriver({
+    binaries: ['fake-qoder'],
+    spawnSync: (() => ({ status: 0, stdout: 'qoder 1.1.65', stderr: '' })) as never,
+    spawn: fakeRpcSpawn((request, stdout) => {
+      if (request.id === undefined) return
+      const attach = request.method === 'session/new' || request.method === 'session/load'
+      if (attach) {
+        if (request.method === 'session/load') assert.equal(request.params.sessionId, 'provider-session')
+        const env = request.params.mcpServers[0]?.env ?? []
+        attached.push([request.method, env.some((v: { name: string }) => v.name === 'CODINGNS_SCHEDULE_TOKEN')])
+      }
+      const result = attach ? { sessionId: 'provider-session' } : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {}
+      stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n')
+    }),
+  })
+  t.after(() => driver.dispose())
+  for (const enabled of [false, true, true, false]) {
+    const release = enabled ? host.runtime.schedule!.bind(adapter, 's', 'qoder', [tool], new AbortController().signal) : undefined
+    const binding = attached.length ? { providerSessionId: 'provider-session' } : {}
+    for await (const _event of driver.executeTurn({ sessionId: 's', messages: [], prompt: 'test', ...binding })) {}
+    release?.()
+  }
+  assert.deepEqual(attached, [['session/new', false], ['session/load', true], ['session/load', false]])
+})
 
 test('Qoder ACP 在进程启动参数中下发已选思考强度', async () => {
   let args: string[] = []

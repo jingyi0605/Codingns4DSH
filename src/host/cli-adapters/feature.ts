@@ -13,6 +13,7 @@ import { installBackgroundTurnDelivery } from './background-turn-delivery.js'
 import { CodingNsExternalTerminalJobRegistry } from './external-terminal-jobs.js'
 import { antigravityContextProjection, zcodeContextProjection } from './provider-context-projection.js'
 import { readAntigravityContextDetails } from './antigravity-session-db.js'
+import { isHumanUserMessage, isInjectedStepNotice, isScheduledDelivery, onlyScheduleMessages } from './native-step-input.js'
 import type { FeatureModule, FeatureResourceScope } from '../../shared/contracts/feature.js'
 import type { CodingNsCliAdapterId, CodingNsCliAttachment, CodingNsCliMessage, CodingNsCliModelCatalog, CodingNsCliSandboxMode, CodingNsCliSessionConfig } from '../../shared/contracts/cli-adapter.js'
 import { readAntigravityOrchestratorSelection } from '../../shared/contracts/antigravity-orchestrator.js'
@@ -95,6 +96,7 @@ import { isSessionTranslationInputEnabled } from '../features/session-translatio
 import { translationFailure } from '../features/session-translation-runtime.js'
 import { createDshCapabilityRegistry } from '../../dsh-capabilities/routes.js'
 import type { ConnectorAdapter } from '../../dsh-capabilities/host/connector-adapter.js'
+import type { ScheduleAdapter } from '../../dsh-capabilities/host/schedule-adapter.js'
 import type { ExternalComputerUseAdapter } from '../../dsh-capabilities/host/computer-use-adapter.js'
 import type { SessionModelSelectionAdapter } from '../../dsh-capabilities/host/session-model-selection-adapter.js'
 import type { SessionCompactionAdapter } from '../../dsh-capabilities/host/session-compaction-adapter.js'
@@ -121,7 +123,7 @@ import { delegationTaskTitle, extractDelegationTitle, parseDelegationInstruction
 import { DshAgentTeamAdapter, type TeamAgent } from '../../dsh-capabilities/host/agent-team-adapter.js'
 import { CodingNsTeamDispatcher } from '../cli-bridge/team-dispatch.js'
 import { createAgentTeamTool } from '../cli-bridge/team-tool.js'
-import { TeamInputTracker, isTeamInputMessage, pendingPeerInput } from './team-input.js'
+import { TeamInputTracker, isInboxDelivery, pendingPeerInput } from './team-input.js'
 import { withTeamSupport } from '../cli-bridge/team-adapters.js'
 import { isCredentialReference, type CredentialBrokerBinding } from '../../shared/contracts/credentials.js'
 import { parseCredentialCarriers, type CredentialCarrier } from '../../shared/credential-carrier.js'
@@ -158,6 +160,7 @@ export function createCliAdaptersFeature(options: {
         { capability: 'session.external-compaction-pressure', required: false, fallback: 'degrade' },
         { capability: 'session.external-performance', required: false, fallback: 'degrade' },
         { capability: 'session.external-connectors', required: false, fallback: 'degrade' },
+        { capability: 'session.external-schedule', required: false, fallback: 'degrade' },
         { capability: 'session.external-computer-use', required: false, fallback: 'degrade' },
       ],
     },
@@ -984,6 +987,7 @@ export function createCliAdaptersFeature(options: {
       // 转投成 DSH 原生可续子会话；关闭或模块停用时收回端口并清空驱动句柄。
       let bridgeServer: SubagentBridgeServer | undefined
       let connectors: ConnectorAdapter | undefined
+      let schedule: ScheduleAdapter | undefined
       let computerUse: ExternalComputerUseAdapter | undefined
       let bridgeSync: Promise<void> = Promise.resolve()
       let subagentBridgeDesired = false
@@ -996,6 +1000,7 @@ export function createCliAdaptersFeature(options: {
           || (agentRoleBridge !== undefined && agentRoleBridge.available?.() !== false)
           || getTerminalBridge() !== undefined
           || connectors !== undefined
+          || schedule !== undefined
           || computerUse !== undefined
         )
         if (enabled === (bridgeServer !== undefined)) return
@@ -1073,6 +1078,21 @@ export function createCliAdaptersFeature(options: {
           }, 'CodingNS connector bridge')
         })
         context.resources.add(() => scope.dispose())
+        const scheduleScope = dshContext.inject(['agents', 'tools', 'schedule'], scoped => {
+          const capability = createDshCapabilityRegistry(context.services.dshVersion!, 'host', scoped)
+            .getProfile(scoped).capabilities.get('session.external-schedule')
+          if (capability?.status !== 'ready') return
+          const adapter = capability.value as ScheduleAdapter
+          schedule = adapter
+          scheduleBridgeSync()
+          scoped.effect(() => () => {
+            if (schedule !== adapter) return
+            schedule = undefined
+            bridgeServer?.runtime.schedule?.clear()
+            scheduleBridgeSync()
+          }, 'CodingNS native Schedule bridge')
+        })
+        context.resources.add(() => scheduleScope.dispose())
         const cuaScope = dshContext.inject(['agents', 'tools', 'systemPrompt', 'attachments'], scoped => {
           const capability = createDshCapabilityRegistry(context.services.dshVersion!, 'host', scoped)
             .getProfile(scoped).capabilities.get('session.external-computer-use')
@@ -1166,6 +1186,11 @@ export function createCliAdaptersFeature(options: {
             throw Object.assign(new Error('The native Team identity is unavailable. Restore its Team profile and adapter before continuing.'), { code: 'TEAM_SERVICE_UNAVAILABLE' })
           }
           const externalTurn = readExternalTurn(messages)
+          const inboxInput = externalTurn ? [] : teamInputs.take(sessionId, messages)
+          if (adapterId !== 'dsh' && !inboxInput.length && onlyScheduleMessages(messages)) {
+            yield { type: 'finish', reason: { kind: 'stop' } }
+            return
+          }
           // Stale durable inbox controls must never become prompts for a newly
           // selected provider, or re-submit the previous human message.
           if (externalTurn && (!supportsBackgroundTurns(config.adapterId) || config.providerSessionId !== externalTurn.providerSessionId)) {
@@ -1174,7 +1199,7 @@ export function createCliAdaptersFeature(options: {
           }
           const turnInput: ReturnType<typeof extractTurnInput> = externalTurn
             ? { prompt: '', translationPrompt: '', untranslatedPrompt: '', translatePrompt: false, attachments: [], credentialCarriers: [], messages: [], priorMessages: [], stepContinuation: false }
-            : extractTurnInput(messages, context.services.dshContext, teamInputs.take(sessionId, messages))
+            : extractTurnInput(messages, context.services.dshContext, inboxInput)
 
           const credentialResolution = await resolveCredentialEnvironment(
             context.services.credentials,
@@ -1280,10 +1305,15 @@ export function createCliAdaptersFeature(options: {
           const crossHostPromptReminder = !externalTurn && !turnInput.stepContinuation
             ? externalPeerWorkspacePromptReminder(sessionId, config.adapterId)
             : undefined
+          // Keep Host notices intact, outside translation, slash commands and attachment parsing.
+          const scheduleChanges = !externalTurn && !turnInput.stepContinuation && effectiveUserPrompt.trim()
+            ? teamInputs.takeChanges(sessionId, messages).map(message => extractText(message.content))
+            : []
           const prompt = [
             shouldPrependRolePrompt ? formattedRoleInstructions : '',
             crossHostPromptReminder ?? '',
             formatCredentialUsageNotice(credentialResolution),
+            ...scheduleChanges,
             effectiveUserPrompt,
           ]
             .filter((part) => part.trim() !== '')
@@ -1461,6 +1491,7 @@ export function createCliAdaptersFeature(options: {
           }
           let releaseDelegation: (() => void) | undefined
           let releaseConnectors: (() => void) | undefined
+          let releaseSchedule: (() => void) | undefined
           let releaseCua: (() => void) | undefined
           try {
             if (isDelegation) checkDelegation()
@@ -1488,6 +1519,13 @@ export function createCliAdaptersFeature(options: {
                 console.warn('CodingNS connector discovery failed. Continuing without connectors.')
               }
             }
+            if (adapterId !== 'dsh' && schedule && storedConfig.origin !== 'subagent') {
+              try {
+                releaseSchedule = bridgeServer?.runtime.schedule?.bind(schedule, sessionId, adapterId, value?.tools, signal)
+              } catch {
+                console.warn('CodingNS schedule discovery failed. Continuing without schedule tools.')
+              }
+            }
             if (adapterId !== 'dsh' && computerUse) {
               try {
                 releaseCua = await bridgeServer?.runtime.cua?.bind(computerUse, sessionId, adapterId, value?.tools, signal)
@@ -1507,6 +1545,7 @@ export function createCliAdaptersFeature(options: {
           } finally {
             watcher?.dispose()
             releaseCua?.()
+            releaseSchedule?.()
             releaseConnectors?.()
             releaseDelegation?.()
           }
@@ -2652,10 +2691,10 @@ async function translatePreStepInput(
   nativeSession?: { readonly adapterId: string; readonly translationEnabled: boolean },
 ): Promise<readonly (CodingNsCliMessage | undefined)[] | undefined> {
   if (translation === undefined || !translation.enabled || sessionId.trim() === '') return undefined
-  if (messages.some(isTeamInputMessage)) {
+  if (messages.some(isInboxDelivery)) {
     const next: Array<CodingNsCliMessage | undefined> = []
     for (const message of messages) {
-      // Team protocol text keeps its sender and machine-owned body. Human
+      // Host deliveries keep their original framing and machine-owned body. Human
       // messages accepted at the same boundary still use submission recovery.
       try {
         const translated = isHumanUserMessage(message)
@@ -3096,8 +3135,11 @@ function extractTurnInput(
   /** True when the turn was triggered by a Host-injected segmented-step continuation notice. */
   readonly stepContinuation: boolean
 } {
-  if (acceptedPeerInput.some(isTeamInputMessage)) {
+  if (acceptedPeerInput.some(isInboxDelivery)) {
     const parts = acceptedPeerInput.map(message => {
+      // A scheduled instruction is already framed by DSH. Do not interpret embedded
+      // strings as interactive credential references, slash commands or attachments.
+      if (isScheduledDelivery(message)) return { prompt: extractText(message.content), attachments: [], credentialCarriers: [] }
       const part = extractMessageInput(message.content, dshContext)
       const translated = isHumanUserMessage(message) ? readInputTranslation(message.source) : undefined
       return translated ? { ...part, prompt: translatedInputText(message, translated.translated) } : part
@@ -3184,6 +3226,7 @@ function extractTurnInput(
 function findLatestHumanMessage(messages: readonly CodingNsCliMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
+    if (message && isScheduledDelivery(message)) return -1
     if (message !== undefined && isHumanUserMessage(message)) return index
   }
   return -1
@@ -3282,24 +3325,6 @@ function nativeTranslationContent(content: unknown, dshContext: CodingNsHostServ
     if (!isRecord(part) || part.type !== 'file') return true
     return resolveDshAttachmentPath(dshContext, 'file', isRecord(part.attachment) ? part.attachment : part) === undefined
   })
-}
-
-/** DSH 为工具分段注入的继续提示必须成为下一次 Provider 请求的 prompt。 */
-function isInjectedStepNotice(message: CodingNsCliMessage): boolean {
-  if (message.role !== 'user' || !isRecord(message.source)) return false
-  if (message.source.form !== 'notice') return false
-  // v4 continuations share DSH's model-selection source; only our own IDs
-  // identify a continuation, not an ordinary model-switch notification.
-  return message.source.kind === 'model-selection' && message.id?.startsWith('codingns-external-step-') === true
-    || message.source.kind === 'plugin' && message.source.plugin === 'codingns4dsh'
-}
-
-function isHumanUserMessage(message: CodingNsCliMessage): boolean {
-  if (message.role !== 'user') return false
-  // 旧测试和旧调用方没有 source，保留其兼容语义；有 source 时只接受真实用户消息。
-  if (message.source === undefined) return true
-  if (!isRecord(message.source)) return false
-  return message.source.kind === undefined || message.source.kind === 'user'
 }
 
 /** DSH 为当前用户消息生成的只读跨会话快照，允许进入外部 Agent 的当前 prompt。 */

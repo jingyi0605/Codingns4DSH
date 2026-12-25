@@ -578,7 +578,7 @@ function isAllowedSettingsPath(path: readonly string[]): boolean {
     return path.length === 2 && [
       'showAdapterLogo', 'showArchivedSessions', 'showWorkspaceHiding', 'hiddenWorkspaceIds',
       'showSubscriptionUsage', 'showQuickPhrases', 'showSkillQuickReference', 'optimizeSessionTitles', 'rememberConversationRightbarRatio',
-      'enableSessionDeletion', 'showDesktopRefreshButton', 'quickPhrases', 'quickPhrasesSeeded',
+      'enableSessionDeletion', 'showDesktopRefreshButton', 'unifySidebarScroll', 'quickPhrases', 'quickPhrasesSeeded',
     ].includes(path[1] ?? '')
   }
   if (path[0] === 'mobileAccess') {

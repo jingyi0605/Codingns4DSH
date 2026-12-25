@@ -19,6 +19,7 @@ import { createWorkspaceApprovalAdapter, supportsWorkspaceApproval } from './hos
 import { createSessionPromptAdapter, supportsSessionPromptAssembly } from './host/session-prompt-adapter.js'
 import { createSessionPerformanceAdapter, supportsSessionPerformance } from './host/session-performance-adapter.js'
 import { createConnectorAdapter } from './host/connector-adapter.js'
+import { createScheduleAdapter } from './host/schedule-adapter.js'
 import { createExternalComputerUseAdapter } from './host/computer-use-adapter.js'
 import { createSessionPerformancePresentation, supportsSessionPerformancePresentation } from './client/session-performance-adapter.js'
 import type { PresentationSlots } from './client/slot-presentation-mirror.js'
@@ -87,6 +88,9 @@ export function createDshCapabilityRegistry(
     const connectors = (ctx: unknown) => createConnectorAdapter(read(ctx, 'agents'), read(ctx, 'tools'), read(ctx, 'mcpManager'))
     add({ id: 'session-external-connectors-030', capability: 'session.external-connectors', supportedDsh: '>=0.3.0-rc.1', runtime, priority: 10, status: 'supported', introducedIn: '0.3.0-rc.1',
       detect: ctx => connectors(ctx) !== undefined, create: connectors })
+    const schedule = (ctx: unknown) => createScheduleAdapter(read(ctx, 'agents'), read(ctx, 'tools'), read(ctx, 'schedule'))
+    add({ id: 'session-external-schedule-030', capability: 'session.external-schedule', supportedDsh: '>=0.3.0-rc.1', runtime, priority: 10, status: 'supported', introducedIn: '0.3.0-rc.1',
+      detect: ctx => schedule(ctx) !== undefined, create: schedule })
     const computerUse = (ctx: unknown) => createExternalComputerUseAdapter(read(ctx, 'agents'), read(ctx, 'tools'), read(ctx, 'systemPrompt'), read(ctx, 'attachments'), ctx)
     add({ id: 'session-external-computer-use-030', capability: 'session.external-computer-use', supportedDsh: '>=0.3.0-rc.3', runtime, priority: 10, status: 'supported', introducedIn: '0.3.0-rc.3',
       detect: ctx => computerUse(ctx) !== undefined, create: computerUse })

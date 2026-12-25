@@ -158,6 +158,14 @@ Install and sign in to any supported agent with its own CLI or app, and DSH More
 
 ---
 
+### Native DSH schedules
+
+In a main conversation with the DSH tool bridge, try “Every Monday at 9 am, summarize my open tasks in this conversation.” You can also list, inspect, reschedule, pause, resume or delete tasks. The DSH automation page shows the schedule and delivery history. DSH handles timing and queuing and must be running to deliver a task.
+
+Choose **this conversation** to use its current agent. For a new conversation on the first run or on every run, DSH uses the workspace and preset for the new conversation. The external CLI binding stays with the original conversation.
+
+The host and the active preset decide which `schedule_*` tools are available. Delegated subagents cannot manage schedules. Schedule tools work independently of subagent management. For MiniMax, use the default ACP mode. Its explicit-effort exec mode has no tool bridge.
+
 ## Quick Start
 
 ### Requirements
