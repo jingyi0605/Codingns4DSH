@@ -148,17 +148,15 @@ test('workspace.pending-questions supports session.readonlyView().getState witho
   assert.equal(list?.[0]?.callId, 'c-1')
 })
 
-test('deprecated 0.2.2 routes remain usable on 0.2.2 while 0.3.0-rc.1 through 0.3.0-rc.5 select supported routes', () => {
+test('retired 0.2.2 browser entry route is unavailable while 0.3.0-rc.1 through 0.4.0-alpha.1 select supported routes', () => {
   const legacyBrowser = createDshCapabilityRegistry('0.2.2-rc.5', 'host', {
     connection: { authenticatedUrl: (url: string) => `${url}/?token=ok` },
   }).getProfile({
     connection: { authenticatedUrl: (url: string) => `${url}/?token=ok` },
   })
-  assert.equal(legacyBrowser.capabilities.get('web.browser-entry-url')?.routeId, 'web-browser-entry-connection-022')
-  assert.equal(legacyBrowser.capabilities.get('web.browser-entry-url')?.status, 'degraded')
-  assert.ok(legacyBrowser.diagnostics.some(d => d.capability === 'web.browser-entry-url' && d.code === 'CAPABILITY_DEPRECATED'))
+  assert.equal(legacyBrowser.capabilities.get('web.browser-entry-url')?.status, 'unavailable')
 
-  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5']) {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
     const modernBrowser = createDshCapabilityRegistry(version, 'host', {
       webServer: {},
       emit: () => undefined,

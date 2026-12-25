@@ -30,6 +30,27 @@ test('原生摘要 source 从 workspaceRegistry 和 sessionController 生成工�
   }])
 })
 
+test('DSH 0.4.0 workspaceRegistry 无实体 path 字段时通过 environments.mainDirectory 解析路径', async () => {
+  const source = createDshNativeSummarySource({
+    get(name: string) {
+      if (name !== 'workspaceRegistry') return undefined
+      return {
+        environments: { mainDirectory: (envId: string) => envId === 'env-a' ? '/Users/dev/env-main' : undefined },
+        list: () => [{ id: 'workspace-env', title: '多目录工作区', defaultEnvironmentId: 'env-a', sessionIds: [] }],
+      }
+    },
+  } as never, {
+    list: () => [],
+    async listRemote() { return [] },
+  })
+  assert.deepEqual(await source.load(), [{
+    workspaceId: 'workspace-env',
+    displayName: '多目录工作区',
+    path: '/Users/dev/env-main',
+    sessions: [],
+  }])
+})
+
 test('缺少稳定 DSH 服务时 source 明确降级而不是伪造空成功', async () => {
   const source = createDshNativeSummarySource({ get: () => undefined } as never, undefined)
   assert.equal(source.available, false)

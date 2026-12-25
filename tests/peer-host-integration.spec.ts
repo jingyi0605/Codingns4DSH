@@ -47,19 +47,19 @@ test('多 Host 集成 fixture 保持摘要隔离、单 Host 故障隔离和目�
 test('三版本 PeerHost fixture 通过集中式能力边界保持导航和中转降级语义', () => {
   const fixtures = [
     {
-      version: '0.2.2-alpha.2',
+      version: '0.3.0-rc.1',
       clientContext: { peerHostRemoteWebContextFallback: {} },
       nativeStatus: 'unavailable',
       fallbackStatus: 'ready',
     },
     {
-      version: '0.2.2-rc.5',
+      version: '0.3.0-rc.5',
       clientContext: { peerHostNativeNavigation: {} },
       nativeStatus: 'ready',
       fallbackStatus: 'unavailable',
     },
     {
-      version: '0.3.0-rc.1',
+      version: '0.4.0-alpha.1',
       clientContext: { peerHostNativeNavigation: {} },
       nativeStatus: 'ready',
       fallbackStatus: 'unavailable',

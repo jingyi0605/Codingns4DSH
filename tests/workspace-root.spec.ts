@@ -37,6 +37,28 @@ test('DSH Workspace 实体用 id 与 path getter 解析根目录', () => {
   assert.deepEqual(listWorkspaceRoots(context(registry)), ['/Users/dev/project'])
 })
 
+test('DSH 0.4.0 Workspace 实体通过 defaultEnvironmentId 与 environments.mainDirectory 解析主目录', () => {
+  const registry = {
+    environments: {
+      mainDirectory(envId: string) {
+        if (envId === 'env-1') return '/Users/dev/multi-a'
+        if (envId === 'env-2') return '  /Users/dev/multi-b  '
+        return undefined
+      },
+    },
+    get(id: string) {
+      return id === 'ws-env-1' ? { id: 'ws-env-1', defaultEnvironmentId: 'env-1' } : undefined
+    },
+    list: () => [
+      { id: 'ws-env-1', defaultEnvironmentId: 'env-1' },
+      { id: 'ws-env-2', defaultEnvironmentId: 'env-2' },
+    ],
+  }
+  assert.equal(resolveWorkspaceRoot(context(registry), 'ws-env-1'), '/Users/dev/multi-a')
+  assert.equal(resolveWorkspaceRoot(context(registry), 'ws-env-2'), '/Users/dev/multi-b')
+  assert.deepEqual(listWorkspaceRoots(context(registry)), ['/Users/dev/multi-a', '/Users/dev/multi-b'])
+})
+
 test('follow 视图用 workspaceId/key 与 cwd 解析根目录', () => {
   const registry = {
     list: () => [

@@ -38,8 +38,8 @@ const fullClientContext = {
   uiWorkspace: { clearMain: () => undefined },
 }
 
-test('0.2.2-rc.5 and 0.2.3-alpha.1 resolve session deletion capabilities when services are present and degrade when absent', () => {
-  for (const version of ['0.2.2-rc.5', '0.2.3-alpha.1', '0.3.0-rc.4', '0.3.0-rc.5']) {
+test('0.3.0-rc.1 through 0.4.0-alpha.1 resolve session deletion capabilities when services are present and degrade when absent', () => {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
     const readyHost = createDshCapabilityRegistry(version, 'host', fullHostContext).getProfile(fullHostContext)
     assert.equal(readyHost.capabilities.get('session.deletion.persistence-location')?.status, 'ready', version)
     assert.equal(readyHost.capabilities.get('session.deletion.immediate')?.status, 'ready', version)
@@ -89,9 +89,9 @@ test('historical DSH fixtures (0.1.5-rc.3, 0.1.6-alpha.2, 0.1.7-rc.2) mark sessi
 })
 
 test('missing session deletion capability disables only sessionDeletion feature without blocking other Host modules', async () => {
-  const profile = createDshCapabilityRegistry('0.2.3-alpha.1', 'host', {}).getProfile({})
+  const profile = createDshCapabilityRegistry('0.3.0-rc.1', 'host', {}).getProfile({})
   const rpc = new CodingNsRpcTable()
-  const registry = new FeatureRegistry<CodingNsHostServices>({ rpc, dshContext: {} as never, dshVersion: '0.2.3-alpha.1' }, profile)
+  const registry = new FeatureRegistry<CodingNsHostServices>({ rpc, dshContext: {} as never, dshVersion: '0.3.0-rc.1' }, profile)
   registry.registerMany([
     createSessionDeletionFeature({ replayOnStartup: false }),
     createTerminalProcessFeature(),

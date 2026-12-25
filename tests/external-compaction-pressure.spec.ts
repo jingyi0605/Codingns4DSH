@@ -20,8 +20,10 @@ class FixtureCompaction {
     this.calls.push([trigger, agent.session.requestHeader().config.provider, callSignal])
     return 'automatic'
   }
-  async compactPressure(_agent: unknown, proposed: ReturnType<typeof header>, callSignal: AbortSignal, requireBelowThreshold: boolean) {
-    this.calls.push(['switch', proposed.config.provider, callSignal, requireBelowThreshold])
+  async compactPressure(_agent: unknown, proposed: ReturnType<typeof header>, callSignal: AbortSignal, requireBelowThreshold: boolean, summaryPaused?: boolean) {
+    this.calls.push(summaryPaused === undefined
+      ? ['switch', proposed.config.provider, callSignal, requireBelowThreshold]
+      : ['switch', proposed.config.provider, callSignal, requireBelowThreshold, summaryPaused])
     return 'switch'
   }
   async compactNow() {
@@ -39,9 +41,9 @@ const castContext = (ctx: Context) => ctx as unknown as {
 test('automatic compaction guard is scoped to the tested Host version and requires lifecycle hooks', () => {
   assert.equal(supportsExternalCompactionPressure({}), false)
   const ctx = { get() {}, on() {} }
-  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0-rc.6']) {
+  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0-alpha.2']) {
     const capability = createDshCapabilityRegistry(version, 'host', ctx).getProfile(ctx).capabilities.get('session.external-compaction-pressure')
-    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.3.0-rc.6'].includes(version) ? 'unavailable' : 'ready', version)
+    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.4.0-alpha.2'].includes(version) ? 'unavailable' : 'ready', version)
   }
 })
 
@@ -65,23 +67,24 @@ test('root and isolated preset services skip only automatic external compaction 
   const stop = createExternalCompactionPressureAdapter(context).install(provider => enabled && ownsPi(provider))
   try {
     assert.equal(await waterfall('agent/pre-step', () => root.compactIfNeeded(agent, 'pressure', signal)), null)
+    assert.equal(await waterfall('agent/request-finish', () => preset.compactIfNeeded(agent, 'context-overflow', signal)), null)
     assert.equal(await waterfall('agent/request-error', () => preset.compactIfNeeded(agent, 'context-overflow', signal)), null)
     assert.deepEqual(root.calls, [])
     assert.deepEqual(preset.calls, [])
 
     persisted = native
     assert.equal(await waterfall('agent/pre-step', () => preset.compactIfNeeded(agent, 'pressure', signal)), 'automatic')
-    assert.equal(await waterfall('agent/request', () => preset.compactPressure(agent, header(external), signal, true)), null)
+    assert.equal(await waterfall('agent/request', () => preset.compactPressure(agent, header(external), signal, true, true)), null)
     assert.deepEqual(preset.calls, [['pressure', native, signal]])
-    assert.equal(await waterfall('agent/request-error', () => preset.compactIfNeeded(agent, 'context-overflow', signal)), 'automatic')
+    assert.equal(await waterfall('agent/request-finish', () => preset.compactIfNeeded(agent, 'context-overflow', signal)), 'automatic')
 
     // When switching back, the stored header is still external; the proposed
-    // native header must still get DSH's ordinary model-switch pressure check.
+    // native header must still get DSH's ordinary model-switch pressure check, preserving summaryPaused.
     persisted = external
     selected = native
-    assert.equal(await waterfall('agent/request', () => preset.compactPressure(agent, header(native), signal, true)), 'switch')
+    assert.equal(await waterfall('agent/request', () => preset.compactPressure(agent, header(native), signal, true, true)), 'switch')
     assert.equal(await preset.compactNow(), 'manual')
-    assert.deepEqual(preset.calls, [['pressure', native, signal], ['context-overflow', native, signal], ['switch', native, signal, true], ['manual']])
+    assert.deepEqual(preset.calls, [['pressure', native, signal], ['context-overflow', native, signal], ['switch', native, signal, true, true], ['manual']])
     assert.equal(getMethodDescriptor(preset, 'compactNow'), undefined)
 
     persisted = native

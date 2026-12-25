@@ -18,14 +18,12 @@ function resolveEntry(version: string, context: unknown) {
     .capabilities.get('web.browser-entry-url')
 }
 
-test('browser entry URL selects the native interface of each supported DSH line', () => {
+test('browser entry URL selects the native event route and retires the old 0.2.2 route', () => {
   const connection = {
     suffix: '/?token=fixture',
     authenticatedUrl(url: string) { return `${url}${this.suffix}` },
   }
-  const old = resolveEntry('0.2.2-rc.5', { connection })
-  assert.equal(old?.routeId, 'web-browser-entry-connection-022')
-  assert.equal((old?.value as BrowserEntryUrl)(base), `${base}${connection.suffix}`)
+  assert.equal(resolveEntry('0.2.2-rc.5', { connection })?.status, 'unavailable')
   assert.equal(resolveEntry('0.2.1-rc.5', { connection })?.status, 'unavailable')
 
   const webServer = {}
@@ -39,10 +37,10 @@ test('browser entry URL selects the native interface of each supported DSH line'
       entries.push({ label: 'dsh web', open: true, url: `${url}/?token=fixture` })
     },
   }
-  const route = resolveEntry('0.2.3-alpha.1', context)
+  const route = resolveEntry('0.3.0-rc.1', context)
   assert.equal(route?.routeId, 'web-browser-entry-event-023')
   assert.equal((route?.value as BrowserEntryUrl)(base), `${base}/?token=fixture`)
-  const noToken = resolveEntry('0.2.3-alpha.1', { webServer, emit() {} })
+  const noToken = resolveEntry('0.3.0-rc.1', { webServer, emit() {} })
   assert.equal((noToken?.value as BrowserEntryUrl)(base), undefined)
 })
 

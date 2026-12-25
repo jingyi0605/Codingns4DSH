@@ -216,17 +216,18 @@ test('不兼容 DSH 版本给出稳定错误码', () => {
   assert.equal(isDshVersionCompatible('0.2.1-rc.2'), false)
   assert.equal(isDshVersionCompatible('0.2.1-rc.3'), false)
   assert.equal(isDshVersionCompatible('0.2.2-alpha.1'), false)
-  assert.equal(isDshVersionCompatible('0.2.2-alpha.2'), true)
-  assert.equal(isDshVersionCompatible('0.2.2-rc.5'), true)
-  assert.equal(isDshVersionCompatible('0.2.2'), true)
-  assert.equal(isDshVersionCompatible('0.2.3-alpha.4'), true)
-  assert.equal(isDshVersionCompatible('0.3.0-alpha.1'), true)
+  assert.equal(isDshVersionCompatible('0.2.2-alpha.2'), false)
+  assert.equal(isDshVersionCompatible('0.2.2-rc.5'), false)
+  assert.equal(isDshVersionCompatible('0.2.2'), false)
+  assert.equal(isDshVersionCompatible('0.2.3-alpha.4'), false)
+  assert.equal(isDshVersionCompatible('0.3.0-alpha.1'), false)
   assert.equal(isDshVersionCompatible('0.3.0-rc.1'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.2'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.3'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.4'), true)
   assert.equal(isDshVersionCompatible('0.3.0-rc.5'), true)
-  for (const version of ['0.3.0-rc.6', '0.3.0', '0.4.0-alpha.1', '1.0.0']) {
+  assert.equal(isDshVersionCompatible('0.4.0-alpha.1'), true)
+  for (const version of ['0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0', '1.0.0']) {
     assert.equal(isDshVersionCompatible(version), true, version)
     assert.doesNotThrow(() => assertSupportedDshVersion(version), version)
     assert.equal(isDshVersionNewerThanTested(version), true, version)
@@ -247,7 +248,7 @@ test('不兼容 DSH 版本给出稳定错误码', () => {
 
 test('缺少注入时的回退版本取自兼容范围下界且始终在范围内', () => {
   const fallback = minimumSupportedDshVersion()
-  assert.equal(fallback, '0.2.2-alpha.2')
+  assert.equal(fallback, '0.3.0-rc.1')
   // 回退值必须能通过同一套门禁：它一旦落在范围外，缺注入的页面就会被
   // 误报为“不支持的 DSH 版本”，而真实原因只是启动页没有注入。
   assert.doesNotThrow(() => assertSupportedDshVersion(fallback))

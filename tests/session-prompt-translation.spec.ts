@@ -29,7 +29,7 @@ function fixture(translateText = (text: string) => text.replaceAll(original, 'Tr
         yield { type: 'finish', reason: { kind: failure ? 'max-tokens' : 'stop' } }
       })()
     },
-  } }, '0.2.2-alpha.2')!
+  } }, '0.3.0-rc.1')!
   service.configure({ ...DEFAULT_SESSION_TRANSLATION_SETTINGS, nativeEnabled: true })
   service.activate()
   const recovery = createSessionTranslationRecovery(service, () => ({ adapterId: 'dsh', translationEnabled: enabled }))
@@ -422,10 +422,11 @@ test('real DSH assembly accepts translated copies, enforces complete sections, a
   const f = fixture(); t.after(() => f.dispose())
   const ctx = new Context()
   const prompts = new SystemPrompt(ctx, {
-    includeHarnessIdentity: false,
-    includeRuntimeContext: true,
+    includeHarnessIdentity: { get: () => false },
+    includeRuntimeContext: { get: () => true },
     personaPrefix: { get: () => '' },
     personaSuffix: { get: () => '' },
+    toolOrder: { get: () => undefined },
   } as never)
   prompts.section({ name: 'test', order: 0, text: original })
   const schema = { name: 'test', description: original, parameters: { type: 'object' } }

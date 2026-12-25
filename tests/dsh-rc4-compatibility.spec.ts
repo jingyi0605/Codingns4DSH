@@ -12,7 +12,7 @@ test('rc.3 and rc.4 retain shared LLM/settings routes and old hosts degrade by s
     settings: { describe() {}, mutate() {}, configure() {} },
     llm: { listProviders() { return [] }, async listModels() { return [] }, async *stream() {} },
   }
-  for (const version of ['0.2.2-alpha.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.3-alpha.1']) {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
     const profile = createDshCapabilityRegistry(version, 'host', context).resolve(context)
     assert.equal(profile.capabilities.get('llm.text')?.routeId, 'llm-text-021', version)
     assert.equal(profile.capabilities.get('settings.store')?.routeId, 'settings-forms-020', version)
@@ -38,7 +38,7 @@ for (const throws of [false, true]) {
         yield { type: 'finish', reason: { kind: 'error', failure } }
       },
     } }
-    const adapter = createNativeLlmTextAdapter(context, '0.2.2-rc.4')!
+    const adapter = createNativeLlmTextAdapter(context, '0.3.0-rc.1')!
     const previews: string[] = []
     await assert.rejects(adapter.reply(model, '', [], new AbortController().signal, text => previews.push(text)), error => {
       assert.equal((error as { failure: typeof failure }).failure.code, 'CONTENT_REFUSED')

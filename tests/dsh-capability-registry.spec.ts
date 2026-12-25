@@ -83,7 +83,7 @@ test('newer hosts retain shared capabilities when structural probes succeed', ()
   const context = {
     settings: { describe() {}, mutate() {}, configure() {} },
   }
-  for (const version of ['0.2.2-rc.5', '0.3.0-alpha.1', '1.0.0']) {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-alpha.1', '1.0.0']) {
     const profile = createDshCapabilityRegistry(version, 'host', context).getProfile(context)
     assert.equal(profile.capabilities.get('settings.store')?.status, 'ready', version)
   }
@@ -180,8 +180,8 @@ test('0.1.x 已退休版本不再解析集中式设置与 PeerHost 路由并给�
   }
 })
 
-test('PeerHost 在 0.2.2 与当前测试版本区分原生导航、Remote Web Context 和 Relay', () => {
-  for (const version of [minimumVersion, '0.2.2-rc.5', SUPPORTED_DSH_VERSION] as const) {
+test('PeerHost 在兼容下界与当前测试版本区分原生导航、Remote Web Context 和 Relay', () => {
+  for (const version of [minimumVersion, '0.3.0-rc.5', SUPPORTED_DSH_VERSION] as const) {
     const hostContext = {
       peerHostStore: {},
       peerHostHandshake: {},
@@ -246,20 +246,18 @@ test('0.2 世代 Host fixture 按服务形状解析到 020 路由', () => {
     ['web.index-inject', 'index-inject-rows-020'],
     ['web.index-tap', 'index-tap-020'],
   ] as const
-  for (const dshVersion of [minimumVersion, '0.2.2-rc.5', SUPPORTED_DSH_VERSION, '0.3.0-alpha.1', '1.0.0']) {
+  for (const dshVersion of [minimumVersion, '0.3.0-rc.5', SUPPORTED_DSH_VERSION, '1.0.0']) {
     const profile = createDshCapabilityRegistry(dshVersion, 'host', context).getProfile(context)
     for (const [capability, routeId] of expectations) {
       const resolution = profile.capabilities.get(capability)
       assert.equal(resolution?.routeId, routeId, `${dshVersion} ${capability}`)
       assert.equal(resolution?.status, 'ready', `${dshVersion} ${capability}`)
     }
-    // 原生子代理启动入口按世代换代，但对外仍是同一个 `subagent.continuable` 能力。
     const subagent = profile.capabilities.get('subagent.continuable')
-    const legacy022 = dshVersion === minimumVersion
-    assert.equal(subagent?.status, legacy022 ? 'degraded' : 'ready', `${dshVersion} subagent.continuable`)
+    assert.equal(subagent?.status, 'ready', `${dshVersion} subagent.continuable`)
     assert.equal(
       subagent?.routeId,
-      legacy022 ? 'subagent-activation-021' : 'subagent-activation-tree-022',
+      'subagent-activation-tree-022',
       `${dshVersion} subagent.continuable`,
     )
   }
@@ -271,14 +269,13 @@ test('原生子代理启动入口按 DSH 世代切换路由', () => {
   const resolve = (dshVersion: string, context: unknown): { routeId?: string; status?: string } | undefined =>
     createDshCapabilityRegistry(dshVersion, 'host', context).getProfile(context).capabilities.get('subagent.continuable')
 
-  // 0.2.2-alpha.2..0.2.2-rc.1 保留已弃用嵌套 Activation 路由以兼容 0.2.2；旧入口 startContinuable 已不可用。
+  // subagent-activation-021 已在 0.4.0 清理；旧入口与缺 namesOf/rootOf 的宿主均不可用。
   for (const version of ['0.2.2-alpha.2', '0.2.2-rc.1']) {
-    assert.equal(resolve(version, activationContext)?.routeId, 'subagent-activation-021', version)
-    assert.equal(resolve(version, activationContext)?.status, 'degraded', version)
+    assert.equal(resolve(version, activationContext)?.status, 'unavailable', version)
     assert.equal(resolve(version, legacyContext)?.status, 'unavailable', version)
   }
   const treeContext = { subagents: { ...activationContext.subagents, namesOf() {}, rootOf() {} } }
-  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5']) {
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
     assert.equal(resolve(version, treeContext)?.routeId, 'subagent-activation-tree-022', version)
     assert.equal(resolve(version, treeContext)?.status, 'ready', version)
     assert.equal(resolve(version, activationContext)?.status, 'unavailable', version)

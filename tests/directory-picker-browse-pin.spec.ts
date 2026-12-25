@@ -221,7 +221,7 @@ test('客户端桥接器在 DSH <=0.2.3-alpha.3（无 directory.browser.web Fact
   stop()
 })
 
-test('客户端桥接器在 DSH >=0.2.3-alpha.4 检测到 directory.browser.web 后挂载统一 Factory 与三个插槽', () => {
+test('客户端桥接器在 DSH >=0.2.3-alpha.4 检测到 directory.browser.web 后挂载统一 Factory 与四个插槽', () => {
   const { slots, factories, slotRegistrations } = makeSlotsFixture()
   const stop = installDirectoryPickerBrowseBridge(slots)
   assert.equal(factories.has('directory.browser'), false)
@@ -232,6 +232,7 @@ test('客户端桥接器在 DSH >=0.2.3-alpha.4 检测到 directory.browser.web 
   assert.deepEqual([...slotRegistrations.keys()].sort(), [
     'conversation.hero.workspace.directoryFlow',
     'sidebar.workspaces.directoryFlow',
+    'workspace.dialogs.directoryFlow',
     'workspace.picker.directoryFlow',
   ])
 
@@ -311,6 +312,6 @@ test('真实 SlotRegistry 形状下，官方浏览面已就绪时桥接器立即
   slots.registerFactory({ name: 'directory.browser.web', scope: 'root' }, () => 'web')
   const stop = installDirectoryPickerBrowseBridge(slots)
   assert.equal(factories.has('directory.browser'), true)
-  assert.equal(slotRegistrations.size, 3)
+  assert.equal(slotRegistrations.size, 4)
   stop()
 })

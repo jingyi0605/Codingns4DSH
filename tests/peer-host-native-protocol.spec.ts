@@ -48,8 +48,10 @@ test('新建会话尚未进入聚合 Registry 时，按作用域改写临时虚�
 
 test('DSH 原生 Workspace/Session Remote 方法使用正式命名空间', () => {
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/archiveAllSessions'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/checkResources'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/follow'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/insertBefore'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('workspace/updateEnvironment'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('models/catalog'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('models/initializeDefaultModel'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('desktopFiles/applications'))

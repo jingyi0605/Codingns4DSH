@@ -303,16 +303,18 @@ test('Antigravity IsDaemon and Codex exec_command background sessions track foll
   assert.equal(codexJob.exitCode, 1)
 })
 
-test('session.panel-activities capability resolves across 0.3.0-rc.1, 0.2.3-alpha.4, and older 0.2.2', () => {
+test('session.panel-activities capability resolves on 0.3.0-rc.1..0.4.0-alpha.1 and retires 0.2.3 legacy route', () => {
   const registered: unknown[] = []
   const ctx030 = {
     get: (name: string) => name === 'sessionPanelActivities'
       ? { register: (activity: unknown) => { registered.push(activity); return () => undefined } }
       : undefined,
   }
-  const profile030 = createDshCapabilityRegistry('0.3.0-rc.1', 'client', ctx030).getProfile(ctx030)
-  assert.equal(profile030.capabilities.get('session.panel-activities')?.status, 'ready')
-  assert.equal(profile030.capabilities.get('session.panel-activities')?.routeId, 'session-panel-activities-030')
+  for (const version of ['0.3.0-rc.1', '0.4.0-alpha.1']) {
+    const profile = createDshCapabilityRegistry(version, 'client', ctx030).getProfile(ctx030)
+    assert.equal(profile.capabilities.get('session.panel-activities')?.status, 'ready', version)
+    assert.equal(profile.capabilities.get('session.panel-activities')?.routeId, 'session-panel-activities-030', version)
+  }
 
   const ctx023 = {
     get: (name: string) => name === 'sessionActivities'
@@ -320,8 +322,7 @@ test('session.panel-activities capability resolves across 0.3.0-rc.1, 0.2.3-alph
       : undefined,
   }
   const profile023 = createDshCapabilityRegistry('0.2.3-alpha.4', 'client', ctx023).getProfile(ctx023)
-  assert.equal(profile023.capabilities.get('session.panel-activities')?.status, 'degraded')
-  assert.equal(profile023.capabilities.get('session.panel-activities')?.routeId, 'session-panel-activities-023')
+  assert.equal(profile023.capabilities.get('session.panel-activities')?.status, 'unavailable')
 
   const ctx022 = { get: () => undefined }
   const profile022 = createDshCapabilityRegistry('0.2.2-alpha.2', 'client', ctx022).getProfile(ctx022)
