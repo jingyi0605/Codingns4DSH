@@ -161,7 +161,7 @@ Install and sign in to any supported agent with its own CLI or app, and DSH More
 ## Quick Start
 
 ### Requirements
-- **DSH**: `>=0.2.2-alpha.2` (verified on `0.3.0-rc.5`)
+- **DSH**: `>=0.3.0-rc.1` (verified on `0.4.0-alpha.1`)
 - **Runtime**: Node.js `>=24.9`, `pnpm`
 - **Optional**: `tmux` (persistent terminals on macOS/Linux), Docker (local Cloud Computer)
 
@@ -246,7 +246,7 @@ Core features are on by default. Turn the rest on individually in **Settings →
 <details>
 <summary><b>Compatibility, Release Verification & Troubleshooting</b></summary>
 
-- **Current release**: `@jingyi0605/dsh-more-agents@0.3.0-rc.7` (DSH `>=0.2.2-alpha.2`; verified on `0.2.2-rc.5` and `0.3.0-rc.5` in isolated macOS Stage0 profiles; newer DSH versions warn without blocking. See [Stage0 verification notes](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)).
+- **Current release**: `@jingyi0605/dsh-more-agents@0.3.0-rc.7` (DSH `>=0.3.0-rc.1`; verified on `0.3.0-rc.5` and `0.4.0-alpha.1` in isolated macOS Stage0 profiles; newer DSH versions warn without blocking. See [Stage0 verification notes](docs/开发记录/20261122-DSH-0.2.3临时Stage0验收.md)).
 - **Installation fails**: Check DSH, Node.js (`>=24.9`), and pnpm versions; create separate profiles from the `web` template.
 - **Agent not detected**: Ensure the agent CLI is installed, signed in, and on `PATH` for the DSH Host process.
 - **Terminal not persistent**: Enable *Terminal enhancement*, install `tmux` (macOS/Linux), and restart DSH.
