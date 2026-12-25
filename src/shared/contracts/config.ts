@@ -221,6 +221,8 @@ export interface WorkspaceSessionEnhancementSettings {
   enableSessionDeletion: boolean
   /** 是否在 Desktop 应用左上角的收起侧边栏按钮旁显示页面刷新按钮；浏览器里不显示。 */
   showDesktopRefreshButton: boolean
+  /** 是否在桌面展开态把左侧栏顶部面板与工作区列表合并为同一条滚动条，并吸顶工作区标题。 */
+  unifySidebarScroll: boolean
   /** 插件本地保存的快捷会话条目。 */
   quickPhrases: QuickPhrase[]
   /** 内置快捷会话是否已经完成首次初始化；仅用于兼容旧配置。 */
@@ -563,6 +565,7 @@ export const DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS: WorkspaceSessionEnh
   rememberConversationRightbarRatio: false,
   enableSessionDeletion: false,
   showDesktopRefreshButton: true,
+  unifySidebarScroll: false,
   quickPhrases: DEFAULT_QUICK_PHRASES.map((phrase) => ({ ...phrase })),
   quickPhrasesSeeded: true,
 }
