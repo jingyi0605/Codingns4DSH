@@ -100,15 +100,10 @@ export function supportsSessionPanelActivities(context: unknown): boolean {
   return hasCordisInject(context) && isNativeSlots(readService(context, 'slots'))
 }
 
-/** Detect DSH 0.2.3-alpha.x legacy `sessionActivities` service name. */
-export function supportsLegacySessionActivities(context: unknown): boolean {
-  return isActivityHub(readService(context, 'sessionActivities'))
-}
-
 export function createSessionPanelActivitiesAdapter(
   context: unknown,
-  serviceName: 'sessionPanelActivities' | 'sessionActivities' = 'sessionPanelActivities',
 ): DshSessionPanelActivitiesAdapter {
+  const serviceName = 'sessionPanelActivities'
   return {
     register(activity, activitySlots) {
       const disposers: Array<() => void> = []

@@ -26,7 +26,7 @@ export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('session.prompt-assembly', 'session-prompt-assembly-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/session-prompt-adapter.ts', 'host/features/session-prompt-translation.ts', 'host/cli-adapters/feature.ts']),
   route('session.external-model-selection', 'session-external-model-selection-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/session-model-selection-adapter.ts', 'host/cli-adapters/feature.ts']),
   route('session.external-compaction', 'session-external-compaction-021', 'host', '>=0.2.1-rc.5', 'supported', ['dsh-capabilities/host/session-compaction-adapter.ts', 'host/cli-adapters/feature.ts']),
-  route('session.external-compaction-pressure', 'session-external-compaction-pressure-basic', 'host', '>=0.2.2-alpha.2 <=0.3.0-rc.5', 'supported', ['dsh-capabilities/host/external-compaction-pressure-adapter.ts', 'host/cli-adapters/feature.ts']),
+  route('session.external-compaction-pressure', 'session-external-compaction-pressure-basic', 'host', '>=0.2.2-alpha.2 <=0.4.0-alpha.1', 'supported', ['dsh-capabilities/host/external-compaction-pressure-adapter.ts', 'host/cli-adapters/feature.ts']),
   route('session.activation', 'session-activation-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/session-activation-adapter.ts', 'host/native-session-bridge.ts']),
   route('workspace.session-control', 'workspace-session-control-020', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/workspace-session-control-adapter.ts', 'host/workspace-mcp/tools.ts']),
   route('workspace.pending-questions', 'workspace-pending-questions-020', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/workspace-pending-questions-adapter.ts', 'host/workspace-mcp/tools.ts']),
@@ -34,9 +34,7 @@ export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('conversation.message-presentation', 'message-presentation-021', 'client', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/client/message-presentation-adapter.ts', 'client/session-translation-chat.ts']),
   route('conversation.user-text', 'conversation-user-text-022', 'client', '>=0.2.2-alpha.2', 'supported', ['dsh-capabilities/client/user-text-adapter.ts', 'client/delegation-card.ts']),
   route('session.panel-activities', 'session-panel-activities-030', 'client', '>=0.3.0-alpha.1', 'supported', ['dsh-capabilities/client/session-panel-activities-adapter.ts', 'client/external-terminal-jobs.ts', 'client/features/cli-adapters.ts']),
-  route('session.panel-activities', 'session-panel-activities-023', 'client', '>=0.2.3-alpha.1 <=0.2.3-alpha.4', 'deprecated', ['dsh-capabilities/client/session-panel-activities-adapter.ts', 'client/external-terminal-jobs.ts', 'client/features/cli-adapters.ts'], 'session.panel-activities', '0.4.0-0'),
   route('connection.peer', 'connection.peer-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/connection-peer-adapter.ts', 'host/rpc.ts', 'host/modules/peer-host/peer-host-native-dispatch.ts']),
-  route('web.browser-entry-url', 'web-browser-entry-connection-022', 'host', '>=0.2.2-alpha.2 <=0.2.2', 'deprecated', ['host/index.ts'], 'web.browser-entry-url', '0.4.0-0'),
   route('web.browser-entry-url', 'web-browser-entry-event-023', 'host', '>=0.2.3-alpha.1', 'supported', ['host/index.ts']),
   route('connection.uplink', 'connection.uplink-021', 'host', '>=0.2.1-alpha.3', 'supported', ['dsh-capabilities/host/native-dispatch-adapter.ts', 'host/modules/peer-host/peer-host-native-dispatch.ts']),
   route('session.title', 'session-title-020', 'host', DSH_COMPATIBILITY, 'supported', ['dsh-capabilities/host/session-title-adapter.ts', 'host/features/session-title-optimization.ts']),
@@ -54,8 +52,7 @@ export const DSH_CAPABILITY_MATRIX: readonly DshCapabilityMatrixRoute[] = [
   route('typert.context', 'typert-context-registry-020', 'host', DSH_COMPATIBILITY, 'supported', ['typert.host.ts', 'host/terminal/terminal-controller.ts']),
   route('typert.stream', 'typert-remote-stream-020', 'host', DSH_COMPATIBILITY, 'supported', ['typert.host.ts', 'typert.remote-client.ts']),
   route('session.format-v4', 'session-format-v4', 'host', DSH_COMPATIBILITY, 'supported', ['host/native-session-bridge.ts', 'host/session-migration-repair.ts']),
-  // 启动参数的嵌套/顶层差异由能力边界归一化，业务侧保留稳定调用入口。
-  route('subagent.continuable', 'subagent-activation-021', 'host', '>=0.2.2-alpha.2 <=0.2.2-rc.1', 'deprecated', ['dsh-capabilities/host/subagent-activation-adapter.ts', 'host/cli-adapters/native-team-subagent.ts', 'host/cli-adapters/native-subagent-dispatch.ts'], 'subagent.continuable', '0.4.0-0'),
+  // 命名子代理树契约自 0.2.2-rc.2 起稳定，业务侧通过能力边界调用。
   route('subagent.continuable', 'subagent-activation-tree-022', 'host', '>=0.2.2-rc.2', 'supported', ['dsh-capabilities/host/subagent-activation-adapter.ts', 'host/cli-adapters/native-team-subagent.ts', 'host/cli-adapters/native-subagent-dispatch.ts']),
   route('agent-team.native', 'agent-team-native-020', 'host', DSH_COMPATIBILITY, 'supported', ['host/cli-adapters/feature.ts', 'host/cli-adapters/native-team-proxy.ts']),
   route('agent-team.external-member', 'agent-team-external-member-021', 'host', '>=0.2.1-alpha.2', 'supported', ['host/cli-adapters/feature.ts', 'host/cli-bridge/team-dispatch.ts']),

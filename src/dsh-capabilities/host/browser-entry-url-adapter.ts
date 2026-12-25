@@ -26,7 +26,3 @@ export function createBrowserEntryUrl(context: unknown): BrowserEntryUrl {
       : undefined
   }
 }
-
-export function createLegacyBrowserEntryUrl(connection: unknown): BrowserEntryUrl {
-  return (connection as { authenticatedUrl(baseUrl: string): string }).authenticatedUrl.bind(connection)
-}
