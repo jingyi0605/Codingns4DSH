@@ -1,4 +1,4 @@
-import { DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS, normalizeSubscriptionUsageSettings } from '../../shared/contracts/config.js'
+import { DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS, normalizeMobileAccessSettings, normalizeSubscriptionUsageSettings } from '../../shared/contracts/config.js'
 import { parseVirtualSessionId } from '../../shared/contracts/peer-host.js'
 import { debugWarn } from '../../shared/debug.js'
 import { callCodingNsRpcResult } from '../rpc-call.js'
@@ -31,6 +31,7 @@ import { registerSkillCommand } from '../skill-command.js'
 import { startSkillReferenceDom, type SkillReferenceDomController } from '../skill-reference-dom.js'
 import { startDesktopRefreshButton, type DesktopRefreshButtonController } from '../desktop-refresh-button.js'
 import { startWorkspaceSessionCleanupDom, type WorkspaceSessionCleanupDomController } from '../workspace-session-cleanup-dom.js'
+import { startWorkspaceSidebarUnifiedScrollDom, type WorkspaceSidebarUnifiedScrollDomController } from '../workspace-sidebar-unified-scroll-dom.js'
 
 /** descriptor 的 label/description 只是词典缺失时的兜底，取内置中文词典。 */
 const fallbackT = resolveCodingNsTranslator()
@@ -77,8 +78,10 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
     let sessionDeletionHandle: SessionDeletionControllerHandle | undefined
     let desktopRefreshButton: DesktopRefreshButtonController | undefined
     let sessionCleanupDom: WorkspaceSessionCleanupDomController | undefined
+    let unifiedSidebarScrollDom: WorkspaceSidebarUnifiedScrollDomController | undefined
     let lastSubscriptionUsageSignature: string | null = null
     let lastAgentRolesEnabled: boolean | undefined
+    let lastMobileViewportMaxPx: number | undefined
 
     const disableLogo = (): void => {
       generation += 1
@@ -234,6 +237,20 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       sessionCleanupDom?.dispose()
       sessionCleanupDom = undefined
     }
+    const readMobileViewportMaxPx = (): number => (
+      normalizeMobileAccessSettings(context.services.settings.getSnapshot().value?.mobileAccess).mobileViewportMaxPx
+    )
+    const enableUnifiedSidebarScroll = (): void => {
+      if (unifiedSidebarScrollDom === undefined) {
+        unifiedSidebarScrollDom = startWorkspaceSidebarUnifiedScrollDom({
+          mobileViewportMaxPx: readMobileViewportMaxPx,
+        })
+      }
+    }
+    const disableUnifiedSidebarScroll = (): void => {
+      unifiedSidebarScrollDom?.dispose()
+      unifiedSidebarScrollDom = undefined
+    }
     const disposeAll = (): void => {
       disableLogo()
       archiveDom?.dispose()
@@ -246,6 +263,7 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
       disableSessionDeletion()
       disableDesktopRefreshButton()
       disableSessionCleanupToolbar()
+      disableUnifiedSidebarScroll()
     }
     const enableLogo = (): void => {
       if (logoDom !== undefined) return
@@ -357,6 +375,18 @@ export const workspaceSessionEnhancementFeature: CodingNsClientFeatureModule = {
         ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.showDesktopRefreshButton
       if (showDesktopRefreshButton) enableDesktopRefreshButton()
       else disableDesktopRefreshButton()
+      const unifySidebarScroll = workspaceSettings?.unifySidebarScroll
+        ?? DEFAULT_WORKSPACE_SESSION_ENHANCEMENT_SETTINGS.unifySidebarScroll
+      const mobileViewportMaxPx = readMobileViewportMaxPx()
+      if (unifySidebarScroll) {
+        enableUnifiedSidebarScroll()
+        if (lastMobileViewportMaxPx !== undefined && lastMobileViewportMaxPx !== mobileViewportMaxPx) {
+          unifiedSidebarScrollDom?.refresh()
+        }
+      } else {
+        disableUnifiedSidebarScroll()
+      }
+      lastMobileViewportMaxPx = mobileViewportMaxPx
       enableSessionCleanupToolbar()
       // 用量查询间隔变更后立即重挂 slot，让新间隔马上生效，而不是等下一次开关切换。
       const subscriptionUsageSignature = JSON.stringify(context.services.settings.getSnapshot().value?.subscriptionUsage ?? null)
