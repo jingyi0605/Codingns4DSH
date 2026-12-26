@@ -364,3 +364,72 @@ test('skips search-index reconciliation when SQLite index is disabled or unopene
   assert.deepEqual(reconciled.completed, ['search-index'])
   assert.equal(searchCalls, 2)
 })
+
+test('reconciles standalone ctx.sessionSearch index on DSH >=0.4.0-alpha.2 and skips when disabled', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'codingns-sd-session-search-'))
+  cleanups.push(base)
+  const persistence = {
+    root: base,
+    async stat() { return undefined },
+    async list() { return [] },
+    async open() { return { async close() {} } },
+    async create() { return { async close() {} } },
+  }
+
+  let calls = 0
+  const evicted = await executeDerivedCleanup({
+    sessionId: 'session-gone',
+    items: ['search-index'],
+    persistence,
+    dshContext: {
+      sessions: { get: () => undefined },
+      sessionSearch: {
+        capabilities: () => ({ enabled: true }),
+        async searchSession(query: { sessionId: string; query: string; limit?: number }) {
+          calls += 1
+          assert.equal(query.sessionId, 'session-gone')
+          throw Object.assign(new Error('not stored'), { code: 'SESSION_SEARCH_SESSION_NOT_FOUND' })
+        },
+      },
+    },
+  })
+  assert.deepEqual(evicted.completed, ['search-index'])
+  assert.deepEqual(evicted.pending, [])
+  assert.equal(calls, 1)
+
+  const stale = await executeDerivedCleanup({
+    sessionId: 'session-still-indexed',
+    items: ['search-index'],
+    persistence,
+    dshContext: {
+      sessions: { get: () => undefined },
+      sessionSearch: {
+        capabilities: () => ({ enabled: true }),
+        async searchSession() {
+          return { sessionId: 'session-still-indexed', items: [], hasMore: false, complete: true }
+        },
+      },
+    },
+  })
+  assert.deepEqual(stale.completed, [])
+  assert.deepEqual(stale.pending, ['search-index'])
+
+  let disabledCalls = 0
+  const disabled = await executeDerivedCleanup({
+    sessionId: 'session-gone',
+    items: ['search-index'],
+    persistence,
+    dshContext: {
+      sessions: { get: () => undefined },
+      sessionSearch: {
+        capabilities: () => ({ enabled: false }),
+        async searchSession() {
+          disabledCalls += 1
+          throw new Error('must not query disabled sessionSearch')
+        },
+      },
+    },
+  })
+  assert.deepEqual(disabled.completed, ['search-index'])
+  assert.equal(disabledCalls, 0)
+})

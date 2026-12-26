@@ -62,9 +62,9 @@ test('Host warns for a newer DSH version without rejecting activation', async ()
   const originalWarn = console.warn
   const warnings: string[] = []
   try {
-    process.env.DSH_RUNTIME_VERSION = '0.4.0-alpha.2'
+    process.env.DSH_RUNTIME_VERSION = '0.4.0-rc.2'
     console.warn = (...values: unknown[]) => { warnings.push(values.join(' ')) }
-    assert.equal(await detectRuntimeDshVersion(), '0.4.0-alpha.2')
+    assert.equal(await detectRuntimeDshVersion(), '0.4.0-rc.2')
     assert.ok(warnings.some(value => value.includes('newer than the latest tested version')))
     assert.ok(warnings.some(value => value.includes(SUPPORTED_DSH_VERSION)))
   } finally {

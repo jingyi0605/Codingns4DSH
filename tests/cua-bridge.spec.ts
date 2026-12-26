@@ -157,6 +157,50 @@ test('external computer use capability requires DSH >=0.3.0-rc.3 and runtime ser
   assert.equal(resolve('0.3.0-rc.3', context).capability?.status, 'ready')
   assert.equal(resolve('0.3.0-rc.4', context).capability?.status, 'ready')
   assert.equal(resolve('0.3.0-rc.5', context).capability?.status, 'ready')
+  assert.equal(resolve('0.4.0-alpha.3', context).capability?.status, 'ready')
+  assert.equal(resolve('0.4.0-rc.1', context).capability?.status, 'ready')
+})
+
+test('external computer use resolves progressive-disclosure API reference from runtime computer-use skill on DSH >=0.4.0-alpha.2', async () => {
+  const stub = 'Use cua_run_code (with preinstalled global cua) to observe and operate native applications. The cua API reference and platform rules are NOT in this prompt; before calling cua_run_code, you MUST call skill({ name: "computer-use" }) to load them.'
+  const skillCalls: { name: string; scope: unknown }[] = []
+  let skillResult: { provider?: string; content?: string } | undefined = {
+    provider: 'dsh-cua',
+    content: '# CUA API reference and platform rules\n\nUse `await cua.listApps()` and `window.getScreenshot()`.\n\nAlways ask before sending external messages.',
+  }
+  const base = fixture({ guidanceText: stub })
+  const originalGet = base.context.get as (name: string) => unknown
+  base.context.get = (name: string) => name === 'skills'
+    ? {
+      async get(skillName: string, options?: { scope?: unknown }) {
+        skillCalls.push({ name: skillName, scope: options?.scope })
+        return skillResult
+      },
+    }
+    : originalGet(name)
+  const adapter = createExternalComputerUseAdapter(base.context.agents, base.context.tools, base.context.systemPrompt, base.context.attachments, base.context)!
+  const agent = base.agents.get('A')!
+
+  const ok = await adapter.readApiReference(agent)
+  assert.equal(ok.ok, true)
+  assert.match(ok.content[0]?.type === 'text' ? ok.content[0].text : '', /cua\.listApps/)
+  assert.match(ok.content[0]?.type === 'text' ? ok.content[0].text : '', /Always ask before sending/)
+  assert.deepEqual(skillCalls, [{ name: 'computer-use', scope: agent }])
+
+  // Shadowed or missing dsh-cua skill must return an explicit failure rather than leaking an uncallable skill() stub.
+  skillResult = { provider: 'project-override', content: 'custom project rules without api' }
+  const shadowed = await adapter.readApiReference(agent)
+  assert.equal(shadowed.ok, false)
+
+  skillResult = undefined
+  const missing = await adapter.readApiReference(agent)
+  assert.equal(missing.ok, false)
+
+  // PTC preset still binds when the progressive-disclosure stub is present.
+  const ptcStub = 'Use cua inside run_code to observe and operate native applications. The cua API reference, bridge initialization, and platform rules are NOT in this prompt; before using cua, you MUST call inspect(await tools.skill({ name: "computer-use" })) to load them.'
+  const ptc = fixture({ ptc: true, guidanceText: ptcStub })
+  const ptcTool = await ptc.adapter.resolveProgramTool(ptc.agents.get('B')!, [ptcRunCodeTool])
+  assert.equal(ptcTool?.mode, 'ptc')
 })
 
 test('CuaBridge binds standalone and PTC presets, projects screenshots, blocks escalation, and releases inputs on abort', async () => {

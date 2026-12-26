@@ -36,9 +36,9 @@ function renderSettings(dshVersion: string) {
 }
 
 test('settings displays an advisory for newer DSH versions and records the tested version', () => {
-  const view = renderSettings('0.4.0-alpha.2')
+  const view = renderSettings('0.4.0-rc.2')
   try {
-    const warning = view.elements().find(element => element.type === 'div' && element.props.role === 'status' && typeof element.props.children === 'string' && element.props.children.includes('0.4.0-alpha.2'))
+    const warning = view.elements().find(element => element.type === 'div' && element.props.role === 'status' && typeof element.props.children === 'string' && element.props.children.includes('0.4.0-rc.2'))
     assert.ok(warning, JSON.stringify(view.elements().map(element => ({ type: element.type, role: element.props.role, children: element.props.children }))))
     assert.equal(warning.props.className, 'codingns4dsh-settings-version-notice')
     assert.equal(warning.props.style?.fontSize, uiFontSize(12))

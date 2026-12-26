@@ -61,6 +61,8 @@ test('DSH 原生 Workspace/Session Remote 方法使用正式命名空间', () =>
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/follow'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/page'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/prompt'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/resumeQueue'))
+  assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('session/searchStream'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('sessionReferenceResolver/candidates'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('subagents/prompt'))
   assert.ok(DSH_NATIVE_REMOTE_METHODS.includes('subagents/interruptByParent'))
@@ -130,6 +132,63 @@ test('文件请求中的虚拟 Workspace 路径在 Host 边界还原为真实路
     path: 'codingns-peer-host://codingns%3Apeer-host%3Av1%3Aworkspace%3Apeer-a%3Aremote-ws/src/index.ts',
   }, resolver)
   assert.deepEqual(nested, { path: '/Users/remote/project/src/index.ts' })
+
+  const locationRequest = rewriteNativeRequestIds('workspaceFiles/read', {
+    args: {
+      workspaceFileScopeId: 'codingns:peer-host:v1:session:peer-a:remote-session',
+      location: {
+        path: 'codingns-peer-host://codingns%3Apeer-host%3Av1%3Aworkspace%3Apeer-a%3Aremote-ws/src/app.ts',
+        hostId: 'exec-host-1',
+      },
+      range: { offset: 1, limit: 50 },
+    },
+  }, resolver)
+  assert.deepEqual(locationRequest, {
+    args: {
+      workspaceFileScopeId: 'remote-session',
+      location: {
+        path: '/Users/remote/project/src/app.ts',
+        hostId: 'exec-host-1',
+      },
+      range: { offset: 1, limit: 50 },
+    },
+  })
+})
+
+test('session/searchStream 改写请求 seen 列表与响应命中 sessionId', () => {
+  const virtualId = 'codingns:peer-host:v1:session:peer-a:remote-session'
+  const request = rewriteNativeRequestIds('session/searchStream', {
+    args: {
+      request: {
+        query: 'needle',
+        archived: 'include',
+        seen: [virtualId, 'local-unrelated'],
+      },
+    },
+  }, resolver)
+  assert.deepEqual(request, {
+    args: {
+      request: {
+        query: 'needle',
+        archived: 'include',
+        seen: ['remote-session', 'local-unrelated'],
+      },
+    },
+  })
+
+  const frame = rewriteNativeResponseIds(
+    {
+      type: 'matches',
+      items: [{ sessionId: 'remote-session', field: 'response', snippet: 'hit', highlights: [{ start: 0, end: 3 }] }],
+    },
+    (id) => `codingns:peer-host:v1:workspace:peer-a:${id}`,
+    (id) => `codingns:peer-host:v1:session:peer-a:${id}`,
+    'session/searchStream',
+  )
+  assert.deepEqual(frame, {
+    type: 'matches',
+    items: [{ sessionId: virtualId, field: 'response', snippet: 'hit', highlights: [{ start: 0, end: 3 }] }],
+  })
 })
 
 test('session/follow 流沿用同一套请求与帧 ID 改写', () => {

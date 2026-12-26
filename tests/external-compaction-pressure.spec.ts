@@ -41,9 +41,9 @@ const castContext = (ctx: Context) => ctx as unknown as {
 test('automatic compaction guard is scoped to the tested Host version and requires lifecycle hooks', () => {
   assert.equal(supportsExternalCompactionPressure({}), false)
   const ctx = { get() {}, on() {} }
-  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0-alpha.2']) {
+  for (const version of ['0.2.2-alpha.1', '0.2.2-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0-rc.2']) {
     const capability = createDshCapabilityRegistry(version, 'host', ctx).getProfile(ctx).capabilities.get('session.external-compaction-pressure')
-    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.4.0-alpha.2'].includes(version) ? 'unavailable' : 'ready', version)
+    assert.equal(capability?.status, ['0.2.2-alpha.1', '0.4.0-rc.2'].includes(version) ? 'unavailable' : 'ready', version)
   }
 })
 

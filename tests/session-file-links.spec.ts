@@ -123,5 +123,10 @@ test('通用入口使用最新会话目录，未知时仅规范明确的 Windows
     assert.equal(open(remoteId), target, '远端目录变化后不保留旧平台判断')
     byId['local-session'] = { cwd: '/repo' }
     assert.equal(open('local-session'), target, '每次点击读取最新会话目录')
+    // DSH >=0.4.0-alpha.2 在 dsh-resource://file/session/... 上附加 ?host=<hostId> 查询参数，规范化路径时必须保留。
+    byId['local-session'] = { cwd: 'D:/develop' }
+    sidebar.openResource(`${sessionFileAddress('local-session' as never, target)}?host=remote-exec#L10`)
+    assert.equal(parseFileAddress(opened)?.path, target.slice(1))
+    assert.ok(opened.endsWith('?host=remote-exec#L10'))
   } finally { restore() }
 })
