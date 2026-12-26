@@ -1,4 +1,6 @@
 const CUA_PROMPT_SECTION_NAME = 'computer-use:dsh-cua'
+const CUA_SKILL_NAME = 'computer-use'
+const CUA_SKILL_PROVIDER = 'dsh-cua'
 const PROGRAM_TOOL_NAME = 'cua_run_code'
 const PTC_RUN_CODE_NAME = 'run_code'
 const ESCALATION_FIELDS = ['sandbox_permissions', 'justification'] as const
@@ -55,6 +57,10 @@ interface PtcRuntimeService {
   release?(agent: object): Promise<void>
 }
 
+interface SkillRegistryService {
+  get?(name: string, options?: { readonly scope?: object }): Promise<{ readonly provider?: string; readonly content?: string } | undefined>
+}
+
 interface ContextReader {
   get?(name: string): unknown
 }
@@ -101,15 +107,30 @@ export function createExternalComputerUseAdapter(
     return undefined
   }
   const reader = context as ContextReader | undefined
-  const cuaPrograms = (): CuaProgramsService | undefined =>
-    typeof reader?.get === 'function' ? reader.get('cuaPrograms') as CuaProgramsService | undefined : undefined
-  const ptcRuntime = (): PtcRuntimeService | undefined =>
-    typeof reader?.get === 'function' ? reader.get('ptcRuntime') as PtcRuntimeService | undefined : undefined
+  const readContextService = <T>(name: string): T | undefined => {
+    if (typeof reader !== 'object' || reader === null) return undefined
+    if (typeof reader.get === 'function') {
+      try {
+        const value = reader.get(name)
+        if (value !== undefined) return value as T
+      } catch {
+        // Ignore Cordis missing-inject throws and fall back to plain property lookup.
+      }
+    }
+    try {
+      return Reflect.get(reader, name) as T | undefined
+    } catch {
+      return undefined
+    }
+  }
+  const cuaPrograms = (): CuaProgramsService | undefined => readContextService<CuaProgramsService>('cuaPrograms')
+  const ptcRuntime = (): PtcRuntimeService | undefined => readContextService<PtcRuntimeService>('ptcRuntime')
+  const skills = (): SkillRegistryService | undefined => readContextService<SkillRegistryService>('skills')
 
-  const readGuidance = async (agent: object): Promise<string | undefined> => {
+  const readPromptSection = async (agent: object): Promise<string | undefined> => {
     const assembled = await prompt.assemble!({ scope: agent })
     const section = assembled?.sections?.find(entry => entry.name === CUA_PROMPT_SECTION_NAME)
-    return typeof section?.text === 'string' && section.text.trim() !== '' ? section.text : undefined
+    return typeof section?.text === 'string' && section.text.trim() !== '' ? section.text.trim() : undefined
   }
 
   return {
@@ -124,18 +145,33 @@ export function createExternalComputerUseAdapter(
       }
       if (declaredNames.has(PTC_RUN_CODE_NAME)) {
         const definition = liveTools.find(entry => entry.name === PTC_RUN_CODE_NAME)
-        if (definition !== undefined && await readGuidance(agent) !== undefined) {
+        if (definition !== undefined && await readPromptSection(agent) !== undefined) {
           return { name: PTC_RUN_CODE_NAME, mode: 'ptc', definition }
         }
       }
       return undefined
     },
     async readApiReference(agent) {
-      const guidance = await readGuidance(agent)
-      if (guidance === undefined) {
+      const promptText = await readPromptSection(agent)
+      if (promptText === undefined) {
         return textFailure('DSH Computer Use is not active for this session. Enable Computer Use in DSH plugin settings or switch out of Chat preset.')
       }
-      return { ok: true, content: [{ type: 'text', text: `## cua API reference\n\n${guidance}` }] }
+      if (!isProgressiveDisclosureStub(promptText)) {
+        return { ok: true, content: [{ type: 'text', text: `## cua API reference\n\n${promptText}` }] }
+      }
+      // DSH >=0.4.0-alpha.2 discloses the full CUA API reference and platform rules via the `computer-use` runtime skill.
+      const skillRegistry = skills()
+      if (typeof skillRegistry?.get === 'function') {
+        try {
+          const definition = await skillRegistry.get(CUA_SKILL_NAME, { scope: agent })
+          if (definition?.provider === CUA_SKILL_PROVIDER && typeof definition.content === 'string' && definition.content.trim() !== '') {
+            return { ok: true, content: [{ type: 'text', text: `## cua API reference\n\n${definition.content.trim()}` }] }
+          }
+        } catch {
+          // Fall through to explicit failure below so external Agents do not receive an uncallable native skill() stub.
+        }
+      }
+      return textFailure('DSH Computer Use API reference is disclosed via the runtime computer-use skill, which could not be loaded for this session.')
     },
     async runCode(agent, tool, args, signal) {
       signal.throwIfAborted()
@@ -266,6 +302,11 @@ function encodeBase64(input: Uint8Array | ArrayBuffer): string {
   let binary = ''
   for (const byte of bytes) binary += String.fromCharCode(byte)
   return globalThis.btoa(binary)
+}
+
+function isProgressiveDisclosureStub(text: string): boolean {
+  return /\bNOT in this prompt\b/iu.test(text)
+    && /\bskill\s*\(\s*\{\s*name:\s*["']computer-use["']\s*\}\s*\)/iu.test(text)
 }
 
 function textFailure(text: string): CuaExecutionResult {
