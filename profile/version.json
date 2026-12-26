@@ -1,5 +1,5 @@
 {
-  "pluginVersion": "0.4.0-beta.1",
+  "pluginVersion": "0.4.0-beta.2",
   "dshCompatibility": ">=0.3.0-rc.1",
   "dshTestedVersion": "0.4.0-rc.1"
 }
