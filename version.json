@@ -2,6 +2,6 @@
   "pluginVersion": "0.4.0-beta.1",
   "cloudComputerVersion": "0.1.1",
   "dshCompatibility": ">=0.3.0-rc.1",
-  "dshTestedVersion": "0.4.0-alpha.1",
+  "dshTestedVersion": "0.4.0-rc.1",
   "dshProtocolVersion": 1
 }
