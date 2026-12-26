@@ -4,9 +4,11 @@ import {
   readProjectionCleanupAdapter,
   readSearchIndexReconcileAdapter,
   readService,
+  readSessionSearchReconcileAdapter,
   readSpillCleanupAdapter,
   readWorkspaceCleanupAdapter,
   shouldSkipSearchIndexReconcile,
+  shouldSkipSessionSearchReconcile,
   spillSessionDirName,
   type DshSessionPersistenceLike,
 } from '../../dsh-capabilities/host/session-deletion-adapter.js'
@@ -56,7 +58,12 @@ export function inspectAvailableCleanupPlan(input: {
 
   const sessionQuery = readSearchIndexReconcileAdapter(dshContext)
   const rawQueryService = readService(dshContext, 'sessionQuery')
-  const searchEnabled = sessionQuery !== undefined || rawQueryService !== undefined
+  const sessionSearch = readSessionSearchReconcileAdapter(dshContext)
+  const rawSessionSearchService = readService(dshContext, 'sessionSearch')
+  const searchEnabled = sessionQuery !== undefined
+    || rawQueryService !== undefined
+    || sessionSearch !== undefined
+    || rawSessionSearchService !== undefined
   if (searchEnabled) items.push('search-index')
 
   return {
@@ -244,30 +251,57 @@ async function reconcileSearchIndex(
   dshContext: unknown,
   signal?: AbortSignal,
 ): Promise<void> {
+  const exec = signal === undefined ? undefined : { signal }
   const sessionQuery = readSearchIndexReconcileAdapter(dshContext)
   if (sessionQuery === undefined) {
-    if (readService(dshContext, 'sessionQuery') === undefined) return
-    throw new Error('sessionQuery does not expose search reconciliation methods')
+    if (readService(dshContext, 'sessionQuery') !== undefined) {
+      throw new Error('sessionQuery does not expose search reconciliation methods')
+    }
+  } else if (!shouldSkipSearchIndexReconcile(sessionQuery)) {
+    let eventFound = false
+    try {
+      await sessionQuery.searchEvents({ sessionId, query: 'a' }, exec)
+      eventFound = true
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== 'SESSION_QUERY_SEARCH_DISABLED' && code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
+    }
+    if (eventFound) {
+      throw new Error(`search index still resolves session "${sessionId}"`)
+    }
+    try {
+      const verifyPage = await sessionQuery.searchSessions(
+        { query: 'a', sessionFilters: [{ kind: 'id', values: [sessionId] }] },
+        exec,
+      )
+      if (Array.isArray(verifyPage?.items) && verifyPage.items.length > 0) {
+        throw new Error(`searchSessions still returns hits for "${sessionId}"`)
+      }
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== 'SESSION_QUERY_SEARCH_DISABLED') throw error
+    }
   }
-  if (shouldSkipSearchIndexReconcile(sessionQuery)) return
-  const exec = signal === undefined ? undefined : { signal }
-  let eventFound = false
+
+  // DSH >=0.4.0-alpha.2 serves sidebar/model full-text search via standalone `ctx.sessionSearch`.
+  const sessionSearch = readSessionSearchReconcileAdapter(dshContext)
+  if (sessionSearch === undefined) {
+    if (readService(dshContext, 'sessionSearch') !== undefined) {
+      throw new Error('sessionSearch does not expose searchSession reconciliation method')
+    }
+    return
+  }
+  if (shouldSkipSessionSearchReconcile(sessionSearch)) return
+  let searchHitFound = false
   try {
-    await sessionQuery.searchEvents({ sessionId, query: 'a' }, exec)
-    eventFound = true
+    await sessionSearch.searchSession({ sessionId, query: 'a', limit: 1 }, exec)
+    searchHitFound = true
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code
-    if (code === 'SESSION_QUERY_SEARCH_DISABLED') return
-    if (code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
+    if (code === 'SESSION_SEARCH_DISABLED' || code === 'SESSION_SEARCH_CLOSED') return
+    if (code !== 'SESSION_SEARCH_SESSION_NOT_FOUND') throw error
   }
-  if (eventFound) {
-    throw new Error(`search index still resolves session "${sessionId}"`)
-  }
-  const verifyPage = await sessionQuery.searchSessions(
-    { query: 'a', sessionFilters: [{ kind: 'id', values: [sessionId] }] },
-    exec,
-  )
-  if (Array.isArray(verifyPage?.items) && verifyPage.items.length > 0) {
-    throw new Error(`searchSessions still returns hits for "${sessionId}"`)
+  if (searchHitFound) {
+    throw new Error(`sessionSearch index still resolves session "${sessionId}"`)
   }
 }

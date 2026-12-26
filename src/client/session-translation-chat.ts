@@ -430,7 +430,7 @@ function UserMessageNodeView(props: any): ReactElement | null {
       alignItems: 'flex-end',
       gap: 8,
       minWidth: 0,
-      maxWidth: 'min(calc(var(--dsh-chat-content-width, 748px) * .702), 82%)',
+      maxWidth: 'min(var(--dsh-chat-bubble-max-width, calc(748px * 0.702)), 82%)',
     },
   },
   parts.attachments.length > 0 ? createElement('div', {

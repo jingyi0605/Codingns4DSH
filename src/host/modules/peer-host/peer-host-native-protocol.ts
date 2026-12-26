@@ -57,7 +57,9 @@ export const DSH_NATIVE_REMOTE_METHODS = Object.freeze([
   'session/projections',
   'session/prompt',
   'session/rename',
+  'session/resumeQueue',
   'session/search',
+  'session/searchStream',
   'session/selectModel',
   'session/state',
   'session/updateQueue',
@@ -167,7 +169,7 @@ export function rewriteNativeRequestIds(
     if (isWorkspaceField(key)) {
       return resolver.resolveWorkspace(value)?.workspaceId ?? value
     }
-    if (isSessionField(key)) {
+    if (isSessionField(key) || (method === 'session/searchStream' && key === 'seen')) {
       return resolver.resolveSession(value)?.sessionId ?? value
     }
     return value

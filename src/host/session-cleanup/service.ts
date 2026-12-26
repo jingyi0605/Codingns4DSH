@@ -10,8 +10,10 @@ import {
   readRestartReplayAdapter,
   readSearchIndexReconcileAdapter,
   readService,
+  readSessionSearchReconcileAdapter,
   readWorkspaceCleanupAdapter,
   shouldSkipSearchIndexReconcile,
+  shouldSkipSessionSearchReconcile,
   type DshSessionPersistenceSnapshotLike,
   type DshWriteLeaseHandle,
 } from '../../dsh-capabilities/host/session-deletion-adapter.js'
@@ -448,7 +450,10 @@ export class SessionCleanupService {
     // Reconcile SQLite search index at most once after the batch (only if already open).
     if (trashedCount > 0 && !progress?.shouldStop?.() && !signal?.aborted) {
       await yieldToEventLoop()
-      await this.reconcileSearchIndexOnceAfterBatch(signal)
+      const trashedSessionIds = results
+        .filter((item) => item.status === 'trashed')
+        .map((item) => item.sessionId)
+      await this.reconcileSearchIndexOnceAfterBatch(trashedSessionIds, signal)
     }
 
     return {
@@ -759,16 +764,32 @@ export class SessionCleanupService {
     }
   }
 
-  private async reconcileSearchIndexOnceAfterBatch(signal?: AbortSignal): Promise<void> {
+  private async reconcileSearchIndexOnceAfterBatch(
+    trashedSessionIds: readonly string[] = [],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const exec = signal === undefined ? undefined : { signal }
     const sessionQuery = readSearchIndexReconcileAdapter(this.options.dshContext)
-    if (sessionQuery === undefined || shouldSkipSearchIndexReconcile(sessionQuery)) return
-    try {
-      await sessionQuery.searchSessions(
-        { query: 'a', sessionFilters: [{ kind: 'id', values: ['__codingns_batch_reconcile__'] }] },
-        signal === undefined ? undefined : { signal },
-      )
-    } catch {
-      // Best-effort post-batch reconciliation; DSH also reconciles lazily on user search.
+    if (sessionQuery !== undefined && !shouldSkipSearchIndexReconcile(sessionQuery)) {
+      try {
+        await sessionQuery.searchSessions(
+          { query: 'a', sessionFilters: [{ kind: 'id', values: ['__codingns_batch_reconcile__'] }] },
+          exec,
+        )
+      } catch {
+        // Best-effort post-batch reconciliation; DSH also reconciles lazily on user search.
+      }
+    }
+    const sessionSearch = readSessionSearchReconcileAdapter(this.options.dshContext)
+    if (sessionSearch !== undefined && !shouldSkipSessionSearchReconcile(sessionSearch)) {
+      for (const sessionId of trashedSessionIds) {
+        if (signal?.aborted) break
+        try {
+          await sessionSearch.searchSession({ sessionId, query: 'a', limit: 1 }, exec)
+        } catch {
+          // Expected SESSION_SEARCH_SESSION_NOT_FOUND after eviction; ignore best-effort failures.
+        }
+      }
     }
   }
 

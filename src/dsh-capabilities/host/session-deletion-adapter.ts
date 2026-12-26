@@ -108,6 +108,14 @@ export interface DshSessionQueryLike {
   ): Promise<{ readonly items: readonly unknown[] }>
 }
 
+export interface DshSessionSearchLike {
+  capabilities?(): { readonly enabled?: boolean }
+  searchSession(
+    query: { readonly sessionId: string; readonly query: string; readonly limit?: number },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<unknown>
+}
+
 export interface DshImmediateDeletionAdapter extends DshPersistenceLocationAdapter {
   readonly crossProcessLockSupported: boolean
   readonly exclusiveDeploymentVerified: boolean
@@ -207,6 +215,7 @@ export function spillSessionDirName(sessionId: string): string {
 
 export function supportsSearchIndexReconciliation(context: unknown): boolean {
   return readSearchIndexReconcileAdapter(context) !== undefined
+    || readSessionSearchReconcileAdapter(context) !== undefined
 }
 
 export function readSearchIndexReconcileAdapter(context: unknown): DshSessionQueryLike | undefined {
@@ -216,6 +225,22 @@ export function readSearchIndexReconcileAdapter(context: unknown): DshSessionQue
     return undefined
   }
   return sessionQuery as unknown as DshSessionQueryLike
+}
+
+export function readSessionSearchReconcileAdapter(context: unknown): DshSessionSearchLike | undefined {
+  const sessionSearch = readService(context, 'sessionSearch')
+  if (!isObject(sessionSearch)) return undefined
+  if (typeof sessionSearch.searchSession !== 'function') return undefined
+  return sessionSearch as unknown as DshSessionSearchLike
+}
+
+export function shouldSkipSessionSearchReconcile(sessionSearch: DshSessionSearchLike): boolean {
+  if (typeof sessionSearch.capabilities !== 'function') return false
+  try {
+    return sessionSearch.capabilities()?.enabled === false
+  } catch {
+    return false
+  }
 }
 
 /**
